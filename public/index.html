@@ -867,66 +867,116 @@
   <dialog id="agentsDialog" class="modal modal-xl">
     <div class="modal-body">
       <div class="modal-header">
-        <h3>👥 จัดการทีมแอดมิน &amp; สิทธิ์แยกร้านค้า</h3>
+        <h3>👥 จัดการทีมแอดมิน, ฝ่าย &amp; กำหนดสิทธิ์</h3>
         <button type="button" class="icon-btn" data-close-dialog="agentsDialog" aria-label="ปิด">&times;</button>
       </div>
 
-      <div class="camp-top-bar">
-        <span style="font-size:12.5px;color:#64748b;">Owner / Supervisor เห็นทุกร้านในองค์กร · Agent เห็นเฉพาะร้านที่ติ๊กเลือก</span>
-        <span id="agentsQuotaPill" class="quota-summary-pill">0 / 0 คน</span>
-        <button type="button" id="openNewAgentFormBtn" class="btn btn-primary compact">+ เพิ่มแอดมินใหม่</button>
+      <div class="team-board-tabs" role="tablist">
+        <button type="button" id="agTabStaffBtn" class="team-tab-btn active" data-ag-tab="staff">
+          👤 พนักงาน &amp; สิทธิ์
+        </button>
+        <button type="button" id="agTabDeptsBtn" class="team-tab-btn" data-ag-tab="departments">
+          🏢 จัดการฝ่าย / แผนก <span id="agTabDeptsCount" class="tab-count">0</span>
+        </button>
       </div>
 
-      <form id="agentEditorForm" class="new-camp-box hidden">
-        <strong id="agentEditorTitle" style="font-size:13px;">เพิ่มบัญชีแอดมินใหม่</strong>
-        <div class="agent-form-grid">
-          <label class="field-group">
-            <span>ชื่อที่แสดง</span>
-            <input id="agNameInput" type="text" class="text-input" placeholder="แอดมินบอย" required />
-          </label>
-          <label class="field-group">
-            <span>อีเมลสำหรับ Login</span>
-            <input id="agEmailInput" type="email" class="text-input" placeholder="boy@shop.local" required />
-          </label>
-          <label class="field-group">
-            <span>รหัสผ่าน (<span id="agPwHint">อย่างน้อย 6 ตัว</span>)</span>
-            <input id="agPasswordInput" type="password" class="text-input" placeholder="••••••" />
-          </label>
-          <label class="field-group">
-            <span>บทบาท (Role)</span>
-            <select id="agRoleSelect" class="select-input">
-              <option value="agent">Agent (เห็นเฉพาะร้านที่กำหนด)</option>
-              <option value="supervisor">Supervisor (เห็นทุกร้าน + จัดการทีม)</option>
-              <option value="admin">Admin (สิทธิ์เต็ม)</option>
-            </select>
-          </label>
-          <label class="field-group" style="grid-column:1 / -1;">
-            <span>🏢 แผนก / กะการทำงาน (เอาไว้ใช้ตอนแจกจ่ายงานและประกาศแยกแผนก)</span>
-            <input id="agDeptInput" type="text" class="text-input" list="departmentPresets" placeholder="เช่น ฝ่ายตอบแชท, ฝ่ายการเงิน, กะเช้า, กะดึก (ไม่บังคับ)" maxlength="80" />
-            <datalist id="departmentPresets">
-              <option value="ฝ่ายตอบแชท"></option>
-              <option value="ฝ่ายการเงิน / เติมเครดิต"></option>
-              <option value="ฝ่ายการตลาด"></option>
-              <option value="ฝ่ายดูแลลูกค้า"></option>
-              <option value="กะเช้า"></option>
-              <option value="กะบ่าย"></option>
-              <option value="กะดึก"></option>
-            </datalist>
-          </label>
+      <!-- Tab 1: Staff & Granular Permissions -->
+      <div id="agStaffPanel" class="team-tab-panel">
+        <div class="camp-top-bar">
+          <span style="font-size:12.5px;color:#64748b;">กำหนดสิทธิ์แยกร้านค้า, สิทธิ์ฟังก์ชันรายคน และสังกัดฝ่ายได้อิสระ</span>
+          <span id="agentsQuotaPill" class="quota-summary-pill">0 / 0 คน</span>
+          <button type="button" id="openNewAgentFormBtn" class="btn btn-primary compact">+ เพิ่มแอดมินใหม่</button>
         </div>
 
-        <div id="agShopsSection" class="field-group">
-          <span>ร้านค้าที่อนุญาตให้เห็นและตอบแชทได้:</span>
-          <div id="agShopCheckboxes" class="shop-checkbox-grid"></div>
+        <form id="agentEditorForm" class="new-camp-box hidden">
+          <strong id="agentEditorTitle" style="font-size:13px;">เพิ่มบัญชีแอดมินใหม่</strong>
+          <div class="agent-form-grid">
+            <label class="field-group">
+              <span>ชื่อที่แสดง</span>
+              <input id="agNameInput" type="text" class="text-input" placeholder="แอดมินบอย" required />
+            </label>
+            <label class="field-group">
+              <span>อีเมลสำหรับ Login</span>
+              <input id="agEmailInput" type="email" class="text-input" placeholder="boy@shop.local" required />
+            </label>
+            <label class="field-group">
+              <span>รหัสผ่าน (<span id="agPwHint">อย่างน้อย 6 ตัว</span>)</span>
+              <input id="agPasswordInput" type="password" class="text-input" placeholder="••••••" />
+            </label>
+            <label class="field-group">
+              <span>บทบาท (Role)</span>
+              <select id="agRoleSelect" class="select-input">
+                <option value="agent">Agent (กำหนดสิทธิ์เอง + แยกร้าน)</option>
+                <option value="supervisor">Supervisor (หัวหน้าทีม · สิทธิ์ครบ)</option>
+                <option value="admin">Admin (ผู้ดูแล · สิทธิ์ครบ)</option>
+                <option value="owner">Owner (เจ้าของร้าน · สิทธิ์เต็มองค์กร)</option>
+              </select>
+            </label>
+            <label class="field-group" style="grid-column:1 / -1;">
+              <span>🏢 ฝ่าย / แผนกที่สังกัด (ตั้งชื่อฝ่ายเองได้ในแท็บ "จัดการฝ่าย / แผนก")</span>
+              <input id="agDeptInput" type="text" class="text-input" list="departmentPresets" placeholder="เลือกฝ่ายที่มี หรือพิมพ์ชื่อฝ่าย..." maxlength="80" />
+              <datalist id="departmentPresets"></datalist>
+            </label>
+          </div>
+
+          <div id="agShopsSection" class="field-group">
+            <span>ร้านค้าที่อนุญาตให้เห็นและตอบแชทได้:</span>
+            <div id="agShopCheckboxes" class="shop-checkbox-grid"></div>
+          </div>
+
+          <div id="agPermsSection" class="field-group">
+            <span>🔐 สิทธิ์ฟังก์ชันเพิ่มเติมเฉพาะคนนี้ (นอกจากสิทธิ์เริ่มต้นของฝ่าย):</span>
+            <div id="agPermCheckboxes" class="perm-checkbox-grid"></div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" id="cancelAgentEditorBtn" class="btn btn-secondary compact">ยกเลิก</button>
+            <button type="submit" class="btn btn-primary compact">บันทึกข้อมูลแอดมิน</button>
+          </div>
+        </form>
+
+        <div id="agentsListContainer" class="qr-manage-list"></div>
+      </div>
+
+      <!-- Tab 2: Custom Departments & Department Permissions (Tier 2+) -->
+      <div id="agDeptsPanel" class="team-tab-panel hidden">
+        <div class="camp-top-bar">
+          <span style="font-size:12.5px;color:#64748b;">สร้างฝ่าย ตั้งชื่อเอง กำหนดสิทธิ์เริ่มต้นของฝ่าย และติ๊กเลือกพนักงานเข้าฝ่ายได้เลย</span>
+          <button type="button" id="openNewDeptFormBtn" class="btn btn-primary compact">+ เพิ่มฝ่ายใหม่</button>
         </div>
 
-        <div style="display:flex;justify-content:flex-end;gap:8px;">
-          <button type="button" id="cancelAgentEditorBtn" class="btn btn-secondary compact">ยกเลิก</button>
-          <button type="submit" class="btn btn-primary compact">บันทึกข้อมูลแอดมิน</button>
-        </div>
-      </form>
+        <form id="deptEditorForm" class="new-camp-box hidden">
+          <strong id="deptEditorTitle" style="font-size:13px;">สร้างฝ่าย / แผนกใหม่</strong>
+          <div class="agent-form-grid">
+            <label class="field-group" style="grid-column:1 / -1;">
+              <span>ชื่อฝ่าย / แผนก (ตั้งชื่อเองได้อิสระ)</span>
+              <input id="deptNameInput" type="text" class="text-input" placeholder="เช่น ฝ่ายเติมเครดิต, ฝ่ายตอบแชท VIP, หัวหน้ากะดึก" maxlength="80" required />
+            </label>
+            <div class="field-group" style="grid-column:1 / -1;">
+              <span>🎨 สีป้ายฝ่าย</span>
+              <input id="deptColorInput" type="hidden" value="#7c3aed" />
+              <div id="deptColorPalette" class="shop-color-picker"></div>
+            </div>
+          </div>
 
-      <div id="agentsListContainer" class="qr-manage-list"></div>
+          <div class="field-group">
+            <span>🔐 สิทธิ์เริ่มต้นของพนักงานในฝ่ายนี้ (ติ๊กเลือกได้อิสระ):</span>
+            <div id="deptPermCheckboxes" class="perm-checkbox-grid"></div>
+          </div>
+
+          <div class="field-group">
+            <span>👥 กำหนดพนักงานที่สังกัดฝ่ายนี้:</span>
+            <div id="deptMemberCheckboxes" class="shop-checkbox-grid"></div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" id="cancelDeptEditorBtn" class="btn btn-secondary compact">ยกเลิก</button>
+            <button type="submit" class="btn btn-primary compact">บันทึกฝ่าย</button>
+          </div>
+        </form>
+
+        <div id="departmentsListContainer" class="qr-manage-list"></div>
+      </div>
 
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-close-dialog="agentsDialog">ปิดหน้าต่าง</button>

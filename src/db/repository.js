@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import { decryptSecret, encryptSecret } from '../services/crypto.service.js';
-import { hashPassword, isManagerRole, isSuperAdminRole } from '../services/auth.service.js';
+import {
+  hashPassword,
+  isManagerRole,
+  isSuperAdminRole,
+  resolveEffectivePermissions,
+  sanitizePermissions,
+} from '../services/auth.service.js';
 import {
   LINE_REPLY_FREE_QUOTA,
   computeResponseMetrics,
@@ -242,30 +248,56 @@ export function createRepository(db, encryptionKey) {
 
     listAgents(workspaceId = null) {
       const sql = workspaceId
-        ? 'SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
-        : 'SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
+        ? 'SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
+        : 'SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
       const rows = workspaceId ? db.prepare(sql).all(workspaceId) : db.prepare(sql).all();
-      return rows.map((a) => ({
-        ...a,
-        department: a.department || '',
-        is_active: Boolean(a.is_active),
-        must_change_password: Boolean(a.must_change_password),
-        totp_enabled: Boolean(a.totp_enabled),
-        session_version: Number(a.session_version || 1),
-        is_super_admin: isSuperAdminRole(a.role),
-        is_manager: isManagerRole(a.role),
-        channel_ids: getAgentChannelIds(a.id),
-      }));
+      const deptRows = workspaceId
+        ? db.prepare('SELECT workspace_id, name, color, permissions FROM workspace_departments WHERE workspace_id = ?').all(workspaceId)
+        : db.prepare('SELECT workspace_id, name, color, permissions FROM workspace_departments').all();
+      const deptMap = new Map(
+        deptRows.map((d) => [`${d.workspace_id}::${String(d.name).trim().toLowerCase()}`, d])
+      );
+      return rows.map((a) => {
+        const ownPerms = sanitizePermissions(safeJsonParse(a.permissions, {}));
+        const deptEntry = a.department
+          ? deptMap.get(`${a.workspace_id || 'ws_default'}::${String(a.department).trim().toLowerCase()}`)
+          : null;
+        const deptPerms = deptEntry ? sanitizePermissions(safeJsonParse(deptEntry.permissions, {})) : {};
+        return {
+          ...a,
+          department: a.department || '',
+          department_color: deptEntry?.color || null,
+          custom_permissions: ownPerms,
+          permissions: resolveEffectivePermissions(a.role, ownPerms, deptPerms),
+          is_active: Boolean(a.is_active),
+          must_change_password: Boolean(a.must_change_password),
+          totp_enabled: Boolean(a.totp_enabled),
+          session_version: Number(a.session_version || 1),
+          is_super_admin: isSuperAdminRole(a.role),
+          is_manager: isManagerRole(a.role),
+          channel_ids: getAgentChannelIds(a.id),
+        };
+      });
     },
 
     getAgentById(id) {
       const a = db
-        .prepare('SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
+        .prepare('SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
         .get(id);
       if (!a) return null;
+      const ownPerms = sanitizePermissions(safeJsonParse(a.permissions, {}));
+      const deptEntry = a.department
+        ? db
+            .prepare('SELECT color, permissions FROM workspace_departments WHERE workspace_id = ? AND LOWER(name) = LOWER(?) LIMIT 1')
+            .get(a.workspace_id || 'ws_default', String(a.department).trim())
+        : null;
+      const deptPerms = deptEntry ? sanitizePermissions(safeJsonParse(deptEntry.permissions, {})) : {};
       return {
         ...a,
         department: a.department || '',
+        department_color: deptEntry?.color || null,
+        custom_permissions: ownPerms,
+        permissions: resolveEffectivePermissions(a.role, ownPerms, deptPerms),
         is_active: Boolean(a.is_active),
         must_change_password: Boolean(a.must_change_password),
         totp_enabled: Boolean(a.totp_enabled),
@@ -331,6 +363,7 @@ export function createRepository(db, encryptionKey) {
       password,
       role = 'agent',
       department = '',
+      permissions = {},
       avatarColor = '#2563eb',
       channelIds = [],
     }) {
@@ -367,10 +400,11 @@ export function createRepository(db, encryptionKey) {
 
       db.exec('BEGIN IMMEDIATE');
       try {
+        const cleanPerms = JSON.stringify(sanitizePermissions(permissions));
         db.prepare(`
-          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, department, avatar_color, is_active)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
-        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, role, String(department || '').trim().slice(0, 80), avatarColor || '#2563eb');
+          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, department, permissions, avatar_color, is_active)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, role, String(department || '').trim().slice(0, 80), cleanPerms, avatarColor || '#2563eb');
 
         if (Array.isArray(channelIds) && channelIds.length > 0) {
           const validCh = db.prepare('SELECT id FROM channels WHERE id = ? AND workspace_id = ?');
@@ -390,7 +424,7 @@ export function createRepository(db, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    updateAgent(agentId, { displayName, role, department, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+    updateAgent(agentId, { displayName, role, department, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existing = db.prepare('SELECT id, workspace_id, role FROM agents WHERE id = ?').get(agentId);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
@@ -409,6 +443,12 @@ export function createRepository(db, encryptionKey) {
         }
         if (typeof department === 'string') {
           db.prepare('UPDATE agents SET department = ? WHERE id = ?').run(department.trim().slice(0, 80), agentId);
+        }
+        if (permissions !== undefined && permissions !== null && typeof permissions === 'object') {
+          db.prepare('UPDATE agents SET permissions = ? WHERE id = ?').run(
+            JSON.stringify(sanitizePermissions(permissions)),
+            agentId
+          );
         }
         if (typeof isActive === 'boolean') {
           db.prepare('UPDATE agents SET is_active = ? WHERE id = ?').run(isActive ? 1 : 0, agentId);
@@ -1957,6 +1997,160 @@ export function createRepository(db, encryptionKey) {
         throw err;
       }
       db.prepare('DELETE FROM team_tasks WHERE id = ?').run(id);
+      return { deleted: true, id };
+    },
+
+    // =========================================================================
+    // CUSTOM WORKSPACE DEPARTMENTS & PERMISSION PROFILES (Tier 2+)
+    // =========================================================================
+    listDepartments(workspaceId = 'ws_default') {
+      const rows = db.prepare(`
+        SELECT * FROM workspace_departments
+        WHERE workspace_id = ?
+        ORDER BY name ASC
+      `).all(workspaceId);
+      const agents = db.prepare('SELECT id, display_name, department FROM agents WHERE workspace_id = ?').all(workspaceId);
+      return rows.map((row) => {
+        const norm = String(row.name || '').trim().toLowerCase();
+        const members = agents.filter((a) => String(a.department || '').trim().toLowerCase() === norm);
+        return {
+          ...row,
+          permissions: sanitizePermissions(safeJsonParse(row.permissions, {})),
+          member_count: members.length,
+          member_ids: members.map((m) => m.id),
+          member_names: members.map((m) => m.display_name),
+        };
+      });
+    },
+
+    createDepartment({ workspaceId = 'ws_default', name, color = '#7c3aed', permissions = {}, memberIds = null }) {
+      const cleanName = String(name || '').trim().slice(0, 80);
+      if (!cleanName) {
+        const err = new Error('กรุณากรอกชื่อฝ่าย / แผนก');
+        err.statusCode = 400;
+        throw err;
+      }
+      const dup = db
+        .prepare('SELECT id FROM workspace_departments WHERE workspace_id = ? AND LOWER(name) = LOWER(?)')
+        .get(workspaceId, cleanName);
+      if (dup) {
+        const err = new Error(`มีฝ่าย "${cleanName}" อยู่ในองค์กรนี้แล้ว`);
+        err.statusCode = 409;
+        throw err;
+      }
+      const cleanColor = /^#[0-9a-fA-F]{6}$/.test(String(color || '').trim())
+        ? String(color).trim().toLowerCase()
+        : '#7c3aed';
+      const id = `dept_${crypto.randomBytes(4).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare(`
+          INSERT INTO workspace_departments (id, workspace_id, name, color, permissions, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(id, workspaceId, cleanName, cleanColor, JSON.stringify(sanitizePermissions(permissions)), nowIso);
+        if (Array.isArray(memberIds) && memberIds.length > 0) {
+          const upd = db.prepare('UPDATE agents SET department = ? WHERE id = ? AND workspace_id = ?');
+          for (const agId of memberIds) {
+            upd.run(cleanName, agId, workspaceId);
+          }
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return this.listDepartments(workspaceId).find((d) => d.id === id) || null;
+    },
+
+    updateDepartment(id, { name, color, permissions, memberIds }, { workspaceId = null } = {}) {
+      const existing = db.prepare('SELECT * FROM workspace_departments WHERE id = ?').get(id);
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์แก้ไขฝ่ายนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      const targetName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : existing.name;
+      if (targetName.toLowerCase() !== String(existing.name).toLowerCase()) {
+        const dup = db
+          .prepare('SELECT id FROM workspace_departments WHERE workspace_id = ? AND LOWER(name) = LOWER(?) AND id != ?')
+          .get(existing.workspace_id, targetName, id);
+        if (dup) {
+          const err = new Error(`มีฝ่าย "${targetName}" อยู่ในองค์กรนี้แล้ว`);
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (targetName !== existing.name) {
+          db.prepare('UPDATE workspace_departments SET name = ? WHERE id = ?').run(targetName, id);
+          db.prepare('UPDATE agents SET department = ? WHERE workspace_id = ? AND LOWER(department) = LOWER(?)').run(
+            targetName,
+            existing.workspace_id,
+            existing.name
+          );
+          db.prepare('UPDATE team_tasks SET assigned_department = ? WHERE workspace_id = ? AND LOWER(assigned_department) = LOWER(?)').run(
+            targetName,
+            existing.workspace_id,
+            existing.name
+          );
+          db.prepare('UPDATE team_announcements SET target_department = ? WHERE workspace_id = ? AND LOWER(target_department) = LOWER(?)').run(
+            targetName,
+            existing.workspace_id,
+            existing.name
+          );
+        }
+        if (typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color.trim())) {
+          db.prepare('UPDATE workspace_departments SET color = ? WHERE id = ?').run(color.trim().toLowerCase(), id);
+        }
+        if (permissions && typeof permissions === 'object') {
+          db.prepare('UPDATE workspace_departments SET permissions = ? WHERE id = ?').run(
+            JSON.stringify(sanitizePermissions(permissions)),
+            id
+          );
+        }
+        if (Array.isArray(memberIds)) {
+          // Clear previous members of this department, then assign selected members
+          db.prepare("UPDATE agents SET department = '' WHERE workspace_id = ? AND LOWER(department) = LOWER(?)").run(
+            existing.workspace_id,
+            targetName
+          );
+          const upd = db.prepare('UPDATE agents SET department = ? WHERE id = ? AND workspace_id = ?');
+          for (const agId of memberIds) {
+            upd.run(targetName, agId, existing.workspace_id);
+          }
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return this.listDepartments(existing.workspace_id).find((d) => d.id === id) || null;
+    },
+
+    deleteDepartment(id, { workspaceId = null } = {}) {
+      const existing = db.prepare('SELECT * FROM workspace_departments WHERE id = ?').get(id);
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์ลบฝ่ายนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare("UPDATE agents SET department = '' WHERE workspace_id = ? AND LOWER(department) = LOWER(?)").run(
+          existing.workspace_id,
+          existing.name
+        );
+        db.prepare('DELETE FROM workspace_departments WHERE id = ?').run(id);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
       return { deleted: true, id };
     },
   };

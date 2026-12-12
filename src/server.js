@@ -469,6 +469,14 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           throw err;
         }
       };
+      const hasPerm = (permKey) => Boolean(authUser.is_manager || authUser.permissions?.[permKey]);
+      const assertPerm = (permKey, msg = 'คุณไม่มีสิทธิ์ใช้งานฟังก์ชันนี้ กรุณาติดต่อหัวหน้าทีม') => {
+        if (!hasPerm(permKey)) {
+          const err = new Error(msg);
+          err.statusCode = 403;
+          throw err;
+        }
+      };
       const assertWorkspaceMatch = (entityWorkspaceId) => {
         if (entityWorkspaceId && entityWorkspaceId !== workspaceId) {
           const err = new Error('คุณไม่มีสิทธิ์เข้าถึงข้อมูลข้ามองค์กร');
@@ -568,23 +576,81 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       }
 
       // =========================================================================
-      // TIER 1 & TIER 2: WORKSPACE DASHBOARD (Hidden / 403 for Tier 3 Agent!)
+      // TIER 1 & TIER 2 (or granted permission): WORKSPACE DASHBOARD
       // =========================================================================
       if (method === 'GET' && pathname === '/api/dashboard') {
-        assertManager();
+        assertPerm('can_view_dashboard', 'คุณไม่มีสิทธิ์เข้าดู Dashboard');
         const range = url.searchParams.get('range') || '30d';
         const dashboard = await repo.getWorkspaceDashboard(workspaceId, { range });
         return sendJson(res, 200, dashboard);
       }
 
+      // --- Custom Workspace Departments (Tier 2+ or can_manage_agents) ---
+      if (method === 'GET' && pathname === '/api/departments') {
+        return sendJson(res, 200, { departments: await repo.listDepartments(workspaceId) });
+      }
+
+      if (method === 'POST' && pathname === '/api/departments') {
+        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและฝ่าย');
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const created = await repo.createDepartment({
+          workspaceId,
+          name: body.name,
+          color: body.color,
+          permissions: body.permissions || {},
+          memberIds: Array.isArray(body.memberIds) ? body.memberIds : null,
+        });
+        sseHub.broadcast(
+          'departments:updated',
+          { departments: await repo.listDepartments(workspaceId) },
+          { workspaceId }
+        );
+        return sendJson(res, 201, { department: created });
+      }
+
+      const deptItemMatch = pathname.match(/^\/api\/departments\/([a-zA-Z0-9_-]+)$/);
+      if (method === 'PATCH' && deptItemMatch) {
+        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและฝ่าย');
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const updated = await repo.updateDepartment(
+          deptItemMatch[1],
+          {
+            name: body.name,
+            color: body.color,
+            permissions: body.permissions,
+            memberIds: body.memberIds,
+          },
+          { workspaceId }
+        );
+        if (!updated) return sendJson(res, 404, { error: 'ไม่พบฝ่ายนี้' });
+        sseHub.broadcast(
+          'departments:updated',
+          { departments: await repo.listDepartments(workspaceId) },
+          { workspaceId }
+        );
+        return sendJson(res, 200, { department: updated });
+      }
+
+      if (method === 'DELETE' && deptItemMatch) {
+        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและฝ่าย');
+        const deleted = await repo.deleteDepartment(deptItemMatch[1], { workspaceId });
+        if (!deleted) return sendJson(res, 404, { error: 'ไม่พบฝ่ายนี้' });
+        sseHub.broadcast(
+          'departments:updated',
+          { departments: await repo.listDepartments(workspaceId) },
+          { workspaceId }
+        );
+        return sendJson(res, 200, deleted);
+      }
+
       // --- Authenticated Team Management Routes ---
       if (method === 'GET' && pathname === '/api/agents') {
-        assertManager();
+        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและฝ่าย');
         return sendJson(res, 200, { agents: await repo.listAgents(workspaceId) });
       }
 
       if (method === 'POST' && pathname === '/api/agents') {
-        assertManager();
+        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและฝ่าย');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
         const created = await repo.createAgent({
           workspaceId,
@@ -593,6 +659,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           password: body.password,
           role: body.role || 'agent',
           department: body.department || '',
+          permissions: body.permissions || {},
           avatarColor: body.avatarColor || '#2563eb',
           channelIds: Array.isArray(body.channelIds) ? body.channelIds : [],
         });
@@ -601,7 +668,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
       const agentItemMatch = pathname.match(/^\/api\/agents\/([a-zA-Z0-9_-]+)$/);
       if (method === 'PATCH' && agentItemMatch) {
-        assertManager();
+        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและฝ่าย');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
         if (agentItemMatch[1] === authUser.id && body.isActive === false) {
           return sendJson(res, 400, { error: 'ไม่สามารถระงับบัญชีของตัวเองได้' });
@@ -612,6 +679,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             displayName: body.displayName,
             role: body.role,
             department: body.department,
+            permissions: body.permissions,
             isActive: body.isActive,
             password: body.password,
             channelIds: body.channelIds,
@@ -699,18 +767,19 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           storageProvider: uploadService.storageProvider,
           channels: await repo.listChannelsWithStats(allowedChannelIds, workspaceId),
           agents: await repo.listAgents(workspaceId),
+          departments: await repo.listDepartments(workspaceId),
           quickReplies: await repo.listQuickReplies(null, workspaceId),
           customStickers: await repo.listCustomStickers(workspaceId),
           campaigns: await repo.listCampaignsWithStats(workspaceId),
           teamAnnouncements: await repo.listTeamAnnouncements(workspaceId, {
             viewerAgentId: authUser.id,
             viewerDepartment: authUser.department || '',
-            isManager: authUser.is_manager,
+            isManager: hasPerm('can_manage_team_board'),
           }),
           teamTasks: await repo.listTeamTasks(workspaceId, {
             viewerAgentId: authUser.id,
             viewerDepartment: authUser.department || '',
-            isManager: authUser.is_manager,
+            isManager: hasPerm('can_manage_team_board'),
           }),
           presence: presenceService.getSnapshot(workspaceId),
           liveDeliveryEnabled: config.liveDeliveryEnabled,
@@ -721,23 +790,24 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
       // --- REST API: Team Board (Shift To-Do List & Team Announcements) ---
       if (method === 'GET' && pathname === '/api/team-board') {
+        const canManageBoard = hasPerm('can_manage_team_board');
         const [announcements, tasks] = await Promise.all([
           repo.listTeamAnnouncements(workspaceId, {
             viewerAgentId: authUser.id,
             viewerDepartment: authUser.department || '',
-            isManager: authUser.is_manager,
+            isManager: canManageBoard,
           }),
           repo.listTeamTasks(workspaceId, {
             viewerAgentId: authUser.id,
             viewerDepartment: authUser.department || '',
-            isManager: authUser.is_manager,
+            isManager: canManageBoard,
           }),
         ]);
         return sendJson(res, 200, { announcements, tasks });
       }
 
       if (method === 'POST' && pathname === '/api/team-board/announcements') {
-        assertManager();
+        assertPerm('can_manage_team_board', 'ต้องมีสิทธิ์โพสต์ประกาศทีม');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
         const created = await repo.createTeamAnnouncement({
           workspaceId,
@@ -777,7 +847,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
       const annItemMatch = pathname.match(/^\/api\/team-board\/announcements\/([a-zA-Z0-9_-]+)$/);
       if (method === 'PATCH' && annItemMatch) {
-        assertManager();
+        assertPerm('can_manage_team_board', 'ต้องมีสิทธิ์แก้ไขประกาศทีม');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
         const updated = await repo.updateTeamAnnouncement(
           annItemMatch[1],
@@ -795,7 +865,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       }
 
       if (method === 'DELETE' && annItemMatch) {
-        assertManager();
+        assertPerm('can_manage_team_board', 'ต้องมีสิทธิ์ลบประกาศทีม');
         const deleted = await repo.deleteTeamAnnouncement(annItemMatch[1], { workspaceId });
         if (!deleted) return sendJson(res, 404, { error: 'ไม่พบประกาศนี้' });
         sseHub.broadcast('team:updated', { kind: 'announcement_deleted', actorId: authUser.id }, { workspaceId });
@@ -803,7 +873,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       }
 
       if (method === 'POST' && pathname === '/api/team-board/tasks') {
-        assertManager();
+        assertPerm('can_manage_team_board', 'ต้องมีสิทธิ์แจกจ่ายงาน');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
         const created = await repo.createTeamTask({
           workspaceId,
@@ -850,7 +920,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             dueAt: body.dueAt,
             actorAgentId: authUser.id,
             actorDepartment: authUser.department || '',
-            isManager: authUser.is_manager,
+            isManager: hasPerm('can_manage_team_board'),
           },
           { workspaceId }
         );
@@ -860,7 +930,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       }
 
       if (method === 'DELETE' && taskItemMatch) {
-        assertManager();
+        assertPerm('can_manage_team_board', 'ต้องมีสิทธิ์ลบรายการงาน');
         const deleted = await repo.deleteTeamTask(taskItemMatch[1], { workspaceId });
         if (!deleted) return sendJson(res, 404, { error: 'ไม่พบรายการงานนี้' });
         sseHub.broadcast('team:updated', { kind: 'task_deleted', actorId: authUser.id }, { workspaceId });
@@ -1228,7 +1298,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       }
 
       if (method === 'POST' && pathname === '/api/channels') {
-        assertManager();
+        assertPerm('can_manage_channels', 'ต้องมีสิทธิ์จัดการร้านค้า');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
         if (!body.shopCode || !body.name || !['line', 'facebook'].includes(body.platform) || !body.externalChannelId) {
           return sendJson(res, 400, { error: 'Missing required fields: shopCode, name, platform, externalChannelId' });
@@ -1244,7 +1314,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
       const channelItemMatch = pathname.match(/^\/api\/channels\/([a-zA-Z0-9_-]+)$/);
       if (method === 'PATCH' && channelItemMatch) {
-        assertManager();
+        assertPerm('can_manage_channels', 'ต้องมีสิทธิ์จัดการร้านค้า');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
         const updated = await repo.updateChannel(channelItemMatch[1], body, { workspaceId });
         if (!updated) return sendJson(res, 404, { error: 'Channel not found' });
@@ -1257,7 +1327,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       }
 
       if (method === 'DELETE' && channelItemMatch) {
-        assertManager();
+        assertPerm('can_manage_channels', 'ต้องมีสิทธิ์จัดการร้านค้า');
         const deleted = await repo.deleteChannel(channelItemMatch[1], { workspaceId });
         if (!deleted) return sendJson(res, 404, { error: 'ไม่พบร้านค้านี้' });
         sseHub.broadcast(

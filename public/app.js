@@ -13,6 +13,8 @@ const state = {
   editingWorkspaceId: null,
   channels: [],
   agents: [],
+  departments: [],
+  editingDepartmentId: null,
   quickReplies: [],
   customStickers: [],
   campaigns: [],
@@ -300,10 +302,28 @@ const els = {
   agPwHint: document.getElementById('agPwHint'),
   agRoleSelect: document.getElementById('agRoleSelect'),
   agDeptInput: document.getElementById('agDeptInput'),
+  departmentPresets: document.getElementById('departmentPresets'),
   agShopsSection: document.getElementById('agShopsSection'),
   agShopCheckboxes: document.getElementById('agShopCheckboxes'),
+  agPermsSection: document.getElementById('agPermsSection'),
+  agPermCheckboxes: document.getElementById('agPermCheckboxes'),
   cancelAgentEditorBtn: document.getElementById('cancelAgentEditorBtn'),
   agentsListContainer: document.getElementById('agentsListContainer'),
+  agTabStaffBtn: document.getElementById('agTabStaffBtn'),
+  agTabDeptsBtn: document.getElementById('agTabDeptsBtn'),
+  agTabDeptsCount: document.getElementById('agTabDeptsCount'),
+  agStaffPanel: document.getElementById('agStaffPanel'),
+  agDeptsPanel: document.getElementById('agDeptsPanel'),
+  openNewDeptFormBtn: document.getElementById('openNewDeptFormBtn'),
+  deptEditorForm: document.getElementById('deptEditorForm'),
+  deptEditorTitle: document.getElementById('deptEditorTitle'),
+  deptNameInput: document.getElementById('deptNameInput'),
+  deptColorInput: document.getElementById('deptColorInput'),
+  deptColorPalette: document.getElementById('deptColorPalette'),
+  deptPermCheckboxes: document.getElementById('deptPermCheckboxes'),
+  deptMemberCheckboxes: document.getElementById('deptMemberCheckboxes'),
+  cancelDeptEditorBtn: document.getElementById('cancelDeptEditorBtn'),
+  departmentsListContainer: document.getElementById('departmentsListContainer'),
   manageChannelsDialog: document.getElementById('manageChannelsDialog'),
   channelsQuotaPill: document.getElementById('channelsQuotaPill'),
   liveEnvBanner: document.getElementById('liveEnvBanner'),
@@ -1370,30 +1390,41 @@ function filterChannelsForCurrentUser(channels) {
   return channels.filter((c) => allowed.has(c.id));
 }
 
+function hasUserPerm(user, permKey) {
+  if (!user) return false;
+  return Boolean(user.is_manager || user.permissions?.[permKey]);
+}
+
 function renderCurrentUserCard() {
   const u = state.currentUser;
   if (!u) return;
   els.userAvatarBadge.textContent = (u.display_name || '?').slice(0, 2);
   els.userAvatarBadge.style.background = u.avatar_color || '#2563eb';
   els.userDisplayName.textContent = u.display_name;
+  const deptPart = u.department ? ` · ${u.department}` : '';
   const roleLabel = u.is_super_admin
     ? 'SUPER ADMIN · เจ้าของระบบ'
     : u.is_manager
-      ? `${u.role.toUpperCase()} · เห็นทุกร้านในองค์กร`
-      : `${u.role.toUpperCase()} · ${(u.channel_ids || []).length} ร้าน`;
+      ? `${u.role.toUpperCase()}${deptPart} · เห็นทุกร้าน`
+      : `${u.role.toUpperCase()}${deptPart} · ${(u.channel_ids || []).length} ร้าน`;
   els.userRoleLabel.textContent = roleLabel;
 
   const isMgr = Boolean(u.is_manager);
   const isSuper = Boolean(u.is_super_admin);
-  // Tier 3 Agent has NO Dashboard, NO channel settings, NO team management
-  els.openDashboardBtn.classList.toggle('hidden', !isMgr);
+  const canDash = hasUserPerm(u, 'can_view_dashboard');
+  const canBoard = hasUserPerm(u, 'can_manage_team_board');
+  const canCh = hasUserPerm(u, 'can_manage_channels');
+  const canAg = hasUserPerm(u, 'can_manage_agents');
+  const canCamp = hasUserPerm(u, 'can_manage_campaigns');
+
+  els.openDashboardBtn.classList.toggle('hidden', !canDash);
   els.openSaasAdminBtn.classList.toggle('hidden', !isSuper);
-  if (els.miniDashboardBtn) els.miniDashboardBtn.classList.toggle('hidden', !isMgr);
+  if (els.miniDashboardBtn) els.miniDashboardBtn.classList.toggle('hidden', !canDash);
   if (els.miniSaasBtn) els.miniSaasBtn.classList.toggle('hidden', !isSuper);
-  if (els.miniManageChannelsBtn) els.miniManageChannelsBtn.classList.toggle('hidden', !isMgr);
-  if (els.toggleNewTaskBtn) els.toggleNewTaskBtn.classList.toggle('hidden', !isMgr);
-  if (els.toggleNewAnnBtn) els.toggleNewAnnBtn.classList.toggle('hidden', !isMgr);
-  els.openAgentsBtn.classList.toggle('hidden', !isMgr);
+  if (els.miniManageChannelsBtn) els.miniManageChannelsBtn.classList.toggle('hidden', !canCh);
+  if (els.toggleNewTaskBtn) els.toggleNewTaskBtn.classList.toggle('hidden', !canBoard);
+  if (els.toggleNewAnnBtn) els.toggleNewAnnBtn.classList.toggle('hidden', !canBoard);
+  els.openAgentsBtn.classList.toggle('hidden', !canAg);
   if (els.openChangePwBtn) {
     els.openChangePwBtn.textContent = u.totp_enabled ? '🛡 2FA' : '🔑 รหัส';
     els.openChangePwBtn.title = u.totp_enabled
@@ -1401,13 +1432,13 @@ function renderCurrentUserCard() {
       : 'เปลี่ยนรหัสผ่านและเปิดใช้งาน 2FA (Google Authenticator)';
     els.openChangePwBtn.classList.toggle('btn-2fa-active', Boolean(u.totp_enabled));
   }
-  els.openManageChannelsBtn.classList.toggle('hidden', !isMgr);
-  els.openAddChannelBtn.classList.toggle('hidden', !isMgr);
-  els.toggleNewCampBtn.classList.toggle('hidden', !isMgr);
-  els.uploadXlsBtn.classList.toggle('hidden', !isMgr);
-  els.importPastedCodesBtn.classList.toggle('hidden', !isMgr);
-  els.pasteCodesInput.classList.toggle('hidden', !isMgr);
-  els.runManualFallbackBtn.classList.toggle('hidden', !isMgr);
+  els.openManageChannelsBtn.classList.toggle('hidden', !canCh);
+  els.openAddChannelBtn.classList.toggle('hidden', !canCh);
+  els.toggleNewCampBtn.classList.toggle('hidden', !canCamp);
+  els.uploadXlsBtn.classList.toggle('hidden', !canCamp);
+  els.importPastedCodesBtn.classList.toggle('hidden', !canCamp);
+  els.pasteCodesInput.classList.toggle('hidden', !canCamp);
+  els.runManualFallbackBtn.classList.toggle('hidden', !isMgr && !canCamp);
 
   renderWorkspaceHeader();
 }
@@ -1482,6 +1513,50 @@ function renderAgents() {
 // -----------------------------------------------------------------------------
 // 7. Team & Per-Shop RBAC Management UI (Supervisor / Admin Only)
 // -----------------------------------------------------------------------------
+const PERMISSION_DEFS = [
+  { key: 'can_view_dashboard', label: '📊 ดูหน้า Dashboard สถิติ' },
+  { key: 'can_manage_team_board', label: '📋 แจกจ่ายงาน & โพสต์ประกาศทีม' },
+  { key: 'can_manage_campaigns', label: '🎁 จัดการกิจกรรม & โค้ด (.xls)' },
+  { key: 'can_manage_channels', label: '⚙ ตั้งค่า / พัก / ปรับสีร้านค้า' },
+  { key: 'can_manage_agents', label: '👥 จัดการทีม & ฝ่าย' },
+];
+
+function renderPermCheckboxes(containerEl, selectedPerms = {}) {
+  if (!containerEl) return;
+  const nodes = PERMISSION_DEFS.map((p) => {
+    const label = document.createElement('label');
+    label.className = 'shop-checkbox-label';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = p.key;
+    cb.checked = Boolean(selectedPerms?.[p.key]);
+    label.append(cb, document.createTextNode(p.label));
+    return label;
+  });
+  containerEl.replaceChildren(...nodes);
+}
+
+function readPermCheckboxes(containerEl) {
+  const out = {};
+  if (!containerEl) return out;
+  containerEl.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+    if (cb.checked) out[cb.value] = true;
+  });
+  return out;
+}
+
+function renderDepartmentDatalist() {
+  if (!els.departmentPresets) return;
+  const names = getKnownDepartments();
+  els.departmentPresets.replaceChildren(
+    ...names.map((name) => {
+      const opt = document.createElement('option');
+      opt.value = name;
+      return opt;
+    })
+  );
+}
+
 function renderAgentShopCheckboxes(selectedIds = []) {
   const sel = new Set(selectedIds);
   const nodes = state.channels.map((ch) => {
@@ -1502,10 +1577,12 @@ function renderAgentShopCheckboxes(selectedIds = []) {
 function toggleAgentShopsVisibility() {
   const isMgr = ['owner', 'admin', 'supervisor'].includes(els.agRoleSelect.value);
   els.agShopsSection.classList.toggle('hidden', isMgr);
+  els.agPermsSection?.classList.toggle('hidden', isMgr);
 }
 
 function openAgentEditor(agent = null) {
   state.editingAgentId = agent ? agent.id : null;
+  renderDepartmentDatalist();
   els.agentEditorForm.classList.remove('hidden');
   if (agent) {
     els.agentEditorTitle.textContent = `แก้ไขบัญชี: ${agent.display_name}`;
@@ -1515,9 +1592,10 @@ function openAgentEditor(agent = null) {
     els.agPasswordInput.value = '';
     els.agPasswordInput.required = false;
     els.agPwHint.textContent = 'ปล่อยว่างถ้าไม่เปลี่ยน';
-    els.agRoleSelect.value = agent.role;
+    els.agRoleSelect.value = agent.role === 'super_admin' ? 'owner' : agent.role;
     if (els.agDeptInput) els.agDeptInput.value = agent.department || '';
     renderAgentShopCheckboxes(agent.channel_ids || []);
+    renderPermCheckboxes(els.agPermCheckboxes, agent.custom_permissions || {});
   } else {
     els.agentEditorTitle.textContent = 'เพิ่มบัญชีแอดมินใหม่';
     els.agentEditorForm.reset();
@@ -1527,8 +1605,160 @@ function openAgentEditor(agent = null) {
     els.agRoleSelect.value = 'agent';
     if (els.agDeptInput) els.agDeptInput.value = '';
     renderAgentShopCheckboxes([]);
+    renderPermCheckboxes(els.agPermCheckboxes, {});
   }
   toggleAgentShopsVisibility();
+}
+
+function switchAgentsDialogTab(tab) {
+  const isDepts = tab === 'departments';
+  els.agTabStaffBtn?.classList.toggle('active', !isDepts);
+  els.agTabDeptsBtn?.classList.toggle('active', isDepts);
+  els.agStaffPanel?.classList.toggle('hidden', isDepts);
+  els.agDeptsPanel?.classList.toggle('hidden', !isDepts);
+}
+
+function openDepartmentEditor(dept = null) {
+  state.editingDepartmentId = dept ? dept.id : null;
+  els.deptEditorForm?.classList.remove('hidden');
+  if (dept) {
+    els.deptEditorTitle.textContent = `แก้ไขฝ่าย: ${dept.name}`;
+    els.deptNameInput.value = dept.name;
+    renderShopColorPicker(els.deptColorPalette, els.deptColorInput, dept.color || '#7c3aed');
+    renderPermCheckboxes(els.deptPermCheckboxes, dept.permissions || {});
+    renderDeptMemberCheckboxes(dept.member_ids || []);
+  } else {
+    els.deptEditorTitle.textContent = 'สร้างฝ่าย / แผนกใหม่';
+    els.deptEditorForm.reset();
+    renderShopColorPicker(els.deptColorPalette, els.deptColorInput, '#7c3aed');
+    renderPermCheckboxes(els.deptPermCheckboxes, {});
+    renderDeptMemberCheckboxes([]);
+  }
+  els.deptNameInput?.focus();
+}
+
+function renderDeptMemberCheckboxes(selectedIds = []) {
+  if (!els.deptMemberCheckboxes) return;
+  const sel = new Set(selectedIds);
+  const nodes = (state.agents || [])
+    .filter((a) => a.is_active)
+    .map((a) => {
+      const label = document.createElement('label');
+      label.className = 'shop-checkbox-label';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = a.id;
+      cb.checked = sel.has(a.id);
+      const curDept = a.department ? ` (${a.department})` : '';
+      label.append(cb, document.createTextNode(`${a.display_name}${curDept}`));
+      return label;
+    });
+  els.deptMemberCheckboxes.replaceChildren(...nodes);
+}
+
+async function loadDepartmentsManagementList() {
+  const data = await api('/api/departments');
+  state.departments = data.departments || [];
+  if (els.agTabDeptsCount) els.agTabDeptsCount.textContent = String(state.departments.length);
+  renderDepartmentDatalist();
+  renderDepartmentsList();
+}
+
+function renderDepartmentsList() {
+  if (!els.departmentsListContainer) return;
+  if (state.departments.length === 0) {
+    const empty = document.createElement('div');
+    empty.style.padding = '24px';
+    empty.style.textAlign = 'center';
+    empty.style.color = '#64748b';
+    empty.style.fontSize = '13px';
+    empty.textContent = 'ยังไม่ได้สร้างฝ่าย/แผนก กดปุ่ม "+ เพิ่มฝ่ายใหม่" ด้านบนเพื่อสร้างและตั้งชื่อฝ่ายได้เลย';
+    els.departmentsListContainer.replaceChildren(empty);
+    return;
+  }
+
+  const permLabelMap = new Map(PERMISSION_DEFS.map((p) => [p.key, p.label]));
+  const nodes = state.departments.map((dept) => {
+    const row = document.createElement('div');
+    row.className = 'qr-manage-item';
+    if (dept.color) row.style.borderLeft = `4px solid ${dept.color}`;
+
+    const info = document.createElement('div');
+    info.className = 'qr-manage-info';
+
+    const head = document.createElement('div');
+    head.className = 'qr-manage-head';
+    const badge = document.createElement('span');
+    badge.className = 'dept-chip';
+    badge.textContent = `🏢 ${dept.name}`;
+    if (dept.color) {
+      badge.style.background = `color-mix(in srgb, ${dept.color} 14%, #ffffff)`;
+      badge.style.color = dept.color;
+      badge.style.borderColor = `color-mix(in srgb, ${dept.color} 38%, #ffffff)`;
+    }
+    const cnt = document.createElement('span');
+    cnt.className = 'qr-global-tag';
+    cnt.textContent = `${dept.member_count || 0} คน`;
+    head.append(badge, cnt);
+
+    const membersLine = document.createElement('div');
+    membersLine.className = 'qr-manage-text';
+    membersLine.textContent =
+      (dept.member_names || []).length > 0
+        ? `สมาชิก: ${dept.member_names.join(', ')}`
+        : 'ยังไม่มีพนักงานในฝ่ายนี้ (กดแก้ไขเพื่อเลือกพนักงานเข้าฝ่าย)';
+
+    const permsWrap = document.createElement('div');
+    permsWrap.className = 'agent-perm-pills';
+    const grantedKeys = Object.entries(dept.permissions || {})
+      .filter(([, v]) => v === true)
+      .map(([k]) => k);
+    if (grantedKeys.length === 0) {
+      const p = document.createElement('span');
+      p.className = 'qr-global-tag';
+      p.textContent = 'สิทธิ์พื้นฐานพนักงานตอบแชท';
+      permsWrap.append(p);
+    } else {
+      for (const k of grantedKeys) {
+        const p = document.createElement('span');
+        p.className = 'perm-pill';
+        p.textContent = permLabelMap.get(k) || k;
+        permsWrap.append(p);
+      }
+    }
+
+    info.append(head, membersLine, permsWrap);
+
+    const actions = document.createElement('div');
+    actions.className = 'qr-manage-actions';
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'btn btn-secondary compact';
+    editBtn.textContent = '✏️ แก้ไข / สมาชิก';
+    editBtn.addEventListener('click', () => openDepartmentEditor(dept));
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-danger compact';
+    delBtn.textContent = 'ลบ';
+    delBtn.addEventListener('click', async () => {
+      if (!window.confirm(`ลบฝ่าย "${dept.name}" ใช่หรือไม่? (พนักงานไม่ถูกลบ แค่ปลดออกจากฝ่ายนี้)`)) return;
+      try {
+        await api(`/api/departments/${dept.id}`, { method: 'DELETE' });
+        await Promise.all([loadDepartmentsManagementList(), loadAgentsManagementList()]);
+        showToast(`ลบฝ่าย "${dept.name}" เรียบร้อยแล้ว`);
+      } catch (err) {
+        showToast(`ลบไม่สำเร็จ: ${err.message}`);
+      }
+    });
+
+    actions.append(editBtn, delBtn);
+    row.append(info, actions);
+    return row;
+  });
+
+  els.departmentsListContainer.replaceChildren(...nodes);
 }
 
 async function loadAgentsManagementList() {
@@ -1567,6 +1797,11 @@ async function loadAgentsManagementList() {
       const deptTag = document.createElement('span');
       deptTag.className = 'dept-chip';
       deptTag.textContent = `🏢 ${ag.department}`;
+      if (ag.department_color) {
+        deptTag.style.background = `color-mix(in srgb, ${ag.department_color} 14%, #ffffff)`;
+        deptTag.style.color = ag.department_color;
+        deptTag.style.borderColor = `color-mix(in srgb, ${ag.department_color} 38%, #ffffff)`;
+      }
       head.append(deptTag);
     }
     if (ag.totp_enabled) {
@@ -3310,10 +3545,11 @@ const DEFAULT_DEPARTMENTS = [
 ];
 
 function getKnownDepartments() {
+  const fromManaged = (state.departments || []).map((d) => String(d.name || '').trim()).filter(Boolean);
   const fromAgents = (state.agents || [])
     .map((a) => String(a.department || '').trim())
     .filter(Boolean);
-  return [...new Set([...fromAgents, ...DEFAULT_DEPARTMENTS])];
+  return [...new Set([...fromManaged, ...fromAgents, ...DEFAULT_DEPARTMENTS])];
 }
 
 function setTaskAssignMode(mode) {
@@ -3410,7 +3646,7 @@ function renderTeamBoard() {
 
 function renderTeamTasks() {
   if (!els.teamTasksList) return;
-  const isMgr = Boolean(state.currentUser?.is_manager);
+  const isMgr = hasUserPerm(state.currentUser, 'can_manage_team_board');
   const myId = state.currentUser?.id;
   const myDept = String(state.currentUser?.department || '').trim().toLowerCase();
 
@@ -3592,7 +3828,7 @@ function renderTeamTasks() {
 
 function renderTeamAnnouncements() {
   if (!els.teamAnnouncementsList) return;
-  const isMgr = Boolean(state.currentUser?.is_manager);
+  const isMgr = hasUserPerm(state.currentUser, 'can_manage_team_board');
   const list = state.teamAnnouncements || [];
 
   if (list.length === 0) {
@@ -4191,11 +4427,55 @@ function bindEvents() {
     }
   });
 
-  // Team & RBAC Management (Supervisor / Admin)
+  // Team & RBAC Management (Supervisor / Admin / Owner)
   els.openAgentsBtn.addEventListener('click', async () => {
     els.agentEditorForm.classList.add('hidden');
+    els.deptEditorForm?.classList.add('hidden');
+    switchAgentsDialogTab('staff');
     els.agentsDialog.showModal();
-    await loadAgentsManagementList();
+    await Promise.all([loadAgentsManagementList(), loadDepartmentsManagementList()]);
+  });
+  els.agTabStaffBtn?.addEventListener('click', () => switchAgentsDialogTab('staff'));
+  els.agTabDeptsBtn?.addEventListener('click', async () => {
+    switchAgentsDialogTab('departments');
+    await loadDepartmentsManagementList();
+  });
+  els.openNewDeptFormBtn?.addEventListener('click', () => openDepartmentEditor(null));
+  els.cancelDeptEditorBtn?.addEventListener('click', () => {
+    els.deptEditorForm?.classList.add('hidden');
+    state.editingDepartmentId = null;
+  });
+  els.deptEditorForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const memberIds = Array.from(
+      els.deptMemberCheckboxes?.querySelectorAll('input[type="checkbox"]:checked') || []
+    ).map((cb) => cb.value);
+    const payload = {
+      name: els.deptNameInput.value.trim(),
+      color: els.deptColorInput?.value || '#7c3aed',
+      permissions: readPermCheckboxes(els.deptPermCheckboxes),
+      memberIds,
+    };
+    try {
+      if (state.editingDepartmentId) {
+        await api(`/api/departments/${state.editingDepartmentId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        showToast(`อัปเดตฝ่าย "${payload.name}" เรียบร้อยแล้ว`);
+      } else {
+        await api('/api/departments', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        showToast(`สร้างฝ่าย "${payload.name}" เรียบร้อยแล้ว`);
+      }
+      els.deptEditorForm.classList.add('hidden');
+      state.editingDepartmentId = null;
+      await Promise.all([loadDepartmentsManagementList(), loadAgentsManagementList()]);
+    } catch (err) {
+      showToast(`บันทึกฝ่ายไม่สำเร็จ: ${err.message}`);
+    }
   });
   els.openNewAgentFormBtn.addEventListener('click', () => openAgentEditor(null));
   els.cancelAgentEditorBtn.addEventListener('click', () => els.agentEditorForm.classList.add('hidden'));
@@ -4211,6 +4491,7 @@ function bindEvents() {
       email: els.agEmailInput.value.trim(),
       role: els.agRoleSelect.value,
       department: els.agDeptInput ? els.agDeptInput.value.trim() : '',
+      permissions: els.agRoleSelect.value === 'agent' ? readPermCheckboxes(els.agPermCheckboxes) : {},
       channelIds: checkedChannels,
     };
     if (els.agPasswordInput.value) {
@@ -5261,6 +5542,7 @@ async function startAuthenticatedSession(user) {
   state.storageProvider = boot.storageProvider || 'local-disk';
   state.channels = boot.channels;
   state.agents = boot.agents;
+  state.departments = boot.departments || [];
   state.quickReplies = boot.quickReplies;
   state.customStickers = boot.customStickers || [];
   state.campaigns = boot.campaigns || [];

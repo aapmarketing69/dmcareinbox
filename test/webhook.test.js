@@ -2157,3 +2157,74 @@ test('v1.2 Team Board: Manager assigns To-Do tasks & posts Announcements; Staff 
   await app.inject({ method: 'DELETE', url: `/api/team-board/tasks/${deptTaskId}` });
   await app.inject({ method: 'DELETE', url: `/api/team-board/tasks/${multiTaskId}` });
 });
+
+test('v1.2 Tier 2 Custom Departments, Rename Cascade, Member Assignment & Granular Permissions', async () => {
+  // 1. Create a custom-named department with specific permissions & assign agent_2 to it
+  const deptRes = await app.inject({
+    method: 'POST',
+    url: '/api/departments',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      name: 'หัวหน้ากะดึก',
+      color: '#f97316',
+      permissions: { can_manage_team_board: true, can_view_dashboard: true },
+      memberIds: ['agent_2'],
+    },
+  });
+  assert.equal(deptRes.status, 201);
+  const dept = deptRes.json().department;
+  assert.equal(dept.name, 'หัวหน้ากะดึก');
+  assert.equal(dept.member_count, 1);
+
+  // 2. agent_2 inherits can_manage_team_board & can_view_dashboard from department,
+  //    but STILL cannot manage channels (403)
+  const { cookie: tonCookie } = await loginAs('ton@shop.local', 'agent1234');
+  const tonDash = await app.inject({
+    method: 'GET',
+    url: '/api/dashboard?range=30d',
+    headers: { Cookie: tonCookie },
+  });
+  assert.equal(tonDash.status, 200);
+
+  const tonPostTask = await app.inject({
+    method: 'POST',
+    url: '/api/team-board/tasks',
+    headers: { 'Content-Type': 'application/json', Cookie: tonCookie },
+    body: { title: 'งานที่หัวหน้ากะดึกแจก', assignedDepartment: 'หัวหน้ากะดึก' },
+  });
+  assert.equal(tonPostTask.status, 201);
+  const createdTaskId = tonPostTask.json().task.id;
+
+  const tonCreateChBlocked = await app.inject({
+    method: 'POST',
+    url: '/api/channels',
+    headers: { 'Content-Type': 'application/json', Cookie: tonCookie },
+    body: { shopCode: 'x9', name: 'ห้ามสร้าง', platform: 'line', externalChannelId: '99999' },
+  });
+  assert.equal(tonCreateChBlocked.status, 403);
+
+  // 3. Renaming department cascades to agents & tasks cleanly
+  const renameDept = await app.inject({
+    method: 'PATCH',
+    url: `/api/departments/${dept.id}`,
+    headers: { 'Content-Type': 'application/json' },
+    body: { name: 'ฝ่ายคุมกะดึก VIP' },
+  });
+  assert.equal(renameDept.status, 200);
+  assert.equal(renameDept.json().department.name, 'ฝ่ายคุมกะดึก VIP');
+
+  const tonMe = (await app.inject({ method: 'GET', url: '/api/auth/me', headers: { Cookie: tonCookie } })).json();
+  assert.equal(tonMe.user.department, 'ฝ่ายคุมกะดึก VIP');
+
+  // 4. Deleting department removes inherited permissions cleanly
+  await app.inject({ method: 'DELETE', url: `/api/team-board/tasks/${createdTaskId}` });
+  const delDept = await app.inject({ method: 'DELETE', url: `/api/departments/${dept.id}` });
+  assert.equal(delDept.status, 200);
+
+  const tonDashAfter = await app.inject({
+    method: 'GET',
+    url: '/api/dashboard?range=30d',
+    headers: { Cookie: tonCookie },
+  });
+  assert.equal(tonDashAfter.status, 403);
+});

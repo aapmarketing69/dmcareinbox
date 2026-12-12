@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS agents (
   totp_recovery_hashes TEXT NOT NULL DEFAULT '[]',
   session_version INTEGER NOT NULL DEFAULT 1,
   department TEXT NOT NULL DEFAULT '',
+  permissions TEXT NOT NULL DEFAULT '{}',
   role TEXT NOT NULL DEFAULT 'agent',
   avatar_color TEXT NOT NULL DEFAULT '#2563eb',
   is_active INTEGER NOT NULL DEFAULT 1,
@@ -243,6 +244,18 @@ CREATE TABLE IF NOT EXISTS team_tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_team_tasks_ws ON team_tasks(workspace_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS workspace_departments (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT '#7c3aed',
+  permissions TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (workspace_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ws_departments_ws ON workspace_departments(workspace_id, name ASC);
 `;
 
 export function initDb(customDbPath, customEncryptionKey, options = {}) {
@@ -332,6 +345,9 @@ function ensureAgentAuthColumns(db) {
   }
   if (!cols.includes('department')) {
     db.exec("ALTER TABLE agents ADD COLUMN department TEXT NOT NULL DEFAULT ''");
+  }
+  if (!cols.includes('permissions')) {
+    db.exec("ALTER TABLE agents ADD COLUMN permissions TEXT NOT NULL DEFAULT '{}'");
   }
 
   const annCols = db.prepare('PRAGMA table_info(team_announcements)').all().map((c) => c.name);

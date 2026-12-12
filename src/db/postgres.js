@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import { decryptSecret, encryptSecret } from '../services/crypto.service.js';
-import { hashPassword, isManagerRole, isSuperAdminRole } from '../services/auth.service.js';
+import {
+  hashPassword,
+  isManagerRole,
+  isSuperAdminRole,
+  resolveEffectivePermissions,
+  sanitizePermissions,
+} from '../services/auth.service.js';
 import {
   formatConversationSummary,
   formatSubmission,
@@ -40,6 +46,7 @@ const PG_SCHEMA_STATEMENTS = [
     totp_recovery_hashes TEXT NOT NULL DEFAULT '[]',
     session_version INTEGER NOT NULL DEFAULT 1,
     department TEXT NOT NULL DEFAULT '',
+    permissions TEXT NOT NULL DEFAULT '{}',
     role TEXT NOT NULL DEFAULT 'agent',
     avatar_color TEXT NOT NULL DEFAULT '#2563eb',
     is_active INTEGER NOT NULL DEFAULT 1,
@@ -229,6 +236,16 @@ const PG_SCHEMA_STATEMENTS = [
     updated_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_team_tasks_ws ON team_tasks(workspace_id, status, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS workspace_departments (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT '#7c3aed',
+    permissions TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE (workspace_id, name)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ws_departments_ws ON workspace_departments(workspace_id, name ASC)`,
 ];
 
 const PG_MIGRATION_STATEMENTS = [
@@ -240,6 +257,7 @@ const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS totp_recovery_hashes TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE agents ADD COLUMN IF NOT EXISTS permissions TEXT NOT NULL DEFAULT '{}'`,
   `ALTER TABLE team_announcements ADD COLUMN IF NOT EXISTS target_department TEXT`,
   `ALTER TABLE team_tasks ADD COLUMN IF NOT EXISTS assigned_agent_ids TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE team_tasks ADD COLUMN IF NOT EXISTS assigned_department TEXT`,
@@ -659,43 +677,71 @@ export function createPgRepository(pool, encryptionKey) {
     async listAgents(workspaceId = null) {
       const res = workspaceId
         ? await pool.query(
-            'SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = $1 ORDER BY id ASC',
+            'SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = $1 ORDER BY id ASC',
             [workspaceId]
           )
         : await pool.query(
-            'SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC'
+            'SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC'
           );
       const permsRes = await pool.query(
         'SELECT agent_id, channel_id FROM agent_channel_permissions ORDER BY channel_id ASC'
+      );
+      const deptRes = workspaceId
+        ? await pool.query('SELECT workspace_id, name, color, permissions FROM workspace_departments WHERE workspace_id = $1', [workspaceId])
+        : await pool.query('SELECT workspace_id, name, color, permissions FROM workspace_departments');
+      const deptMap = new Map(
+        deptRes.rows.map((d) => [`${d.workspace_id}::${String(d.name).trim().toLowerCase()}`, d])
       );
       const permMap = new Map();
       for (const p of permsRes.rows) {
         if (!permMap.has(p.agent_id)) permMap.set(p.agent_id, []);
         permMap.get(p.agent_id).push(p.channel_id);
       }
-      return res.rows.map((a) => ({
-        ...a,
-        department: a.department || '',
-        is_active: Boolean(a.is_active),
-        must_change_password: Boolean(a.must_change_password),
-        totp_enabled: Boolean(a.totp_enabled),
-        session_version: Number(a.session_version || 1),
-        is_super_admin: isSuperAdminRole(a.role),
-        is_manager: isManagerRole(a.role),
-        channel_ids: permMap.get(a.id) || [],
-      }));
+      return res.rows.map((a) => {
+        const ownPerms = sanitizePermissions(safeJsonParse(a.permissions, {}));
+        const deptEntry = a.department
+          ? deptMap.get(`${a.workspace_id || 'ws_default'}::${String(a.department).trim().toLowerCase()}`)
+          : null;
+        const deptPerms = deptEntry ? sanitizePermissions(safeJsonParse(deptEntry.permissions, {})) : {};
+        return {
+          ...a,
+          department: a.department || '',
+          department_color: deptEntry?.color || null,
+          custom_permissions: ownPerms,
+          permissions: resolveEffectivePermissions(a.role, ownPerms, deptPerms),
+          is_active: Boolean(a.is_active),
+          must_change_password: Boolean(a.must_change_password),
+          totp_enabled: Boolean(a.totp_enabled),
+          session_version: Number(a.session_version || 1),
+          is_super_admin: isSuperAdminRole(a.role),
+          is_manager: isManagerRole(a.role),
+          channel_ids: permMap.get(a.id) || [],
+        };
+      });
     },
 
     async getAgentById(id) {
       const res = await pool.query(
-        'SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = $1',
+        'SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = $1',
         [id]
       );
       const a = res.rows[0];
       if (!a) return null;
+      const ownPerms = sanitizePermissions(safeJsonParse(a.permissions, {}));
+      const deptRes = a.department
+        ? await pool.query(
+            'SELECT color, permissions FROM workspace_departments WHERE workspace_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1',
+            [a.workspace_id || 'ws_default', String(a.department).trim()]
+          )
+        : { rows: [] };
+      const deptEntry = deptRes.rows[0] || null;
+      const deptPerms = deptEntry ? sanitizePermissions(safeJsonParse(deptEntry.permissions, {})) : {};
       return {
         ...a,
         department: a.department || '',
+        department_color: deptEntry?.color || null,
+        custom_permissions: ownPerms,
+        permissions: resolveEffectivePermissions(a.role, ownPerms, deptPerms),
         is_active: Boolean(a.is_active),
         must_change_password: Boolean(a.must_change_password),
         totp_enabled: Boolean(a.totp_enabled),
@@ -770,6 +816,7 @@ export function createPgRepository(pool, encryptionKey) {
       password,
       role = 'agent',
       department = '',
+      permissions = {},
       avatarColor = '#2563eb',
       channelIds = [],
     }) {
@@ -807,9 +854,19 @@ export function createPgRepository(pool, encryptionKey) {
       try {
         await client.query('BEGIN');
         await client.query(
-          `INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, department, avatar_color, is_active)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1)`,
-          [id, workspaceId, displayName.trim(), cleanEmail, pwHash, role, String(department || '').trim().slice(0, 80), avatarColor || '#2563eb']
+          `INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, department, permissions, avatar_color, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1)`,
+          [
+            id,
+            workspaceId,
+            displayName.trim(),
+            cleanEmail,
+            pwHash,
+            role,
+            String(department || '').trim().slice(0, 80),
+            JSON.stringify(sanitizePermissions(permissions)),
+            avatarColor || '#2563eb',
+          ]
         );
         if (Array.isArray(channelIds) && channelIds.length > 0) {
           for (const chId of channelIds) {
@@ -833,7 +890,7 @@ export function createPgRepository(pool, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    async updateAgent(agentId, { displayName, role, department, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+    async updateAgent(agentId, { displayName, role, department, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existingRes = await pool.query('SELECT id, workspace_id, role FROM agents WHERE id = $1', [agentId]);
       const existing = existingRes.rows[0];
       if (!existing) return null;
@@ -854,6 +911,12 @@ export function createPgRepository(pool, encryptionKey) {
         }
         if (typeof department === 'string') {
           await client.query('UPDATE agents SET department = $1 WHERE id = $2', [department.trim().slice(0, 80), agentId]);
+        }
+        if (permissions !== undefined && permissions !== null && typeof permissions === 'object') {
+          await client.query('UPDATE agents SET permissions = $1 WHERE id = $2', [
+            JSON.stringify(sanitizePermissions(permissions)),
+            agentId,
+          ]);
         }
         if (typeof isActive === 'boolean') {
           await client.query('UPDATE agents SET is_active = $1 WHERE id = $2', [isActive ? 1 : 0, agentId]);
@@ -2506,6 +2569,182 @@ export function createPgRepository(pool, encryptionKey) {
         throw err;
       }
       await pool.query('DELETE FROM team_tasks WHERE id = $1', [id]);
+      return { deleted: true, id };
+    },
+
+    // =========================================================================
+    // CUSTOM WORKSPACE DEPARTMENTS & PERMISSION PROFILES (Tier 2+)
+    // =========================================================================
+    async listDepartments(workspaceId = 'ws_default') {
+      const res = await pool.query(
+        'SELECT * FROM workspace_departments WHERE workspace_id = $1 ORDER BY name ASC',
+        [workspaceId]
+      );
+      const agRes = await pool.query(
+        'SELECT id, display_name, department FROM agents WHERE workspace_id = $1',
+        [workspaceId]
+      );
+      return res.rows.map((row) => {
+        const norm = String(row.name || '').trim().toLowerCase();
+        const members = agRes.rows.filter((a) => String(a.department || '').trim().toLowerCase() === norm);
+        return {
+          ...row,
+          permissions: sanitizePermissions(safeJsonParse(row.permissions, {})),
+          member_count: members.length,
+          member_ids: members.map((m) => m.id),
+          member_names: members.map((m) => m.display_name),
+        };
+      });
+    },
+
+    async createDepartment({ workspaceId = 'ws_default', name, color = '#7c3aed', permissions = {}, memberIds = null }) {
+      const cleanName = String(name || '').trim().slice(0, 80);
+      if (!cleanName) {
+        const err = new Error('กรุณากรอกชื่อฝ่าย / แผนก');
+        err.statusCode = 400;
+        throw err;
+      }
+      const dup = await pool.query(
+        'SELECT id FROM workspace_departments WHERE workspace_id = $1 AND LOWER(name) = LOWER($2)',
+        [workspaceId, cleanName]
+      );
+      if (dup.rows.length > 0) {
+        const err = new Error(`มีฝ่าย "${cleanName}" อยู่ในองค์กรนี้แล้ว`);
+        err.statusCode = 409;
+        throw err;
+      }
+      const cleanColor = /^#[0-9a-fA-F]{6}$/.test(String(color || '').trim())
+        ? String(color).trim().toLowerCase()
+        : '#7c3aed';
+      const id = `dept_${crypto.randomBytes(4).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO workspace_departments (id, workspace_id, name, color, permissions, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [id, workspaceId, cleanName, cleanColor, JSON.stringify(sanitizePermissions(permissions)), nowIso]
+        );
+        if (Array.isArray(memberIds) && memberIds.length > 0) {
+          for (const agId of memberIds) {
+            await client.query('UPDATE agents SET department = $1 WHERE id = $2 AND workspace_id = $3', [
+              cleanName,
+              agId,
+              workspaceId,
+            ]);
+          }
+        }
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+      const list = await this.listDepartments(workspaceId);
+      return list.find((d) => d.id === id) || null;
+    },
+
+    async updateDepartment(id, { name, color, permissions, memberIds }, { workspaceId = null } = {}) {
+      const existingRes = await pool.query('SELECT * FROM workspace_departments WHERE id = $1', [id]);
+      const existing = existingRes.rows[0];
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์แก้ไขฝ่ายนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      const targetName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : existing.name;
+      if (targetName.toLowerCase() !== String(existing.name).toLowerCase()) {
+        const dup = await pool.query(
+          'SELECT id FROM workspace_departments WHERE workspace_id = $1 AND LOWER(name) = LOWER($2) AND id != $3',
+          [existing.workspace_id, targetName, id]
+        );
+        if (dup.rows.length > 0) {
+          const err = new Error(`มีฝ่าย "${targetName}" อยู่ในองค์กรนี้แล้ว`);
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        if (targetName !== existing.name) {
+          await client.query('UPDATE workspace_departments SET name = $1 WHERE id = $2', [targetName, id]);
+          await client.query(
+            'UPDATE agents SET department = $1 WHERE workspace_id = $2 AND LOWER(department) = LOWER($3)',
+            [targetName, existing.workspace_id, existing.name]
+          );
+          await client.query(
+            'UPDATE team_tasks SET assigned_department = $1 WHERE workspace_id = $2 AND LOWER(assigned_department) = LOWER($3)',
+            [targetName, existing.workspace_id, existing.name]
+          );
+          await client.query(
+            'UPDATE team_announcements SET target_department = $1 WHERE workspace_id = $2 AND LOWER(target_department) = LOWER($3)',
+            [targetName, existing.workspace_id, existing.name]
+          );
+        }
+        if (typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color.trim())) {
+          await client.query('UPDATE workspace_departments SET color = $1 WHERE id = $2', [
+            color.trim().toLowerCase(),
+            id,
+          ]);
+        }
+        if (permissions && typeof permissions === 'object') {
+          await client.query('UPDATE workspace_departments SET permissions = $1 WHERE id = $2', [
+            JSON.stringify(sanitizePermissions(permissions)),
+            id,
+          ]);
+        }
+        if (Array.isArray(memberIds)) {
+          await client.query(
+            "UPDATE agents SET department = '' WHERE workspace_id = $1 AND LOWER(department) = LOWER($2)",
+            [existing.workspace_id, targetName]
+          );
+          for (const agId of memberIds) {
+            await client.query('UPDATE agents SET department = $1 WHERE id = $2 AND workspace_id = $3', [
+              targetName,
+              agId,
+              existing.workspace_id,
+            ]);
+          }
+        }
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+      const list = await this.listDepartments(existing.workspace_id);
+      return list.find((d) => d.id === id) || null;
+    },
+
+    async deleteDepartment(id, { workspaceId = null } = {}) {
+      const existingRes = await pool.query('SELECT * FROM workspace_departments WHERE id = $1', [id]);
+      const existing = existingRes.rows[0];
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์ลบฝ่ายนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          "UPDATE agents SET department = '' WHERE workspace_id = $1 AND LOWER(department) = LOWER($2)",
+          [existing.workspace_id, existing.name]
+        );
+        await client.query('DELETE FROM workspace_departments WHERE id = $1', [id]);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
       return { deleted: true, id };
     },
   };

@@ -135,3 +135,39 @@ export function isSuperAdminRole(role) {
 export function isManagerRole(role) {
   return ['super_admin', 'owner', 'admin', 'supervisor'].includes(String(role || '').toLowerCase());
 }
+
+export const PERMISSION_KEYS = [
+  'can_view_dashboard',
+  'can_manage_team_board',
+  'can_manage_campaigns',
+  'can_manage_channels',
+  'can_manage_agents',
+];
+
+export function sanitizePermissions(input) {
+  const out = {};
+  if (!input || typeof input !== 'object') return out;
+  for (const key of PERMISSION_KEYS) {
+    if (typeof input[key] === 'boolean') {
+      out[key] = input[key];
+    }
+  }
+  return out;
+}
+
+export function resolveEffectivePermissions(role, agentPermissions = {}, departmentPermissions = {}) {
+  const manager = isManagerRole(role);
+  const effective = {};
+  for (const key of PERMISSION_KEYS) {
+    if (manager) {
+      effective[key] = true;
+    } else if (typeof agentPermissions?.[key] === 'boolean') {
+      effective[key] = agentPermissions[key];
+    } else if (typeof departmentPermissions?.[key] === 'boolean') {
+      effective[key] = departmentPermissions[key];
+    } else {
+      effective[key] = false;
+    }
+  }
+  return effective;
+}
