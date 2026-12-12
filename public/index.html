@@ -883,10 +883,10 @@
         </button>
       </div>
 
-      <!-- Tab 1: Staff & Granular Permissions -->
+      <!-- Tab 1: Staff -->
       <div id="agStaffPanel" class="team-tab-panel">
         <div class="camp-top-bar">
-          <span style="font-size:12.5px;color:#64748b;">กำหนดสิทธิ์แยกร้านค้า, สิทธิ์ฟังก์ชันรายคน และสังกัดฝ่ายได้อิสระ</span>
+          <span style="font-size:12.5px;color:#64748b;">เลือก Role เพื่อกำหนดสิทธิ์ และเลือกฝ่ายที่สังกัด (จัดการได้ในแท็บถัดไป)</span>
           <span id="agentsQuotaPill" class="quota-summary-pill">0 / 0 คน</span>
           <button type="button" id="openNewAgentFormBtn" class="btn btn-primary compact">+ เพิ่มแอดมินใหม่</button>
         </div>
@@ -903,41 +903,28 @@
               <input id="agEmailInput" type="email" class="text-input" placeholder="boy@shop.local" required />
             </label>
             <label class="field-group">
-              <span>🏷 ตำแหน่งงาน (พิมพ์ตั้งชื่อตำแหน่งเองได้)</span>
-              <input id="agJobTitleInput" type="text" class="text-input" list="jobTitlePresets" placeholder="เช่น แอดมินตอบแชท, พนักงานเติมเครดิต, หัวหน้ากะดึก" maxlength="80" />
-              <datalist id="jobTitlePresets">
-                <option value="แอดมินตอบแชท"></option>
-                <option value="แอดมินตอบแชทอาวุโส"></option>
-                <option value="พนักงานเติมเครดิต"></option>
-                <option value="หัวหน้ากะเช้า"></option>
-                <option value="หัวหน้ากะดึก"></option>
-                <option value="ฝ่ายบัญชี / การเงิน"></option>
-                <option value="ผู้จัดการร้าน"></option>
-              </datalist>
+              <span>🛡 บทบาท / สิทธิ์ (Role)</span>
+              <select id="agRoleSelect" class="select-input"></select>
             </label>
             <label class="field-group">
               <span>🏢 ฝ่าย / แผนกที่สังกัด</span>
-              <input id="agDeptInput" type="text" class="text-input" list="departmentPresets" placeholder="เลือกฝ่ายที่มี หรือพิมพ์ชื่อฝ่าย..." maxlength="80" />
-              <datalist id="departmentPresets"></datalist>
+              <select id="agDeptSelect" class="select-input">
+                <option value="">— ไม่ระบุฝ่าย —</option>
+              </select>
+            </label>
+            <label class="field-group">
+              <span>🏷 ตำแหน่งงาน (ไม่บังคับ · พิมพ์เองได้)</span>
+              <input id="agJobTitleInput" type="text" class="text-input" placeholder="ปล่อยว่างได้ หรือพิมพ์ชื่อตำแหน่ง..." maxlength="80" />
             </label>
             <label class="field-group">
               <span>รหัสผ่าน (<span id="agPwHint">อย่างน้อย 6 ตัว</span>)</span>
               <input id="agPasswordInput" type="password" class="text-input" placeholder="••••••" />
             </label>
-            <label class="field-group">
-              <span>🛡 บทบาท (Role — สร้าง/แก้ชื่อได้ในแท็บ "จัดการ Role")</span>
-              <select id="agRoleSelect" class="select-input"></select>
-            </label>
           </div>
 
           <div id="agShopsSection" class="field-group">
-            <span>ร้านค้าที่อนุญาตให้เห็นและตอบแชทได้:</span>
+            <span>ร้านค้าที่อนุญาตให้เห็นและตอบแชทได้ (เฉพาะ Role ที่ไม่ได้เปิด "เห็นทุกร้าน"):</span>
             <div id="agShopCheckboxes" class="shop-checkbox-grid"></div>
-          </div>
-
-          <div id="agPermsSection" class="field-group">
-            <span>🔐 สิทธิ์ฟังก์ชันเพิ่มเติมเฉพาะคนนี้ (นอกจากสิทธิ์เริ่มต้นของฝ่าย):</span>
-            <div id="agPermCheckboxes" class="perm-checkbox-grid"></div>
           </div>
 
           <div style="display:flex;justify-content:flex-end;gap:8px;">
@@ -984,10 +971,10 @@
         <div id="rolesListContainer" class="qr-manage-list"></div>
       </div>
 
-      <!-- Tab 3: Custom Departments & Department Permissions (Tier 2+) -->
+      <!-- Tab 3: Custom Departments (Grouping for Tasks & Announcements — permissions controlled by Role) -->
       <div id="agDeptsPanel" class="team-tab-panel hidden">
         <div class="camp-top-bar">
-          <span style="font-size:12.5px;color:#64748b;">สร้างฝ่าย ตั้งชื่อเอง กำหนดสิทธิ์เริ่มต้นของฝ่าย และติ๊กเลือกพนักงานเข้าฝ่ายได้เลย</span>
+          <span style="font-size:12.5px;color:#64748b;">จัดกลุ่มพนักงานเป็นฝ่าย/แผนก เพื่อใช้แจกงานและส่งประกาศแยกฝ่าย (สิทธิ์การใช้งานคุมจากแท็บ "จัดการ Role")</span>
           <button type="button" id="openNewDeptFormBtn" class="btn btn-primary compact">+ เพิ่มฝ่ายใหม่</button>
         </div>
 
@@ -996,18 +983,13 @@
           <div class="agent-form-grid">
             <label class="field-group" style="grid-column:1 / -1;">
               <span>ชื่อฝ่าย / แผนก (ตั้งชื่อเองได้อิสระ)</span>
-              <input id="deptNameInput" type="text" class="text-input" placeholder="เช่น ฝ่ายเติมเครดิต, ฝ่ายตอบแชท VIP, หัวหน้ากะดึก" maxlength="80" required />
+              <input id="deptNameInput" type="text" class="text-input" placeholder="ตั้งชื่อฝ่าย เช่น ฝ่ายตอบแชท, กะดึก..." maxlength="80" required />
             </label>
             <div class="field-group" style="grid-column:1 / -1;">
               <span>🎨 สีป้ายฝ่าย</span>
               <input id="deptColorInput" type="hidden" value="#7c3aed" />
               <div id="deptColorPalette" class="shop-color-picker"></div>
             </div>
-          </div>
-
-          <div class="field-group">
-            <span>🔐 สิทธิ์เริ่มต้นของพนักงานในฝ่ายนี้ (ติ๊กเลือกได้อิสระ):</span>
-            <div id="deptPermCheckboxes" class="perm-checkbox-grid"></div>
           </div>
 
           <div class="field-group">
@@ -1342,8 +1324,9 @@
                 <div id="taskAssigneeCheckboxes" class="shop-checkbox-grid"></div>
               </div>
               <div id="taskDeptPickerWrap" class="hidden" style="margin-top:6px;">
-                <input id="taskDeptInput" type="text" class="text-input" list="taskDeptOptionsList" placeholder="เลือกหรือพิมพ์ชื่อแผนก เช่น ฝ่ายตอบแชท, กะดึก..." maxlength="80" />
-                <datalist id="taskDeptOptionsList"></datalist>
+                <select id="taskDeptSelect" class="select-input">
+                  <option value="">— เลือกฝ่ายที่สร้างไว้ —</option>
+                </select>
               </div>
             </div>
             <label class="field-group">

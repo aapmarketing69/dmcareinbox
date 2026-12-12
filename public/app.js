@@ -304,12 +304,9 @@ const els = {
   agPwHint: document.getElementById('agPwHint'),
   agRoleSelect: document.getElementById('agRoleSelect'),
   agJobTitleInput: document.getElementById('agJobTitleInput'),
-  agDeptInput: document.getElementById('agDeptInput'),
-  departmentPresets: document.getElementById('departmentPresets'),
+  agDeptSelect: document.getElementById('agDeptSelect'),
   agShopsSection: document.getElementById('agShopsSection'),
   agShopCheckboxes: document.getElementById('agShopCheckboxes'),
-  agPermsSection: document.getElementById('agPermsSection'),
-  agPermCheckboxes: document.getElementById('agPermCheckboxes'),
   cancelAgentEditorBtn: document.getElementById('cancelAgentEditorBtn'),
   agentsListContainer: document.getElementById('agentsListContainer'),
   agTabStaffBtn: document.getElementById('agTabStaffBtn'),
@@ -335,7 +332,6 @@ const els = {
   deptNameInput: document.getElementById('deptNameInput'),
   deptColorInput: document.getElementById('deptColorInput'),
   deptColorPalette: document.getElementById('deptColorPalette'),
-  deptPermCheckboxes: document.getElementById('deptPermCheckboxes'),
   deptMemberCheckboxes: document.getElementById('deptMemberCheckboxes'),
   cancelDeptEditorBtn: document.getElementById('cancelDeptEditorBtn'),
   departmentsListContainer: document.getElementById('departmentsListContainer'),
@@ -408,8 +404,7 @@ const els = {
   taskPeoplePickerWrap: document.getElementById('taskPeoplePickerWrap'),
   taskAssigneeCheckboxes: document.getElementById('taskAssigneeCheckboxes'),
   taskDeptPickerWrap: document.getElementById('taskDeptPickerWrap'),
-  taskDeptInput: document.getElementById('taskDeptInput'),
-  taskDeptOptionsList: document.getElementById('taskDeptOptionsList'),
+  taskDeptSelect: document.getElementById('taskDeptSelect'),
   taskChannelSelect: document.getElementById('taskChannelSelect'),
   taskPrioritySelect: document.getElementById('taskPrioritySelect'),
   taskDueInput: document.getElementById('taskDueInput'),
@@ -1591,16 +1586,27 @@ function populateAgentRoleSelect(selectedRoleId = null) {
   }
 }
 
-function renderDepartmentDatalist() {
-  if (!els.departmentPresets) return;
-  const names = getKnownDepartments();
-  els.departmentPresets.replaceChildren(
-    ...names.map((name) => {
-      const opt = document.createElement('option');
-      opt.value = name;
-      return opt;
-    })
-  );
+function populateAgentDepartmentSelect(selectedDept = '') {
+  if (!els.agDeptSelect) return;
+  const depts = getKnownDepartments();
+  const noneOpt = document.createElement('option');
+  noneOpt.value = '';
+  noneOpt.textContent = '— ไม่ระบุฝ่าย —';
+  const opts = depts.map((name) => {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = `🏢 ${name}`;
+    return opt;
+  });
+  // If agent has a legacy department name not in managed list, keep it selectable so it doesn't vanish
+  if (selectedDept && !depts.some((d) => d.toLowerCase() === selectedDept.toLowerCase())) {
+    const legacyOpt = document.createElement('option');
+    legacyOpt.value = selectedDept;
+    legacyOpt.textContent = `🏢 ${selectedDept}`;
+    opts.push(legacyOpt);
+  }
+  els.agDeptSelect.replaceChildren(noneOpt, ...opts);
+  els.agDeptSelect.value = selectedDept || '';
 }
 
 function renderAgentShopCheckboxes(selectedIds = []) {
@@ -1624,12 +1630,10 @@ function toggleAgentShopsVisibility() {
   const selectedRole = (state.roles || []).find((r) => r.id === els.agRoleSelect.value);
   const seesAll = Boolean(selectedRole?.permissions?.can_see_all_channels);
   els.agShopsSection.classList.toggle('hidden', seesAll);
-  els.agPermsSection?.classList.remove('hidden');
 }
 
 function openAgentEditor(agent = null) {
   state.editingAgentId = agent ? agent.id : null;
-  renderDepartmentDatalist();
   els.agentEditorForm.classList.remove('hidden');
   if (agent) {
     els.agentEditorTitle.textContent = `แก้ไขบัญชี: ${agent.display_name}`;
@@ -1642,9 +1646,8 @@ function openAgentEditor(agent = null) {
     populateAgentRoleSelect(agent.role_id);
     els.agRoleSelect.disabled = Boolean(agent.is_super_admin);
     if (els.agJobTitleInput) els.agJobTitleInput.value = agent.job_title || '';
-    if (els.agDeptInput) els.agDeptInput.value = agent.department || '';
+    populateAgentDepartmentSelect(agent.department || '');
     renderAgentShopCheckboxes(agent.channel_ids || []);
-    renderPermCheckboxes(els.agPermCheckboxes, agent.custom_permissions || {});
   } else {
     els.agentEditorTitle.textContent = 'เพิ่มบัญชีแอดมินใหม่';
     els.agentEditorForm.reset();
@@ -1654,9 +1657,8 @@ function openAgentEditor(agent = null) {
     els.agPwHint.textContent = 'อย่างน้อย 6 ตัว';
     populateAgentRoleSelect(null);
     if (els.agJobTitleInput) els.agJobTitleInput.value = '';
-    if (els.agDeptInput) els.agDeptInput.value = '';
+    populateAgentDepartmentSelect('');
     renderAgentShopCheckboxes([]);
-    renderPermCheckboxes(els.agPermCheckboxes, {});
   }
   toggleAgentShopsVisibility();
 }
@@ -1780,13 +1782,11 @@ function openDepartmentEditor(dept = null) {
     els.deptEditorTitle.textContent = `แก้ไขฝ่าย: ${dept.name}`;
     els.deptNameInput.value = dept.name;
     renderShopColorPicker(els.deptColorPalette, els.deptColorInput, dept.color || '#7c3aed');
-    renderPermCheckboxes(els.deptPermCheckboxes, dept.permissions || {});
     renderDeptMemberCheckboxes(dept.member_ids || []);
   } else {
     els.deptEditorTitle.textContent = 'สร้างฝ่าย / แผนกใหม่';
     els.deptEditorForm.reset();
     renderShopColorPicker(els.deptColorPalette, els.deptColorInput, '#7c3aed');
-    renderPermCheckboxes(els.deptPermCheckboxes, {});
     renderDeptMemberCheckboxes([]);
   }
   els.deptNameInput?.focus();
@@ -1815,7 +1815,6 @@ async function loadDepartmentsManagementList() {
   const data = await api('/api/departments');
   state.departments = data.departments || [];
   if (els.agTabDeptsCount) els.agTabDeptsCount.textContent = String(state.departments.length);
-  renderDepartmentDatalist();
   renderDepartmentsList();
 }
 
@@ -1863,26 +1862,7 @@ function renderDepartmentsList() {
         ? `สมาชิก: ${dept.member_names.join(', ')}`
         : 'ยังไม่มีพนักงานในฝ่ายนี้ (กดแก้ไขเพื่อเลือกพนักงานเข้าฝ่าย)';
 
-    const permsWrap = document.createElement('div');
-    permsWrap.className = 'agent-perm-pills';
-    const grantedKeys = Object.entries(dept.permissions || {})
-      .filter(([, v]) => v === true)
-      .map(([k]) => k);
-    if (grantedKeys.length === 0) {
-      const p = document.createElement('span');
-      p.className = 'qr-global-tag';
-      p.textContent = 'สิทธิ์พื้นฐานพนักงานตอบแชท';
-      permsWrap.append(p);
-    } else {
-      for (const k of grantedKeys) {
-        const p = document.createElement('span');
-        p.className = 'perm-pill';
-        p.textContent = permLabelMap.get(k) || k;
-        permsWrap.append(p);
-      }
-    }
-
-    info.append(head, membersLine, permsWrap);
+    info.append(head, membersLine);
 
     const actions = document.createElement('div');
     actions.className = 'qr-manage-actions';
@@ -3700,22 +3680,9 @@ async function loadTeamBoard() {
   }
 }
 
-const DEFAULT_DEPARTMENTS = [
-  'ฝ่ายตอบแชท',
-  'ฝ่ายการเงิน / เติมเครดิต',
-  'ฝ่ายการตลาด',
-  'ฝ่ายดูแลลูกค้า',
-  'กะเช้า',
-  'กะบ่าย',
-  'กะดึก',
-];
-
 function getKnownDepartments() {
-  const fromManaged = (state.departments || []).map((d) => String(d.name || '').trim()).filter(Boolean);
-  const fromAgents = (state.agents || [])
-    .map((a) => String(a.department || '').trim())
-    .filter(Boolean);
-  return [...new Set([...fromManaged, ...fromAgents, ...DEFAULT_DEPARTMENTS])];
+  // ONLY return departments actually created by the user in "จัดการฝ่าย / แผนก" (no hardcoded phantom items!)
+  return [...new Set((state.departments || []).map((d) => String(d.name || '').trim()).filter(Boolean))];
 }
 
 function setTaskAssignMode(mode) {
@@ -3745,14 +3712,17 @@ function populateTeamTaskSelectors() {
     els.taskAssigneeCheckboxes.replaceChildren(...checkboxes);
   }
   const depts = getKnownDepartments();
-  if (els.taskDeptOptionsList) {
-    els.taskDeptOptionsList.replaceChildren(
-      ...depts.map((d) => {
-        const opt = document.createElement('option');
-        opt.value = d;
-        return opt;
-      })
-    );
+  if (els.taskDeptSelect) {
+    const emptyOpt = document.createElement('option');
+    emptyOpt.value = '';
+    emptyOpt.textContent = depts.length > 0 ? '— เลือกฝ่ายที่ต้องการมอบหมาย —' : 'ยังไม่ได้สร้างฝ่าย (สร้างได้ที่ ทีม & สิทธิ์)';
+    const deptOpts = depts.map((d) => {
+      const opt = document.createElement('option');
+      opt.value = d;
+      opt.textContent = `🏢 ${d}`;
+      return opt;
+    });
+    els.taskDeptSelect.replaceChildren(emptyOpt, ...deptOpts);
   }
   if (els.annTargetDeptSelect) {
     const allOpt = document.createElement('option');
@@ -4658,7 +4628,6 @@ function bindEvents() {
     const payload = {
       name: els.deptNameInput.value.trim(),
       color: els.deptColorInput?.value || '#7c3aed',
-      permissions: readPermCheckboxes(els.deptPermCheckboxes),
       memberIds,
     };
     try {
@@ -4696,8 +4665,7 @@ function bindEvents() {
       email: els.agEmailInput.value.trim(),
       roleId: els.agRoleSelect.disabled ? undefined : els.agRoleSelect.value,
       jobTitle: els.agJobTitleInput ? els.agJobTitleInput.value.trim() : '',
-      department: els.agDeptInput ? els.agDeptInput.value.trim() : '',
-      permissions: readPermCheckboxes(els.agPermCheckboxes),
+      department: els.agDeptSelect ? els.agDeptSelect.value : '',
       channelIds: checkedChannels,
     };
     if (els.agPasswordInput.value) {
@@ -5045,10 +5013,10 @@ function bindEvents() {
         return;
       }
     } else if (state.taskAssignMode === 'department') {
-      assignedDepartment = els.taskDeptInput?.value.trim() || '';
+      assignedDepartment = els.taskDeptSelect?.value.trim() || '';
       if (!assignedDepartment) {
-        showToast('กรุณาเลือกหรือพิมพ์ชื่อแผนกที่ต้องการมอบหมายงาน');
-        els.taskDeptInput?.focus();
+        showToast('กรุณาเลือกฝ่ายที่ต้องการมอบหมายงาน');
+        els.taskDeptSelect?.focus();
         return;
       }
     }
