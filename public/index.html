@@ -158,6 +158,9 @@
           <span class="dot facebook" style="margin:0;width:12px;height:12px;"></span><span id="miniFbDot" class="mini-badge facebook hidden"></span>
         </button>
         <div class="mini-rail-divider"></div>
+        <button type="button" id="miniTeamBoardBtn" class="mini-rail-btn" title="งาน (To-Do) &amp; ประกาศทีม">
+          📋<span id="miniTeamBoardDot" class="mini-badge hidden"></span>
+        </button>
         <button type="button" id="miniDashboardBtn" class="mini-rail-btn hidden" title="Dashboard">📊</button>
         <button type="button" id="miniSaasBtn" class="mini-rail-btn hidden" title="ลูกค้า SaaS">🏢</button>
         <button type="button" id="miniCampaignsBtn" class="mini-rail-btn" title="กิจกรรม &amp; โค้ด (.xls)">🎁</button>
@@ -167,6 +170,10 @@
       <div class="sidebar-actions">
         <button type="button" id="openSimulatorBtn" class="btn btn-primary full-width">
           + จำลองลูกค้าทัก (Simulator)
+        </button>
+        <button type="button" id="openTeamBoardBtn" class="btn btn-team-board full-width">
+          <span>📋 งาน &amp; ประกาศทีม</span>
+          <span id="teamBoardBadge" class="badge hidden">0</span>
         </button>
         <div class="inline-form">
           <button type="button" id="openDashboardBtn" class="btn btn-dashboard compact hidden" style="flex:1;">
@@ -1168,6 +1175,127 @@
 
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-close-dialog="saasAdminDialog">ปิดหน้าต่าง</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal 11: Team Board (Shift To-Do List & Team Announcements) -->
+  <dialog id="teamBoardDialog" class="modal modal-xl">
+    <div class="modal-body">
+      <div class="modal-header">
+        <div>
+          <h3>📋 บอร์ดงาน (To-Do List) &amp; ประชาสัมพันธ์ทีม</h3>
+          <span style="font-size:12px;color:#64748b;">หัวหน้าแจกจ่ายงานและปักหมุดประกาศ · พนักงานอัปเดตสถานะงานและกดรับทราบได้แบบเรียลไทม์</span>
+        </div>
+        <button type="button" class="icon-btn" data-close-dialog="teamBoardDialog" aria-label="ปิด">&times;</button>
+      </div>
+
+      <div class="team-board-tabs" role="tablist">
+        <button type="button" id="teamTabTasksBtn" class="team-tab-btn active" data-team-tab="tasks">
+          📋 รายการงาน (To-Do) <span id="teamTabTasksCount" class="tab-count">0</span>
+        </button>
+        <button type="button" id="teamTabAnnBtn" class="team-tab-btn" data-team-tab="announcements">
+          📢 ประชาสัมพันธ์ทีม <span id="teamTabAnnCount" class="tab-count">0</span>
+        </button>
+      </div>
+
+      <!-- Tab 1: To-Do List / Task Assignment -->
+      <div id="teamTasksPanel" class="team-tab-panel">
+        <div class="camp-top-bar">
+          <div class="team-filter-pills" id="taskFilterPills">
+            <button type="button" class="team-filter-pill active" data-task-filter="active">งานค้าง</button>
+            <button type="button" class="team-filter-pill" data-task-filter="mine">งานของฉัน</button>
+            <button type="button" class="team-filter-pill" data-task-filter="done">เสร็จแล้ว</button>
+            <button type="button" class="team-filter-pill" data-task-filter="all">ทั้งหมด</button>
+          </div>
+          <button type="button" id="toggleNewTaskBtn" class="btn btn-primary compact hidden">+ แจกจ่ายงานใหม่</button>
+        </div>
+
+        <form id="newTaskForm" class="new-camp-box hidden">
+          <strong style="font-size:13px;">มอบหมายงานใหม่ให้ทีม</strong>
+          <div class="agent-form-grid">
+            <label class="field-group" style="grid-column:1 / -1;">
+              <span>หัวข้องาน</span>
+              <input id="taskTitleInput" type="text" class="text-input" placeholder="เช่น ตามลูกค้าค้างโอนรอบบ่าย / อัปเดตสติกเกอร์ร้านใหม่" required />
+            </label>
+            <label class="field-group" style="grid-column:1 / -1;">
+              <span>รายละเอียดเพิ่มเติม (ไม่บังคับ)</span>
+              <textarea id="taskDescInput" rows="2" class="text-input" placeholder="ระบุรายละเอียดหรือขั้นตอนการทำงาน..."></textarea>
+            </label>
+            <label class="field-group">
+              <span>มอบหมายให้</span>
+              <select id="taskAssigneeSelect" class="select-input"></select>
+            </label>
+            <label class="field-group">
+              <span>ร้านค้าที่เกี่ยวข้อง</span>
+              <select id="taskChannelSelect" class="select-input"></select>
+            </label>
+            <label class="field-group">
+              <span>ความด่วน</span>
+              <select id="taskPrioritySelect" class="select-input">
+                <option value="normal">ปกติ</option>
+                <option value="high">🔥 ด่วนมาก</option>
+                <option value="low">ไม่ด่วน</option>
+              </select>
+            </label>
+            <label class="field-group">
+              <span>กำหนดเสร็จ (ไม่บังคับ)</span>
+              <input id="taskDueInput" type="text" class="text-input" placeholder="เช่น วันนี้ 18:00 / กะดึก" />
+            </label>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+            <button type="button" id="cancelNewTaskBtn" class="btn btn-secondary compact">ยกเลิก</button>
+            <button type="submit" class="btn btn-primary compact">บันทึก &amp; แจกงานทันที</button>
+          </div>
+        </form>
+
+        <div id="teamTasksList" class="team-cards-list"></div>
+      </div>
+
+      <!-- Tab 2: Team Announcements -->
+      <div id="teamAnnouncementsPanel" class="team-tab-panel hidden">
+        <div class="camp-top-bar">
+          <span style="font-size:12px;color:#64748b;">ประกาศสำคัญและข่าวสารประจำกะ — พนักงานกด "✓ รับทราบแล้ว" เพื่อยืนยันการอ่าน</span>
+          <button type="button" id="toggleNewAnnBtn" class="btn btn-primary compact hidden">+ โพสต์ประกาศใหม่</button>
+        </div>
+
+        <form id="newAnnForm" class="new-camp-box hidden">
+          <strong style="font-size:13px;">โพสต์ประกาศประชาสัมพันธ์ถึงทีม</strong>
+          <div class="agent-form-grid">
+            <label class="field-group" style="grid-column:1 / -1;">
+              <span>หัวข้อประกาศ</span>
+              <input id="annTitleInput" type="text" class="text-input" placeholder="เช่น แจ้งเปลี่ยนโปรโมชั่นประจำวัน / เปลี่ยนเลขบัญชีร้าน" required />
+            </label>
+            <label class="field-group" style="grid-column:1 / -1;">
+              <span>เนื้อหาประกาศ</span>
+              <textarea id="annBodyInput" rows="3" class="text-input" placeholder="พิมพ์รายละเอียดประกาศที่ต้องการแจ้งทีม..."></textarea>
+            </label>
+            <label class="field-group">
+              <span>ระดับความสำคัญ</span>
+              <select id="annPrioritySelect" class="select-input">
+                <option value="normal">📢 ประกาศทั่วไป</option>
+                <option value="important">⚠️ สำคัญ</option>
+                <option value="urgent">🚨 ด่วนมาก</option>
+              </select>
+            </label>
+            <label class="field-group" style="justify-content:center;">
+              <span style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:16px;">
+                <input id="annPinnedInput" type="checkbox" checked />
+                <span>📌 ปักหมุดประกาศไว้ด้านบนสุด</span>
+              </span>
+            </label>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+            <button type="button" id="cancelNewAnnBtn" class="btn btn-secondary compact">ยกเลิก</button>
+            <button type="submit" class="btn btn-primary compact">เผยแพร่ประกาศถึงทีม</button>
+          </div>
+        </form>
+
+        <div id="teamAnnouncementsList" class="team-cards-list"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog="teamBoardDialog">ปิดหน้าต่าง</button>
       </div>
     </div>
   </dialog>

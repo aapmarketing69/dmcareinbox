@@ -200,6 +200,45 @@ CREATE TABLE IF NOT EXISTS campaign_submissions (
 
 CREATE INDEX IF NOT EXISTS idx_submissions_conv ON campaign_submissions(conversation_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_submissions_camp ON campaign_submissions(campaign_id, status);
+
+CREATE TABLE IF NOT EXISTS team_announcements (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal', 'important', 'urgent')),
+  is_pinned INTEGER NOT NULL DEFAULT 0,
+  created_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_team_ann_ws ON team_announcements(workspace_id, is_pinned DESC, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS team_announcement_acks (
+  announcement_id TEXT NOT NULL REFERENCES team_announcements(id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  acked_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (announcement_id, agent_id)
+);
+
+CREATE TABLE IF NOT EXISTS team_tasks (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL,
+  assigned_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+  priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high')),
+  status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
+  due_at TEXT,
+  created_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+  completed_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+  completed_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_team_tasks_ws ON team_tasks(workspace_id, status, created_at DESC);
 `;
 
 export function initDb(customDbPath, customEncryptionKey, options = {}) {

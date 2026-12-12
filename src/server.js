@@ -700,11 +700,150 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           quickReplies: await repo.listQuickReplies(null, workspaceId),
           customStickers: await repo.listCustomStickers(workspaceId),
           campaigns: await repo.listCampaignsWithStats(workspaceId),
+          teamAnnouncements: await repo.listTeamAnnouncements(workspaceId, { viewerAgentId: authUser.id }),
+          teamTasks: await repo.listTeamTasks(workspaceId, {
+            viewerAgentId: authUser.id,
+            isManager: authUser.is_manager,
+          }),
           presence: presenceService.getSnapshot(workspaceId),
           liveDeliveryEnabled: config.liveDeliveryEnabled,
           publicBaseUrl: config.publicBaseUrl || '',
           geminiEnabled: Boolean(config.geminiApiKey),
         });
+      }
+
+      // --- REST API: Team Board (Shift To-Do List & Team Announcements) ---
+      if (method === 'GET' && pathname === '/api/team-board') {
+        const [announcements, tasks] = await Promise.all([
+          repo.listTeamAnnouncements(workspaceId, { viewerAgentId: authUser.id }),
+          repo.listTeamTasks(workspaceId, {
+            viewerAgentId: authUser.id,
+            isManager: authUser.is_manager,
+          }),
+        ]);
+        return sendJson(res, 200, { announcements, tasks });
+      }
+
+      if (method === 'POST' && pathname === '/api/team-board/announcements') {
+        assertManager();
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const created = await repo.createTeamAnnouncement({
+          workspaceId,
+          title: body.title,
+          body: body.body,
+          priority: body.priority,
+          isPinned: Boolean(body.isPinned),
+          createdByAgentId: authUser.id,
+        });
+        sseHub.broadcast(
+          'team:updated',
+          {
+            kind: 'announcement_created',
+            announcementId: created.id,
+            title: created.title,
+            priority: created.priority,
+            actorId: authUser.id,
+          },
+          { workspaceId }
+        );
+        return sendJson(res, 201, { announcement: created });
+      }
+
+      const annAckMatch = pathname.match(/^\/api\/team-board\/announcements\/([a-zA-Z0-9_-]+)\/ack$/);
+      if (method === 'POST' && annAckMatch) {
+        const updated = await repo.acknowledgeTeamAnnouncement(annAckMatch[1], authUser.id, { workspaceId });
+        if (!updated) return sendJson(res, 404, { error: 'ไม่พบประกาศนี้' });
+        sseHub.broadcast(
+          'team:updated',
+          { kind: 'announcement_acked', announcementId: updated.id, actorId: authUser.id },
+          { workspaceId }
+        );
+        return sendJson(res, 200, { announcement: updated });
+      }
+
+      const annItemMatch = pathname.match(/^\/api\/team-board\/announcements\/([a-zA-Z0-9_-]+)$/);
+      if (method === 'PATCH' && annItemMatch) {
+        assertManager();
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const updated = await repo.updateTeamAnnouncement(
+          annItemMatch[1],
+          {
+            title: body.title,
+            body: body.body,
+            priority: body.priority,
+            isPinned: body.isPinned,
+          },
+          { workspaceId }
+        );
+        if (!updated) return sendJson(res, 404, { error: 'ไม่พบประกาศนี้' });
+        sseHub.broadcast('team:updated', { kind: 'announcement_updated', actorId: authUser.id }, { workspaceId });
+        return sendJson(res, 200, { announcement: updated });
+      }
+
+      if (method === 'DELETE' && annItemMatch) {
+        assertManager();
+        const deleted = await repo.deleteTeamAnnouncement(annItemMatch[1], { workspaceId });
+        if (!deleted) return sendJson(res, 404, { error: 'ไม่พบประกาศนี้' });
+        sseHub.broadcast('team:updated', { kind: 'announcement_deleted', actorId: authUser.id }, { workspaceId });
+        return sendJson(res, 200, deleted);
+      }
+
+      if (method === 'POST' && pathname === '/api/team-board/tasks') {
+        assertManager();
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const created = await repo.createTeamTask({
+          workspaceId,
+          title: body.title,
+          description: body.description,
+          channelId: body.channelId || null,
+          assignedAgentId: body.assignedAgentId || null,
+          priority: body.priority,
+          dueAt: body.dueAt || null,
+          createdByAgentId: authUser.id,
+        });
+        sseHub.broadcast(
+          'team:updated',
+          {
+            kind: 'task_created',
+            taskId: created.id,
+            title: created.title,
+            assignedAgentId: created.assigned_agent_id,
+            actorId: authUser.id,
+          },
+          { workspaceId }
+        );
+        return sendJson(res, 201, { task: created });
+      }
+
+      const taskItemMatch = pathname.match(/^\/api\/team-board\/tasks\/([a-zA-Z0-9_-]+)$/);
+      if (method === 'PATCH' && taskItemMatch) {
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const updated = await repo.updateTeamTask(
+          taskItemMatch[1],
+          {
+            title: body.title,
+            description: body.description,
+            channelId: body.channelId,
+            assignedAgentId: body.assignedAgentId,
+            priority: body.priority,
+            status: body.status,
+            dueAt: body.dueAt,
+            actorAgentId: authUser.id,
+            isManager: authUser.is_manager,
+          },
+          { workspaceId }
+        );
+        if (!updated) return sendJson(res, 404, { error: 'ไม่พบรายการงานนี้' });
+        sseHub.broadcast('team:updated', { kind: 'task_updated', taskId: updated.id, actorId: authUser.id }, { workspaceId });
+        return sendJson(res, 200, { task: updated });
+      }
+
+      if (method === 'DELETE' && taskItemMatch) {
+        assertManager();
+        const deleted = await repo.deleteTeamTask(taskItemMatch[1], { workspaceId });
+        if (!deleted) return sendJson(res, 404, { error: 'ไม่พบรายการงานนี้' });
+        sseHub.broadcast('team:updated', { kind: 'task_deleted', actorId: authUser.id }, { workspaceId });
+        return sendJson(res, 200, deleted);
       }
 
       // --- REST API: Campaigns & Gift Voucher (.xls Import/Export & AI Verification) ---

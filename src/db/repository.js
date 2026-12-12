@@ -1603,6 +1603,281 @@ export function createRepository(db, encryptionKey) {
         workspaces,
       };
     },
+
+    // =========================================================================
+    // TEAM BOARD: ANNOUNCEMENTS & SHIFT TO-DO LIST (Workspace Isolated)
+    // =========================================================================
+    listTeamAnnouncements(workspaceId = 'ws_default', { viewerAgentId = null } = {}) {
+      const rows = db.prepare(`
+        SELECT
+          a.*,
+          ag.display_name AS created_by_name
+        FROM team_announcements a
+        LEFT JOIN agents ag ON ag.id = a.created_by_agent_id
+        WHERE a.workspace_id = ?
+        ORDER BY a.is_pinned DESC, a.created_at DESC
+        LIMIT 80
+      `).all(workspaceId);
+
+      const ackRows = db.prepare(`
+        SELECT ack.announcement_id, ack.agent_id, ack.acked_at, ag.display_name
+        FROM team_announcement_acks ack
+        JOIN team_announcements a ON a.id = ack.announcement_id
+        LEFT JOIN agents ag ON ag.id = ack.agent_id
+        WHERE a.workspace_id = ?
+        ORDER BY ack.acked_at ASC
+      `).all(workspaceId);
+
+      const ackMap = new Map();
+      for (const r of ackRows) {
+        if (!ackMap.has(r.announcement_id)) ackMap.set(r.announcement_id, []);
+        ackMap.get(r.announcement_id).push({
+          agent_id: r.agent_id,
+          display_name: r.display_name || 'แอดมิน',
+          acked_at: r.acked_at,
+        });
+      }
+
+      return rows.map((row) => {
+        const acks = ackMap.get(row.id) || [];
+        return {
+          ...row,
+          is_pinned: Boolean(row.is_pinned),
+          acked_by: acks,
+          ack_count: acks.length,
+          acked_by_me: viewerAgentId ? acks.some((x) => x.agent_id === viewerAgentId) : false,
+        };
+      });
+    },
+
+    createTeamAnnouncement({
+      workspaceId = 'ws_default',
+      title,
+      body = '',
+      priority = 'normal',
+      isPinned = false,
+      createdByAgentId = null,
+    }) {
+      const cleanTitle = String(title || '').trim();
+      if (!cleanTitle) {
+        const err = new Error('กรุณากรอกหัวข้อประกาศ');
+        err.statusCode = 400;
+        throw err;
+      }
+      const safePriority = ['normal', 'important', 'urgent'].includes(priority) ? priority : 'normal';
+      const id = `ann_${crypto.randomBytes(4).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO team_announcements (id, workspace_id, title, body, priority, is_pinned, created_by_agent_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, workspaceId, cleanTitle.slice(0, 180), String(body || '').trim(), safePriority, isPinned ? 1 : 0, createdByAgentId, nowIso);
+
+      if (createdByAgentId) {
+        db.prepare(`
+          INSERT OR IGNORE INTO team_announcement_acks (announcement_id, agent_id, acked_at)
+          VALUES (?, ?, ?)
+        `).run(id, createdByAgentId, nowIso);
+      }
+
+      return this.listTeamAnnouncements(workspaceId, { viewerAgentId: createdByAgentId }).find((a) => a.id === id) || null;
+    },
+
+    updateTeamAnnouncement(id, { title, body, priority, isPinned }, { workspaceId = null } = {}) {
+      const existing = db.prepare('SELECT * FROM team_announcements WHERE id = ?').get(id);
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์แก้ไขประกาศนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (typeof title === 'string' && title.trim()) {
+        db.prepare('UPDATE team_announcements SET title = ? WHERE id = ?').run(title.trim().slice(0, 180), id);
+      }
+      if (typeof body === 'string') {
+        db.prepare('UPDATE team_announcements SET body = ? WHERE id = ?').run(body.trim(), id);
+      }
+      if (priority && ['normal', 'important', 'urgent'].includes(priority)) {
+        db.prepare('UPDATE team_announcements SET priority = ? WHERE id = ?').run(priority, id);
+      }
+      if (typeof isPinned === 'boolean') {
+        db.prepare('UPDATE team_announcements SET is_pinned = ? WHERE id = ?').run(isPinned ? 1 : 0, id);
+      }
+      return this.listTeamAnnouncements(existing.workspace_id).find((a) => a.id === id) || null;
+    },
+
+    acknowledgeTeamAnnouncement(id, agentId, { workspaceId = null } = {}) {
+      const existing = db.prepare('SELECT * FROM team_announcements WHERE id = ?').get(id);
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์เข้าถึงประกาศนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      db.prepare(`
+        INSERT OR IGNORE INTO team_announcement_acks (announcement_id, agent_id, acked_at)
+        VALUES (?, ?, ?)
+      `).run(id, agentId, new Date().toISOString());
+      return this.listTeamAnnouncements(existing.workspace_id, { viewerAgentId: agentId }).find((a) => a.id === id) || null;
+    },
+
+    deleteTeamAnnouncement(id, { workspaceId = null } = {}) {
+      const existing = db.prepare('SELECT * FROM team_announcements WHERE id = ?').get(id);
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์ลบประกาศนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      db.prepare('DELETE FROM team_announcements WHERE id = ?').run(id);
+      return { deleted: true, id };
+    },
+
+    listTeamTasks(workspaceId = 'ws_default', { viewerAgentId = null, isManager = true } = {}) {
+      const where = ['t.workspace_id = ?'];
+      const params = [workspaceId];
+      if (!isManager && viewerAgentId) {
+        where.push('(t.assigned_agent_id IS NULL OR t.assigned_agent_id = ?)');
+        params.push(viewerAgentId);
+      }
+      return db.prepare(`
+        SELECT
+          t.*,
+          ch.shop_code AS channel_shop_code,
+          ch.name AS channel_name,
+          ch.platform AS channel_platform,
+          ch.theme_color AS channel_theme_color,
+          asg.display_name AS assigned_agent_name,
+          cr.display_name AS created_by_name,
+          cp.display_name AS completed_by_name
+        FROM team_tasks t
+        LEFT JOIN channels ch ON ch.id = t.channel_id
+        LEFT JOIN agents asg ON asg.id = t.assigned_agent_id
+        LEFT JOIN agents cr ON cr.id = t.created_by_agent_id
+        LEFT JOIN agents cp ON cp.id = t.completed_by_agent_id
+        WHERE ${where.join(' AND ')}
+        ORDER BY
+          CASE t.status WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 ELSE 2 END,
+          CASE t.priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
+          t.created_at DESC
+        LIMIT 200
+      `).all(...params);
+    },
+
+    createTeamTask({
+      workspaceId = 'ws_default',
+      title,
+      description = '',
+      channelId = null,
+      assignedAgentId = null,
+      priority = 'normal',
+      dueAt = null,
+      createdByAgentId = null,
+    }) {
+      const cleanTitle = String(title || '').trim();
+      if (!cleanTitle) {
+        const err = new Error('กรุณากรอกชื่องาน');
+        err.statusCode = 400;
+        throw err;
+      }
+      const safePriority = ['low', 'normal', 'high'].includes(priority) ? priority : 'normal';
+      const id = `task_${crypto.randomBytes(4).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO team_tasks (
+          id, workspace_id, title, description, channel_id, assigned_agent_id,
+          priority, status, due_at, created_by_agent_id, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
+      `).run(
+        id,
+        workspaceId,
+        cleanTitle.slice(0, 200),
+        String(description || '').trim(),
+        channelId || null,
+        assignedAgentId || null,
+        safePriority,
+        dueAt ? String(dueAt).trim() : null,
+        createdByAgentId,
+        nowIso,
+        nowIso
+      );
+      return this.listTeamTasks(workspaceId, { isManager: true }).find((t) => t.id === id) || null;
+    },
+
+    updateTeamTask(
+      id,
+      { title, description, channelId, assignedAgentId, priority, status, dueAt, actorAgentId = null, isManager = true },
+      { workspaceId = null } = {}
+    ) {
+      const existing = db.prepare('SELECT * FROM team_tasks WHERE id = ?').get(id);
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์แก้ไขงานนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (!isManager && existing.assigned_agent_id && existing.assigned_agent_id !== actorAgentId) {
+        const err = new Error('คุณสามารถอัปเดตได้เฉพาะงานที่มอบหมายให้คุณหรืองานส่วนรวมเท่านั้น');
+        err.statusCode = 403;
+        throw err;
+      }
+
+      const nowIso = new Date().toISOString();
+      if (isManager) {
+        if (typeof title === 'string' && title.trim()) {
+          db.prepare('UPDATE team_tasks SET title = ? WHERE id = ?').run(title.trim().slice(0, 200), id);
+        }
+        if (typeof description === 'string') {
+          db.prepare('UPDATE team_tasks SET description = ? WHERE id = ?').run(description.trim(), id);
+        }
+        if (channelId !== undefined) {
+          db.prepare('UPDATE team_tasks SET channel_id = ? WHERE id = ?').run(channelId || null, id);
+        }
+        if (assignedAgentId !== undefined) {
+          db.prepare('UPDATE team_tasks SET assigned_agent_id = ? WHERE id = ?').run(assignedAgentId || null, id);
+        }
+        if (priority && ['low', 'normal', 'high'].includes(priority)) {
+          db.prepare('UPDATE team_tasks SET priority = ? WHERE id = ?').run(priority, id);
+        }
+        if (dueAt !== undefined) {
+          db.prepare('UPDATE team_tasks SET due_at = ? WHERE id = ?').run(dueAt ? String(dueAt).trim() : null, id);
+        }
+      }
+
+      if (status && ['todo', 'in_progress', 'done'].includes(status)) {
+        if (status === 'done') {
+          db.prepare('UPDATE team_tasks SET status = ?, completed_by_agent_id = ?, completed_at = ?, updated_at = ? WHERE id = ?').run(
+            'done',
+            actorAgentId,
+            nowIso,
+            nowIso,
+            id
+          );
+        } else {
+          db.prepare('UPDATE team_tasks SET status = ?, completed_by_agent_id = NULL, completed_at = NULL, updated_at = ? WHERE id = ?').run(
+            status,
+            nowIso,
+            id
+          );
+        }
+      } else {
+        db.prepare('UPDATE team_tasks SET updated_at = ? WHERE id = ?').run(nowIso, id);
+      }
+
+      return this.listTeamTasks(existing.workspace_id, { isManager: true }).find((t) => t.id === id) || null;
+    },
+
+    deleteTeamTask(id, { workspaceId = null } = {}) {
+      const existing = db.prepare('SELECT * FROM team_tasks WHERE id = ?').get(id);
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์ลบงานนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      db.prepare('DELETE FROM team_tasks WHERE id = ?').run(id);
+      return { deleted: true, id };
+    },
   };
 }
 

@@ -191,6 +191,40 @@ const PG_SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_submissions_conv ON campaign_submissions(conversation_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_submissions_camp ON campaign_submissions(campaign_id, status)`,
+  `CREATE TABLE IF NOT EXISTS team_announcements (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal', 'important', 'urgent')),
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    created_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_team_ann_ws ON team_announcements(workspace_id, is_pinned DESC, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS team_announcement_acks (
+    announcement_id TEXT NOT NULL REFERENCES team_announcements(id) ON DELETE CASCADE,
+    agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    acked_at TEXT NOT NULL,
+    PRIMARY KEY (announcement_id, agent_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS team_tasks (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL,
+    assigned_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high')),
+    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
+    due_at TEXT,
+    created_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    completed_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    completed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_team_tasks_ws ON team_tasks(workspace_id, status, created_at DESC)`,
 ];
 
 const PG_MIGRATION_STATEMENTS = [
@@ -2107,6 +2141,288 @@ export function createPgRepository(pool, encryptionKey) {
         },
         workspaces,
       };
+    },
+
+    // =========================================================================
+    // TEAM BOARD: ANNOUNCEMENTS & SHIFT TO-DO LIST (Workspace Isolated)
+    // =========================================================================
+    async listTeamAnnouncements(workspaceId = 'ws_default', { viewerAgentId = null } = {}) {
+      const res = await pool.query(
+        `SELECT a.*, ag.display_name AS created_by_name
+         FROM team_announcements a
+         LEFT JOIN agents ag ON ag.id = a.created_by_agent_id
+         WHERE a.workspace_id = $1
+         ORDER BY a.is_pinned DESC, a.created_at DESC
+         LIMIT 80`,
+        [workspaceId]
+      );
+      const ackRes = await pool.query(
+        `SELECT ack.announcement_id, ack.agent_id, ack.acked_at, ag.display_name
+         FROM team_announcement_acks ack
+         JOIN team_announcements a ON a.id = ack.announcement_id
+         LEFT JOIN agents ag ON ag.id = ack.agent_id
+         WHERE a.workspace_id = $1
+         ORDER BY ack.acked_at ASC`,
+        [workspaceId]
+      );
+      const ackMap = new Map();
+      for (const r of ackRes.rows) {
+        if (!ackMap.has(r.announcement_id)) ackMap.set(r.announcement_id, []);
+        ackMap.get(r.announcement_id).push({
+          agent_id: r.agent_id,
+          display_name: r.display_name || 'แอดมิน',
+          acked_at: r.acked_at,
+        });
+      }
+      return res.rows.map((row) => {
+        const acks = ackMap.get(row.id) || [];
+        return {
+          ...row,
+          is_pinned: Boolean(row.is_pinned),
+          acked_by: acks,
+          ack_count: acks.length,
+          acked_by_me: viewerAgentId ? acks.some((x) => x.agent_id === viewerAgentId) : false,
+        };
+      });
+    },
+
+    async createTeamAnnouncement({
+      workspaceId = 'ws_default',
+      title,
+      body = '',
+      priority = 'normal',
+      isPinned = false,
+      createdByAgentId = null,
+    }) {
+      const cleanTitle = String(title || '').trim();
+      if (!cleanTitle) {
+        const err = new Error('กรุณากรอกหัวข้อประกาศ');
+        err.statusCode = 400;
+        throw err;
+      }
+      const safePriority = ['normal', 'important', 'urgent'].includes(priority) ? priority : 'normal';
+      const id = `ann_${crypto.randomBytes(4).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      await pool.query(
+        `INSERT INTO team_announcements (id, workspace_id, title, body, priority, is_pinned, created_by_agent_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [id, workspaceId, cleanTitle.slice(0, 180), String(body || '').trim(), safePriority, isPinned ? 1 : 0, createdByAgentId, nowIso]
+      );
+      if (createdByAgentId) {
+        await pool.query(
+          `INSERT INTO team_announcement_acks (announcement_id, agent_id, acked_at)
+           VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+          [id, createdByAgentId, nowIso]
+        );
+      }
+      const list = await this.listTeamAnnouncements(workspaceId, { viewerAgentId: createdByAgentId });
+      return list.find((a) => a.id === id) || null;
+    },
+
+    async updateTeamAnnouncement(id, { title, body, priority, isPinned }, { workspaceId = null } = {}) {
+      const existingRes = await pool.query('SELECT * FROM team_announcements WHERE id = $1', [id]);
+      const existing = existingRes.rows[0];
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์แก้ไขประกาศนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (typeof title === 'string' && title.trim()) {
+        await pool.query('UPDATE team_announcements SET title = $1 WHERE id = $2', [title.trim().slice(0, 180), id]);
+      }
+      if (typeof body === 'string') {
+        await pool.query('UPDATE team_announcements SET body = $1 WHERE id = $2', [body.trim(), id]);
+      }
+      if (priority && ['normal', 'important', 'urgent'].includes(priority)) {
+        await pool.query('UPDATE team_announcements SET priority = $1 WHERE id = $2', [priority, id]);
+      }
+      if (typeof isPinned === 'boolean') {
+        await pool.query('UPDATE team_announcements SET is_pinned = $1 WHERE id = $2', [isPinned ? 1 : 0, id]);
+      }
+      const list = await this.listTeamAnnouncements(existing.workspace_id);
+      return list.find((a) => a.id === id) || null;
+    },
+
+    async acknowledgeTeamAnnouncement(id, agentId, { workspaceId = null } = {}) {
+      const existingRes = await pool.query('SELECT * FROM team_announcements WHERE id = $1', [id]);
+      const existing = existingRes.rows[0];
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์เข้าถึงประกาศนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      await pool.query(
+        `INSERT INTO team_announcement_acks (announcement_id, agent_id, acked_at)
+         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+        [id, agentId, new Date().toISOString()]
+      );
+      const list = await this.listTeamAnnouncements(existing.workspace_id, { viewerAgentId: agentId });
+      return list.find((a) => a.id === id) || null;
+    },
+
+    async deleteTeamAnnouncement(id, { workspaceId = null } = {}) {
+      const existingRes = await pool.query('SELECT * FROM team_announcements WHERE id = $1', [id]);
+      const existing = existingRes.rows[0];
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์ลบประกาศนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      await pool.query('DELETE FROM team_announcements WHERE id = $1', [id]);
+      return { deleted: true, id };
+    },
+
+    async listTeamTasks(workspaceId = 'ws_default', { viewerAgentId = null, isManager = true } = {}) {
+      const where = ['t.workspace_id = $1'];
+      const params = [workspaceId];
+      if (!isManager && viewerAgentId) {
+        params.push(viewerAgentId);
+        where.push(`(t.assigned_agent_id IS NULL OR t.assigned_agent_id = $${params.length})`);
+      }
+      const res = await pool.query(
+        `SELECT
+          t.*,
+          ch.shop_code AS channel_shop_code,
+          ch.name AS channel_name,
+          ch.platform AS channel_platform,
+          ch.theme_color AS channel_theme_color,
+          asg.display_name AS assigned_agent_name,
+          cr.display_name AS created_by_name,
+          cp.display_name AS completed_by_name
+         FROM team_tasks t
+         LEFT JOIN channels ch ON ch.id = t.channel_id
+         LEFT JOIN agents asg ON asg.id = t.assigned_agent_id
+         LEFT JOIN agents cr ON cr.id = t.created_by_agent_id
+         LEFT JOIN agents cp ON cp.id = t.completed_by_agent_id
+         WHERE ${where.join(' AND ')}
+         ORDER BY
+           CASE t.status WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 ELSE 2 END,
+           CASE t.priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
+           t.created_at DESC
+         LIMIT 200`,
+        params
+      );
+      return res.rows;
+    },
+
+    async createTeamTask({
+      workspaceId = 'ws_default',
+      title,
+      description = '',
+      channelId = null,
+      assignedAgentId = null,
+      priority = 'normal',
+      dueAt = null,
+      createdByAgentId = null,
+    }) {
+      const cleanTitle = String(title || '').trim();
+      if (!cleanTitle) {
+        const err = new Error('กรุณากรอกชื่องาน');
+        err.statusCode = 400;
+        throw err;
+      }
+      const safePriority = ['low', 'normal', 'high'].includes(priority) ? priority : 'normal';
+      const id = `task_${crypto.randomBytes(4).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      await pool.query(
+        `INSERT INTO team_tasks (
+           id, workspace_id, title, description, channel_id, assigned_agent_id,
+           priority, status, due_at, created_by_agent_id, created_at, updated_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'todo', $8, $9, $10, $11)`,
+        [
+          id,
+          workspaceId,
+          cleanTitle.slice(0, 200),
+          String(description || '').trim(),
+          channelId || null,
+          assignedAgentId || null,
+          safePriority,
+          dueAt ? String(dueAt).trim() : null,
+          createdByAgentId,
+          nowIso,
+          nowIso,
+        ]
+      );
+      const list = await this.listTeamTasks(workspaceId, { isManager: true });
+      return list.find((t) => t.id === id) || null;
+    },
+
+    async updateTeamTask(
+      id,
+      { title, description, channelId, assignedAgentId, priority, status, dueAt, actorAgentId = null, isManager = true },
+      { workspaceId = null } = {}
+    ) {
+      const existingRes = await pool.query('SELECT * FROM team_tasks WHERE id = $1', [id]);
+      const existing = existingRes.rows[0];
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์แก้ไขงานนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (!isManager && existing.assigned_agent_id && existing.assigned_agent_id !== actorAgentId) {
+        const err = new Error('คุณสามารถอัปเดตได้เฉพาะงานที่มอบหมายให้คุณหรืองานส่วนรวมเท่านั้น');
+        err.statusCode = 403;
+        throw err;
+      }
+
+      const nowIso = new Date().toISOString();
+      if (isManager) {
+        if (typeof title === 'string' && title.trim()) {
+          await pool.query('UPDATE team_tasks SET title = $1 WHERE id = $2', [title.trim().slice(0, 200), id]);
+        }
+        if (typeof description === 'string') {
+          await pool.query('UPDATE team_tasks SET description = $1 WHERE id = $2', [description.trim(), id]);
+        }
+        if (channelId !== undefined) {
+          await pool.query('UPDATE team_tasks SET channel_id = $1 WHERE id = $2', [channelId || null, id]);
+        }
+        if (assignedAgentId !== undefined) {
+          await pool.query('UPDATE team_tasks SET assigned_agent_id = $1 WHERE id = $2', [assignedAgentId || null, id]);
+        }
+        if (priority && ['low', 'normal', 'high'].includes(priority)) {
+          await pool.query('UPDATE team_tasks SET priority = $1 WHERE id = $2', [priority, id]);
+        }
+        if (dueAt !== undefined) {
+          await pool.query('UPDATE team_tasks SET due_at = $1 WHERE id = $2', [dueAt ? String(dueAt).trim() : null, id]);
+        }
+      }
+
+      if (status && ['todo', 'in_progress', 'done'].includes(status)) {
+        if (status === 'done') {
+          await pool.query(
+            'UPDATE team_tasks SET status = $1, completed_by_agent_id = $2, completed_at = $3, updated_at = $3 WHERE id = $4',
+            ['done', actorAgentId, nowIso, id]
+          );
+        } else {
+          await pool.query(
+            'UPDATE team_tasks SET status = $1, completed_by_agent_id = NULL, completed_at = NULL, updated_at = $2 WHERE id = $3',
+            [status, nowIso, id]
+          );
+        }
+      } else {
+        await pool.query('UPDATE team_tasks SET updated_at = $1 WHERE id = $2', [nowIso, id]);
+      }
+
+      const list = await this.listTeamTasks(existing.workspace_id, { isManager: true });
+      return list.find((t) => t.id === id) || null;
+    },
+
+    async deleteTeamTask(id, { workspaceId = null } = {}) {
+      const existingRes = await pool.query('SELECT * FROM team_tasks WHERE id = $1', [id]);
+      const existing = existingRes.rows[0];
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์ลบงานนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      await pool.query('DELETE FROM team_tasks WHERE id = $1', [id]);
+      return { deleted: true, id };
     },
   };
 }

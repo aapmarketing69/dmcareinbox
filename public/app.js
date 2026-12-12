@@ -16,6 +16,10 @@ const state = {
   quickReplies: [],
   customStickers: [],
   campaigns: [],
+  teamAnnouncements: [],
+  teamTasks: [],
+  teamBoardTab: 'tasks',
+  teamTaskFilter: 'active',
   geminiEnabled: false,
   liveDeliveryEnabled: false,
   publicBaseUrl: '',
@@ -110,6 +114,10 @@ const els = {
   miniTotalDot: document.getElementById('miniTotalDot'),
   miniLineDot: document.getElementById('miniLineDot'),
   miniFbDot: document.getElementById('miniFbDot'),
+  miniTeamBoardBtn: document.getElementById('miniTeamBoardBtn'),
+  miniTeamBoardDot: document.getElementById('miniTeamBoardDot'),
+  openTeamBoardBtn: document.getElementById('openTeamBoardBtn'),
+  teamBoardBadge: document.getElementById('teamBoardBadge'),
   miniDashboardBtn: document.getElementById('miniDashboardBtn'),
   miniSaasBtn: document.getElementById('miniSaasBtn'),
   miniCampaignsBtn: document.getElementById('miniCampaignsBtn'),
@@ -349,6 +357,31 @@ const els = {
   copySaasCredsBtn: document.getElementById('copySaasCredsBtn'),
   dismissSaasCredsBtn: document.getElementById('dismissSaasCredsBtn'),
   saasWorkspacesList: document.getElementById('saasWorkspacesList'),
+  teamBoardDialog: document.getElementById('teamBoardDialog'),
+  teamTabTasksBtn: document.getElementById('teamTabTasksBtn'),
+  teamTabAnnBtn: document.getElementById('teamTabAnnBtn'),
+  teamTabTasksCount: document.getElementById('teamTabTasksCount'),
+  teamTabAnnCount: document.getElementById('teamTabAnnCount'),
+  teamTasksPanel: document.getElementById('teamTasksPanel'),
+  teamAnnouncementsPanel: document.getElementById('teamAnnouncementsPanel'),
+  toggleNewTaskBtn: document.getElementById('toggleNewTaskBtn'),
+  newTaskForm: document.getElementById('newTaskForm'),
+  taskTitleInput: document.getElementById('taskTitleInput'),
+  taskDescInput: document.getElementById('taskDescInput'),
+  taskAssigneeSelect: document.getElementById('taskAssigneeSelect'),
+  taskChannelSelect: document.getElementById('taskChannelSelect'),
+  taskPrioritySelect: document.getElementById('taskPrioritySelect'),
+  taskDueInput: document.getElementById('taskDueInput'),
+  cancelNewTaskBtn: document.getElementById('cancelNewTaskBtn'),
+  teamTasksList: document.getElementById('teamTasksList'),
+  toggleNewAnnBtn: document.getElementById('toggleNewAnnBtn'),
+  newAnnForm: document.getElementById('newAnnForm'),
+  annTitleInput: document.getElementById('annTitleInput'),
+  annBodyInput: document.getElementById('annBodyInput'),
+  annPrioritySelect: document.getElementById('annPrioritySelect'),
+  annPinnedInput: document.getElementById('annPinnedInput'),
+  cancelNewAnnBtn: document.getElementById('cancelNewAnnBtn'),
+  teamAnnouncementsList: document.getElementById('teamAnnouncementsList'),
   lightboxDialog: document.getElementById('lightboxDialog'),
   lightboxImg: document.getElementById('lightboxImg'),
   toast: document.getElementById('toast'),
@@ -1351,6 +1384,8 @@ function renderCurrentUserCard() {
   if (els.miniDashboardBtn) els.miniDashboardBtn.classList.toggle('hidden', !isMgr);
   if (els.miniSaasBtn) els.miniSaasBtn.classList.toggle('hidden', !isSuper);
   if (els.miniManageChannelsBtn) els.miniManageChannelsBtn.classList.toggle('hidden', !isMgr);
+  if (els.toggleNewTaskBtn) els.toggleNewTaskBtn.classList.toggle('hidden', !isMgr);
+  if (els.toggleNewAnnBtn) els.toggleNewAnnBtn.classList.toggle('hidden', !isMgr);
   els.openAgentsBtn.classList.toggle('hidden', !isMgr);
   if (els.openChangePwBtn) {
     els.openChangePwBtn.textContent = u.totp_enabled ? '🛡 2FA' : '🔑 รหัส';
@@ -3167,6 +3202,29 @@ function connectSse() {
     }
   });
 
+  es.addEventListener('team:updated', async (event) => {
+    const payload = JSON.parse(event.data);
+    try {
+      await loadTeamBoard();
+      if (payload.actorId && payload.actorId !== state.currentUser?.id) {
+        if (payload.kind === 'announcement_created') {
+          showToast(`📢 ประกาศใหม่จากหัวหน้า: ${payload.title || ''}`, {
+            onClick: () => openTeamBoard('announcements'),
+          });
+        } else if (
+          payload.kind === 'task_created' &&
+          (!payload.assignedAgentId || payload.assignedAgentId === state.currentUser?.id)
+        ) {
+          showToast(`📋 งานใหม่มอบหมายถึงคุณ: ${payload.title || ''}`, {
+            onClick: () => openTeamBoard('tasks'),
+          });
+        }
+      }
+    } catch {
+      // Ignore background refresh error
+    }
+  });
+
   es.addEventListener('session:expired', () => {
     api('/api/auth/logout', { method: 'POST' }).catch(() => {});
     showLoginScreen('เซสชันหมดอายุแล้ว (ครบ 15 ชั่วโมง) กรุณาเข้าสู่ระบบใหม่');
@@ -3188,6 +3246,380 @@ function connectSse() {
     els.sseStatus.textContent = '○ Reconnecting...';
     els.sseStatus.className = 'sse-pill offline';
   };
+}
+
+// -----------------------------------------------------------------------------
+// 11. Team Board: Shift To-Do List & Team Announcements
+// -----------------------------------------------------------------------------
+function renderTeamBoardBadges() {
+  const unreadAnns = (state.teamAnnouncements || []).filter((a) => !a.acked_by_me).length;
+  const openTasks = (state.teamTasks || []).filter((t) => t.status !== 'done').length;
+  const totalCount = unreadAnns + openTasks;
+
+  if (els.teamBoardBadge) updateBadge(els.teamBoardBadge, totalCount);
+  if (els.miniTeamBoardDot) updateBadge(els.miniTeamBoardDot, totalCount);
+  if (els.teamTabTasksCount) els.teamTabTasksCount.textContent = String(openTasks);
+  if (els.teamTabAnnCount) {
+    els.teamTabAnnCount.textContent = unreadAnns > 0 ? `${unreadAnns} ใหม่` : String((state.teamAnnouncements || []).length);
+  }
+}
+
+async function loadTeamBoard() {
+  const data = await api('/api/team-board');
+  state.teamAnnouncements = data.announcements || [];
+  state.teamTasks = data.tasks || [];
+  renderTeamBoardBadges();
+  if (els.teamBoardDialog?.open) {
+    renderTeamBoard();
+  }
+}
+
+function populateTeamTaskSelectors() {
+  if (els.taskAssigneeSelect) {
+    const allOpt = document.createElement('option');
+    allOpt.value = '';
+    allOpt.textContent = '👥 ทุกคนในทีม (งานส่วนรวม)';
+    const opts = (state.agents || [])
+      .filter((a) => a.is_active)
+      .map((a) => {
+        const opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = `${a.display_name} (${a.role.toUpperCase()})`;
+        return opt;
+      });
+    els.taskAssigneeSelect.replaceChildren(allOpt, ...opts);
+  }
+  if (els.taskChannelSelect) {
+    const anyOpt = document.createElement('option');
+    anyOpt.value = '';
+    anyOpt.textContent = 'ทุกร้าน / ไม่ระบุร้าน';
+    const opts = (state.channels || []).map((ch) => {
+      const opt = document.createElement('option');
+      opt.value = ch.id;
+      opt.textContent = `[${ch.platform.toUpperCase()} ${ch.shop_code}] ${ch.name}`;
+      return opt;
+    });
+    els.taskChannelSelect.replaceChildren(anyOpt, ...opts);
+  }
+}
+
+function switchTeamBoardTab(tabName) {
+  state.teamBoardTab = tabName === 'announcements' ? 'announcements' : 'tasks';
+  els.teamTabTasksBtn?.classList.toggle('active', state.teamBoardTab === 'tasks');
+  els.teamTabAnnBtn?.classList.toggle('active', state.teamBoardTab === 'announcements');
+  els.teamTasksPanel?.classList.toggle('hidden', state.teamBoardTab !== 'tasks');
+  els.teamAnnouncementsPanel?.classList.toggle('hidden', state.teamBoardTab !== 'announcements');
+}
+
+async function openTeamBoard(initialTab = null) {
+  if (initialTab) {
+    switchTeamBoardTab(initialTab);
+  } else {
+    const hasUnreadAnn = (state.teamAnnouncements || []).some((a) => !a.acked_by_me);
+    switchTeamBoardTab(hasUnreadAnn ? 'announcements' : 'tasks');
+  }
+  els.newTaskForm?.classList.add('hidden');
+  els.newAnnForm?.classList.add('hidden');
+  populateTeamTaskSelectors();
+  if (!els.teamBoardDialog.open) {
+    els.teamBoardDialog.showModal();
+  }
+  renderTeamBoard();
+  await loadTeamBoard();
+}
+
+function renderTeamBoard() {
+  renderTeamBoardBadges();
+  renderTeamTasks();
+  renderTeamAnnouncements();
+}
+
+function renderTeamTasks() {
+  if (!els.teamTasksList) return;
+  const isMgr = Boolean(state.currentUser?.is_manager);
+  const myId = state.currentUser?.id;
+
+  const filtered = (state.teamTasks || []).filter((t) => {
+    if (state.teamTaskFilter === 'active') return t.status !== 'done';
+    if (state.teamTaskFilter === 'done') return t.status === 'done';
+    if (state.teamTaskFilter === 'mine') {
+      return t.status !== 'done' && (!t.assigned_agent_id || t.assigned_agent_id === myId);
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.style.padding = '28px';
+    empty.style.textAlign = 'center';
+    empty.style.color = '#64748b';
+    empty.style.fontSize = '13px';
+    empty.textContent =
+      state.teamTaskFilter === 'done'
+        ? 'ยังไม่มีงานที่ทำเสร็จแล้ว'
+        : 'ไม่มีงานค้างในหมวดนี้ เยี่ยมมาก! 🎉';
+    els.teamTasksList.replaceChildren(empty);
+    return;
+  }
+
+  const priorityLabels = { high: '🔥 ด่วนมาก', normal: 'ปกติ', low: 'ไม่ด่วน' };
+  const statusLabels = { todo: '⏳ รอดำเนินการ', in_progress: '🔵 กำลังทำ', done: '✅ เสร็จแล้ว' };
+
+  const cards = filtered.map((task) => {
+    const card = document.createElement('div');
+    card.className = `team-card priority-${task.priority || 'normal'}${task.status === 'done' ? ' done' : ''}`;
+
+    const head = document.createElement('div');
+    head.className = 'team-card-head';
+
+    const titleWrap = document.createElement('div');
+    const titleEl = document.createElement('div');
+    titleEl.className = 'team-card-title';
+    titleEl.textContent = task.title;
+    titleWrap.append(titleEl);
+
+    const pPill = document.createElement('span');
+    pPill.className = `team-priority-pill ${task.priority || 'normal'}`;
+    pPill.textContent = priorityLabels[task.priority] || 'ปกติ';
+    head.append(titleWrap, pPill);
+
+    card.append(head);
+
+    if (task.description) {
+      const desc = document.createElement('div');
+      desc.className = 'team-card-body';
+      desc.textContent = task.description;
+      card.append(desc);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'team-card-meta';
+
+    const assigneeChip = document.createElement('span');
+    assigneeChip.className = 'agent-chip';
+    assigneeChip.textContent = task.assigned_agent_name ? `👤 ${task.assigned_agent_name}` : '👥 ทุกคนในทีม';
+    meta.append(assigneeChip);
+
+    if (task.channel_id && task.channel_shop_code) {
+      const chPill = document.createElement('span');
+      chPill.className = `channel-pill ${task.channel_platform || 'line'}`;
+      chPill.textContent = `${task.channel_platform === 'facebook' ? 'FB' : 'LINE'} ${task.channel_shop_code}`;
+      if (task.channel_theme_color) applyShopPillTheme(chPill, task.channel_theme_color);
+      meta.append(chPill);
+    }
+
+    if (task.due_at) {
+      const dueEl = document.createElement('span');
+      dueEl.textContent = `⏰ กำหนด: ${task.due_at}`;
+      meta.append(dueEl);
+    }
+
+    const byEl = document.createElement('span');
+    byEl.textContent = `สั่งงานโดย ${task.created_by_name || 'หัวหน้า'} · ${formatTime(task.created_at)}`;
+    meta.append(byEl);
+
+    if (task.status === 'done' && task.completed_by_name) {
+      const doneEl = document.createElement('span');
+      doneEl.style.color = '#059669';
+      doneEl.style.fontWeight = '600';
+      doneEl.textContent = `✓ เสร็จโดย ${task.completed_by_name}${task.completed_at ? ` · ${formatTime(task.completed_at)}` : ''}`;
+      meta.append(doneEl);
+    }
+
+    card.append(meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'team-card-actions';
+
+    const statusSelect = document.createElement('select');
+    statusSelect.className = 'select-input compact';
+    statusSelect.setAttribute('aria-label', 'เปลี่ยนสถานะงาน');
+    for (const [val, label] of Object.entries(statusLabels)) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = label;
+      if (task.status === val) opt.selected = true;
+      statusSelect.append(opt);
+    }
+    statusSelect.addEventListener('change', async () => {
+      try {
+        await api(`/api/team-board/tasks/${task.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: statusSelect.value }),
+        });
+        await loadTeamBoard();
+        showToast(`อัปเดตสถานะงานเป็น "${statusLabels[statusSelect.value]}" แล้ว`);
+      } catch (err) {
+        showToast(`อัปเดตไม่สำเร็จ: ${err.message}`);
+        await loadTeamBoard();
+      }
+    });
+    actions.append(statusSelect);
+
+    if (task.status !== 'done') {
+      const quickDoneBtn = document.createElement('button');
+      quickDoneBtn.type = 'button';
+      quickDoneBtn.className = 'btn btn-approve compact';
+      quickDoneBtn.textContent = '✓ ทำเสร็จแล้ว';
+      quickDoneBtn.addEventListener('click', async () => {
+        try {
+          await api(`/api/team-board/tasks/${task.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status: 'done' }),
+          });
+          await loadTeamBoard();
+          showToast('ทำเครื่องหมายงานเสร็จเรียบร้อย! ✅');
+        } catch (err) {
+          showToast(`อัปเดตไม่สำเร็จ: ${err.message}`);
+        }
+      });
+      actions.append(quickDoneBtn);
+    }
+
+    if (isMgr) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-danger compact';
+      delBtn.textContent = 'ลบ';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(`ลบงาน "${task.title}" ใช่หรือไม่?`)) return;
+        try {
+          await api(`/api/team-board/tasks/${task.id}`, { method: 'DELETE' });
+          await loadTeamBoard();
+          showToast('ลบรายการงานแล้ว');
+        } catch (err) {
+          showToast(`ลบไม่สำเร็จ: ${err.message}`);
+        }
+      });
+      actions.append(delBtn);
+    }
+
+    card.append(actions);
+    return card;
+  });
+
+  els.teamTasksList.replaceChildren(...cards);
+}
+
+function renderTeamAnnouncements() {
+  if (!els.teamAnnouncementsList) return;
+  const isMgr = Boolean(state.currentUser?.is_manager);
+  const list = state.teamAnnouncements || [];
+
+  if (list.length === 0) {
+    const empty = document.createElement('div');
+    empty.style.padding = '28px';
+    empty.style.textAlign = 'center';
+    empty.style.color = '#64748b';
+    empty.style.fontSize = '13px';
+    empty.textContent = 'ยังไม่มีประกาศประชาสัมพันธ์ในองค์กรนี้';
+    els.teamAnnouncementsList.replaceChildren(empty);
+    return;
+  }
+
+  const priorityLabels = { urgent: '🚨 ด่วนมาก', important: '⚠️ สำคัญ', normal: '📢 ประกาศทั่วไป' };
+
+  const cards = list.map((ann) => {
+    const card = document.createElement('div');
+    card.className = `team-card priority-${ann.priority || 'normal'}${ann.is_pinned ? ' pinned' : ''}`;
+
+    const head = document.createElement('div');
+    head.className = 'team-card-head';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'team-card-title';
+    titleEl.textContent = `${ann.is_pinned ? '📌 ' : ''}${ann.title}`;
+
+    const pPill = document.createElement('span');
+    pPill.className = `team-priority-pill ${ann.priority || 'normal'}`;
+    pPill.textContent = priorityLabels[ann.priority] || '📢 ประกาศ';
+    head.append(titleEl, pPill);
+    card.append(head);
+
+    if (ann.body) {
+      const bodyEl = document.createElement('div');
+      bodyEl.className = 'team-card-body';
+      bodyEl.textContent = ann.body;
+      card.append(bodyEl);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'team-card-meta';
+    meta.textContent = `โพสต์โดย ${ann.created_by_name || 'หัวหน้า'} · ${formatTime(ann.created_at)}`;
+    card.append(meta);
+
+    if (ann.ack_count > 0) {
+      const ackList = document.createElement('div');
+      ackList.className = 'team-ack-list';
+      const names = (ann.acked_by || []).map((x) => x.display_name).join(', ');
+      ackList.textContent = `👁 รับทราบแล้ว ${ann.ack_count} คน: ${names}`;
+      card.append(ackList);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'team-card-actions';
+
+    if (ann.acked_by_me) {
+      const ackedBadge = document.createElement('span');
+      ackedBadge.className = 'totp-status-pill on';
+      ackedBadge.textContent = '✓ คุณรับทราบแล้ว';
+      actions.append(ackedBadge);
+    } else {
+      const ackBtn = document.createElement('button');
+      ackBtn.type = 'button';
+      ackBtn.className = 'btn btn-approve compact';
+      ackBtn.textContent = '✓ รับทราบประกาศนี้';
+      ackBtn.addEventListener('click', async () => {
+        try {
+          await api(`/api/team-board/announcements/${ann.id}/ack`, { method: 'POST' });
+          await loadTeamBoard();
+          showToast('บันทึกรับทราบประกาศแล้ว');
+        } catch (err) {
+          showToast(`ทำรายการไม่สำเร็จ: ${err.message}`);
+        }
+      });
+      actions.append(ackBtn);
+    }
+
+    if (isMgr) {
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'btn btn-secondary compact';
+      pinBtn.textContent = ann.is_pinned ? 'เลิกปักหมุด' : '📌 ปักหมุด';
+      pinBtn.addEventListener('click', async () => {
+        try {
+          await api(`/api/team-board/announcements/${ann.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ isPinned: !ann.is_pinned }),
+          });
+          await loadTeamBoard();
+        } catch (err) {
+          showToast(`อัปเดตไม่สำเร็จ: ${err.message}`);
+        }
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-danger compact';
+      delBtn.textContent = 'ลบ';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(`ลบประกาศ "${ann.title}" ใช่หรือไม่?`)) return;
+        try {
+          await api(`/api/team-board/announcements/${ann.id}`, { method: 'DELETE' });
+          await loadTeamBoard();
+          showToast('ลบประกาศเรียบร้อยแล้ว');
+        } catch (err) {
+          showToast(`ลบไม่สำเร็จ: ${err.message}`);
+        }
+      });
+      actions.append(pinBtn, delBtn);
+    }
+
+    card.append(actions);
+    return card;
+  });
+
+  els.teamAnnouncementsList.replaceChildren(...cards);
 }
 
 // -----------------------------------------------------------------------------
@@ -3272,6 +3704,7 @@ function bindEvents() {
       await loadConversations();
     });
   });
+  if (els.miniTeamBoardBtn) els.miniTeamBoardBtn.addEventListener('click', () => openTeamBoard());
   if (els.miniDashboardBtn) els.miniDashboardBtn.addEventListener('click', () => els.openDashboardBtn.click());
   if (els.miniSaasBtn) els.miniSaasBtn.addEventListener('click', () => els.openSaasAdminBtn.click());
   if (els.miniCampaignsBtn) els.miniCampaignsBtn.addEventListener('click', () => els.openCampaignsBtn.click());
@@ -3332,6 +3765,7 @@ function bindEvents() {
       els.manageChannelsDialog.open ||
       els.dashboardDialog.open ||
       els.saasAdminDialog.open ||
+      els.teamBoardDialog?.open ||
       els.lightboxDialog.open
     ) {
       return;
@@ -3986,6 +4420,83 @@ function bindEvents() {
     els.manageChannelsDialog.showModal();
   });
 
+  // Team Board (Shift To-Do List & Announcements)
+  if (els.openTeamBoardBtn) {
+    els.openTeamBoardBtn.addEventListener('click', () => openTeamBoard());
+  }
+  els.teamTabTasksBtn?.addEventListener('click', () => switchTeamBoardTab('tasks'));
+  els.teamTabAnnBtn?.addEventListener('click', () => switchTeamBoardTab('announcements'));
+  document.querySelectorAll('.team-filter-pill[data-task-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.teamTaskFilter = btn.dataset.taskFilter;
+      document.querySelectorAll('.team-filter-pill[data-task-filter]').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      renderTeamTasks();
+    });
+  });
+  els.toggleNewTaskBtn?.addEventListener('click', () => {
+    populateTeamTaskSelectors();
+    els.newTaskForm.classList.toggle('hidden');
+    if (!els.newTaskForm.classList.contains('hidden')) els.taskTitleInput.focus();
+  });
+  els.cancelNewTaskBtn?.addEventListener('click', () => {
+    els.newTaskForm.reset();
+    els.newTaskForm.classList.add('hidden');
+  });
+  els.newTaskForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/team-board/tasks', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: els.taskTitleInput.value.trim(),
+          description: els.taskDescInput.value.trim(),
+          assignedAgentId: els.taskAssigneeSelect.value || null,
+          channelId: els.taskChannelSelect.value || null,
+          priority: els.taskPrioritySelect.value || 'normal',
+          dueAt: els.taskDueInput.value.trim() || null,
+        }),
+      });
+      els.newTaskForm.reset();
+      els.newTaskForm.classList.add('hidden');
+      await loadTeamBoard();
+      showToast('แจกจ่ายงานให้ทีมเรียบร้อยแล้ว 📋');
+    } catch (err) {
+      showToast(`สร้างงานไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
+  els.toggleNewAnnBtn?.addEventListener('click', () => {
+    els.newAnnForm.classList.toggle('hidden');
+    if (!els.newAnnForm.classList.contains('hidden')) els.annTitleInput.focus();
+  });
+  els.cancelNewAnnBtn?.addEventListener('click', () => {
+    els.newAnnForm.reset();
+    els.newAnnForm.classList.add('hidden');
+  });
+  els.newAnnForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/team-board/announcements', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: els.annTitleInput.value.trim(),
+          body: els.annBodyInput.value.trim(),
+          priority: els.annPrioritySelect.value || 'normal',
+          isPinned: Boolean(els.annPinnedInput.checked),
+        }),
+      });
+      els.newAnnForm.reset();
+      els.annPinnedInput.checked = true;
+      els.newAnnForm.classList.add('hidden');
+      await loadTeamBoard();
+      showToast('เผยแพร่ประกาศถึงทีมเรียบร้อยแล้ว 📢');
+    } catch (err) {
+      showToast(`โพสต์ประกาศไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
   // Workspace Dashboard (Tier 1 & Tier 2 Only)
   els.openDashboardBtn.addEventListener('click', async () => {
     els.dashboardDialog.showModal();
@@ -4630,6 +5141,8 @@ async function startAuthenticatedSession(user) {
   state.quickReplies = boot.quickReplies;
   state.customStickers = boot.customStickers || [];
   state.campaigns = boot.campaigns || [];
+  state.teamAnnouncements = boot.teamAnnouncements || [];
+  state.teamTasks = boot.teamTasks || [];
   state.geminiEnabled = Boolean(boot.geminiEnabled);
   state.liveDeliveryEnabled = Boolean(boot.liveDeliveryEnabled);
   state.publicBaseUrl = boot.publicBaseUrl || '';
@@ -4642,6 +5155,7 @@ async function startAuthenticatedSession(user) {
   renderAgents();
   renderQuickReplies();
   renderCampaignSelectors();
+  renderTeamBoardBadges();
   renderActiveChat(null);
   await loadConversations();
 

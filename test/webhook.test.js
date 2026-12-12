@@ -2010,3 +2010,102 @@ test('v1.1 TOTP 2FA (RFC 6238, offline QR SVG, 2-step login, 1-time recovery cod
   });
   assert.equal(staffMeAfter.json().authenticated, false);
 });
+
+test('v1.2 Team Board: Manager assigns To-Do tasks & posts Announcements; Staff updates status & acknowledges', async () => {
+  // 1. Manager posts pinned announcement
+  const annRes = await app.inject({
+    method: 'POST',
+    url: '/api/team-board/announcements',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      title: 'แจ้งโปรโมชั่นกะดึกวันนี้',
+      body: 'ใช้ข้อความด่วน /promo2026 สำหรับลูกค้าใหม่ทุกคน',
+      priority: 'urgent',
+      isPinned: true,
+    },
+  });
+  assert.equal(annRes.status, 201);
+  const annId = annRes.json().announcement.id;
+  assert.equal(annRes.json().announcement.is_pinned, true);
+
+  // 2. Manager creates & assigns task to agent_2 (ton@shop.local)
+  const taskRes = await app.inject({
+    method: 'POST',
+    url: '/api/team-board/tasks',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      title: 'ตามลูกค้าค้างโอนรอบบ่าย',
+      description: 'เช็กแท็ก รอโอน ของร้าน a1',
+      assignedAgentId: 'agent_2',
+      channelId: 'ch_line_a1',
+      priority: 'high',
+      dueAt: 'วันนี้ 18:00',
+    },
+  });
+  assert.equal(taskRes.status, 201);
+  const taskId = taskRes.json().task.id;
+
+  // 3. Staff (agent_2) logs in -> cannot post announcement or create task (403)
+  const { cookie: tonCookie } = await loginAs('ton@shop.local', 'agent1234');
+  const staffCreateTask = await app.inject({
+    method: 'POST',
+    url: '/api/team-board/tasks',
+    headers: { 'Content-Type': 'application/json', Cookie: tonCookie },
+    body: { title: 'แอบสร้างงาน' },
+  });
+  assert.equal(staffCreateTask.status, 403);
+
+  const staffCreateAnn = await app.inject({
+    method: 'POST',
+    url: '/api/team-board/announcements',
+    headers: { 'Content-Type': 'application/json', Cookie: tonCookie },
+    body: { title: 'แอบประกาศ' },
+  });
+  assert.equal(staffCreateAnn.status, 403);
+
+  // 4. Staff views board -> sees unread announcement + assigned task
+  const boardRes = await app.inject({
+    method: 'GET',
+    url: '/api/team-board',
+    headers: { Cookie: tonCookie },
+  });
+  assert.equal(boardRes.status, 200);
+  const board = boardRes.json();
+  const seenAnn = board.announcements.find((a) => a.id === annId);
+  assert.ok(seenAnn);
+  assert.equal(seenAnn.acked_by_me, false);
+  assert.ok(board.tasks.some((t) => t.id === taskId));
+
+  // 5. Staff acknowledges announcement & marks task done
+  const ackRes = await app.inject({
+    method: 'POST',
+    url: `/api/team-board/announcements/${annId}/ack`,
+    headers: { Cookie: tonCookie },
+  });
+  assert.equal(ackRes.status, 200);
+  assert.equal(ackRes.json().announcement.acked_by_me, true);
+  assert.ok(ackRes.json().announcement.ack_count >= 2);
+
+  const doneRes = await app.inject({
+    method: 'PATCH',
+    url: `/api/team-board/tasks/${taskId}`,
+    headers: { 'Content-Type': 'application/json', Cookie: tonCookie },
+    body: { status: 'done' },
+  });
+  assert.equal(doneRes.status, 200);
+  assert.equal(doneRes.json().task.status, 'done');
+  assert.equal(doneRes.json().task.completed_by_agent_id, 'agent_2');
+
+  // 6. Staff cannot delete task (403); Manager deletes task & announcement cleanly
+  const staffDel = await app.inject({
+    method: 'DELETE',
+    url: `/api/team-board/tasks/${taskId}`,
+    headers: { Cookie: tonCookie },
+  });
+  assert.equal(staffDel.status, 403);
+
+  const mgrDelTask = await app.inject({ method: 'DELETE', url: `/api/team-board/tasks/${taskId}` });
+  assert.equal(mgrDelTask.status, 200);
+  const mgrDelAnn = await app.inject({ method: 'DELETE', url: `/api/team-board/announcements/${annId}` });
+  assert.equal(mgrDelAnn.status, 200);
+});
