@@ -3210,6 +3210,22 @@ function bindEvents() {
   setupPlatformDropdown(els.toggleLineGroupBtn, els.lineChannelList, 'dmcare_nav_group_line');
   setupPlatformDropdown(els.toggleFbGroupBtn, els.fbChannelList, 'dmcare_nav_group_facebook');
 
+  // Collapsible AI Evidence panel (collapsed by default so Customer Info & Notes stay on top)
+  const toggleAiPanelBtn = document.getElementById('toggleAiPanelBtn');
+  const aiVerifyBody = document.getElementById('aiVerifyBody');
+  if (toggleAiPanelBtn && aiVerifyBody) {
+    const applyAiPanelState = (expanded) => {
+      toggleAiPanelBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      aiVerifyBody.classList.toggle('collapsed', !expanded);
+    };
+    applyAiPanelState(localStorage.getItem('dmcare_ai_panel_open') === '1');
+    toggleAiPanelBtn.addEventListener('click', () => {
+      const next = toggleAiPanelBtn.getAttribute('aria-expanded') !== 'true';
+      localStorage.setItem('dmcare_ai_panel_open', next ? '1' : '0');
+      applyAiPanelState(next);
+    });
+  }
+
   // Mini-rail quick action delegates (when sidebar is collapsed)
   document.querySelectorAll('.mini-rail-btn[data-filter-platform]').forEach((btn) => {
     btn.addEventListener('click', async () => {

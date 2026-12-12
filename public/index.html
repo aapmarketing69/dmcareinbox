@@ -422,43 +422,6 @@
 
     <!-- Column 4: Customer & Webhook Details -->
     <aside id="infoPanel" class="info-panel hidden" aria-label="ข้อมูลลูกค้าและช่องทาง">
-      <div class="info-section voucher-panel">
-        <div class="voucher-panel-head">
-          <h3>🎁 ตรวจหลักฐานกิจกรรม (AI)</h3>
-          <span id="aiProviderBadge" class="ai-mode-pill">AI</span>
-        </div>
-
-        <select id="verifyCampaignSelect" class="select-input compact full-width" aria-label="เลือกกิจกรรม"></select>
-
-        <div class="evidence-picker-block">
-          <div class="evidence-picker-label">
-            <span>รูปหลักฐานที่ลูกค้าส่งมา (ติ๊กเลือกรวมกันได้):</span>
-            <span id="evidenceSelectedCount" class="mono">0 รูป</span>
-          </div>
-          <div id="evidenceThumbGrid" class="evidence-thumb-grid"></div>
-        </div>
-
-        <select id="mockAiScenarioSelect" class="select-input compact full-width hidden" aria-label="โหมดทดสอบ AI">
-          <option value="auto">โหมดจำลอง AI: อัตโนมัติ (2+ รูปผ่าน 95%)</option>
-          <option value="low_confidence">โหมดจำลอง AI: ไม่ถึง 90% (74%)</option>
-          <option value="fraud_tampered">โหมดจำลอง AI: พบ Fraud / ตัดต่อ</option>
-        </select>
-
-        <div id="aiUpsellBox" class="ai-upsell-box hidden">
-          <strong>⭐ อัปเกรดเป็นแพ็กเกจ Pro เพื่อเปิดใช้ AI ตรวจหลักฐาน</strong>
-          ระบบ AI Vision ตรวจจับการกดไลก์ แชร์สาธารณะ และกันโกงรูปซ้ำอัตโนมัติ ติดต่อผู้ดูแล DmCare เพื่อเปิดใช้งาน
-        </div>
-
-        <button type="button" id="runAiVerifyBtn" class="btn btn-primary full-width" style="margin-top:6px;">
-          🔍 ให้ AI ตรวจหลักฐาน (เกณฑ์ ≥ 90%)
-        </button>
-        <button type="button" id="runManualFallbackBtn" class="btn btn-secondary full-width compact hidden" style="margin-top:6px;" title="สำหรับ Supervisor เมื่อ AI ขัดข้องชั่วคราว (ยังตรวจกันโกงรูปซ้ำ SHA-256 อัตโนมัติ)">
-          🛡 ตรวจเองโดย Supervisor (ไม่ใช้ AI)
-        </button>
-
-        <div id="aiVerdictContainer" class="ai-verdict-container hidden"></div>
-      </div>
-
       <div class="info-section">
         <h3>ข้อมูลลูกค้า</h3>
         <dl class="meta-list">
@@ -492,10 +455,52 @@
 
       <div class="info-section">
         <h3>บันทึกช่วยจำ (Notes)</h3>
-        <textarea id="customerNotesInput" rows="4" class="text-input" placeholder="บันทึกข้อมูลลูกค้าหรือเลขพัสดุ..."></textarea>
+        <textarea id="customerNotesInput" rows="6" class="text-input" placeholder="บันทึกข้อมูลลูกค้า เบอร์โทร เลขบัญชี หรือเลขพัสดุ..."></textarea>
         <button type="button" id="saveNotesBtn" class="btn btn-secondary full-width" style="margin-top:8px;">
           บันทึกโน้ต
         </button>
+      </div>
+
+      <div class="info-section voucher-panel voucher-panel-collapsible">
+        <button type="button" id="toggleAiPanelBtn" class="voucher-panel-toggle" aria-expanded="false">
+          <span class="voucher-toggle-left">
+            <span class="nav-chevron" aria-hidden="true">▾</span>
+            <span>🎁 ตรวจหลักฐาน (AI)</span>
+          </span>
+          <span id="aiProviderBadge" class="ai-mode-pill">AI</span>
+        </button>
+
+        <div id="aiVerifyBody" class="voucher-panel-body collapsed">
+          <select id="verifyCampaignSelect" class="select-input compact full-width" aria-label="เลือกกิจกรรม"></select>
+
+          <div class="evidence-picker-block">
+            <div class="evidence-picker-label">
+              <span>รูปหลักฐานที่ลูกค้าส่งมา (ติ๊กเลือกรวมกันได้):</span>
+              <span id="evidenceSelectedCount" class="mono">0 รูป</span>
+            </div>
+            <div id="evidenceThumbGrid" class="evidence-thumb-grid"></div>
+          </div>
+
+          <select id="mockAiScenarioSelect" class="select-input compact full-width hidden" aria-label="โหมดทดสอบ AI">
+            <option value="auto">โหมดจำลอง AI: อัตโนมัติ (2+ รูปผ่าน 95%)</option>
+            <option value="low_confidence">โหมดจำลอง AI: ไม่ถึง 90% (74%)</option>
+            <option value="fraud_tampered">โหมดจำลอง AI: พบ Fraud / ตัดต่อ</option>
+          </select>
+
+          <div id="aiUpsellBox" class="ai-upsell-box hidden">
+            <strong>⭐ อัปเกรดเป็นแพ็กเกจ Pro เพื่อเปิดใช้ AI ตรวจหลักฐาน</strong>
+            ระบบ AI Vision ตรวจจับการกดไลก์ แชร์สาธารณะ และกันโกงรูปซ้ำอัตโนมัติ ติดต่อผู้ดูแล DmCare เพื่อเปิดใช้งาน
+          </div>
+
+          <button type="button" id="runAiVerifyBtn" class="btn btn-primary full-width" style="margin-top:6px;">
+            🔍 ให้ AI ตรวจหลักฐาน (เกณฑ์ ≥ 90%)
+          </button>
+          <button type="button" id="runManualFallbackBtn" class="btn btn-secondary full-width compact hidden" style="margin-top:6px;" title="สำหรับ Supervisor เมื่อ AI ขัดข้องชั่วคราว (ยังตรวจกันโกงรูปซ้ำ SHA-256 อัตโนมัติ)">
+            🛡 ตรวจเองโดย Supervisor (ไม่ใช้ AI)
+          </button>
+
+          <div id="aiVerdictContainer" class="ai-verdict-container hidden"></div>
+        </div>
       </div>
     </aside>
   </div>
