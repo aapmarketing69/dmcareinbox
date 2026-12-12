@@ -2249,7 +2249,7 @@ test('v1.2 Custom Workspace Roles: default Thai roles (เจ้าของ/ห
   assert.ok(roleNames.includes('หัวหน้า'));
   assert.ok(roleNames.includes('พนักงาน'));
 
-  // 2. Create a brand new Custom Role ("ฝ่ายเติมเครดิต") with dashboard + team board ON, channels OFF, 15h logout OFF
+  // 2. Create a brand new Custom Role ("ฝ่ายเติมเครดิต") with dashboard + team board ON, channels OFF
   const createRoleRes = await app.inject({
     method: 'POST',
     url: '/api/roles',
@@ -2264,14 +2264,13 @@ test('v1.2 Custom Workspace Roles: default Thai roles (เจ้าของ/ห
         can_manage_campaigns: true,
         can_manage_channels: false,
         can_manage_agents: false,
-        force_15h_logout: false,
       },
     },
   });
   assert.equal(createRoleRes.status, 201);
   const customRoleId = createRoleRes.json().role.id;
 
-  // 3. Assign agent_2 to this Custom Role -> gets dashboard & 7-day cookie, blocked from channel edits (403)
+  // 3. Assign agent_2 to this Custom Role -> gets dashboard & mandatory 15h cookie (Max-Age=54000), blocked from channel edits (403)
   const assignRes = await app.inject({
     method: 'PATCH',
     url: '/api/agents/agent_2',
@@ -2283,7 +2282,7 @@ test('v1.2 Custom Workspace Roles: default Thai roles (เจ้าของ/ห
 
   const tonLogin = await loginAs('ton@shop.local', 'agent1234');
   assert.equal(tonLogin.res.status, 200);
-  assert.ok(String(tonLogin.res.headers['Set-Cookie'] || '').includes('Max-Age=604800'));
+  assert.ok(String(tonLogin.res.headers['Set-Cookie'] || '').includes('Max-Age=54000'));
 
   const tonDash = await app.inject({ method: 'GET', url: '/api/dashboard?range=30d', headers: { Cookie: tonLogin.cookie } });
   assert.equal(tonDash.status, 200);

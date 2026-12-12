@@ -1532,10 +1532,9 @@ const ROLE_PERMISSION_DEFS = [
   { key: 'can_manage_campaigns', label: '🎁 จัดการกิจกรรม & โค้ด (.xls)' },
   { key: 'can_manage_channels', label: '⚙ ตั้งค่า / พัก / ปรับสีร้านค้า' },
   { key: 'can_manage_agents', label: '👥 จัดการทีม / Role / ฝ่าย' },
-  { key: 'force_15h_logout', label: '⏱ บังคับล็อกเอาต์อัตโนมัติทุก 15 ชม.' },
 ];
 
-const PERMISSION_DEFS = ROLE_PERMISSION_DEFS.filter((p) => p.key !== 'force_15h_logout');
+const PERMISSION_DEFS = ROLE_PERMISSION_DEFS;
 
 function renderPermCheckboxes(containerEl, selectedPerms = {}, defs = PERMISSION_DEFS) {
   if (!containerEl) return;
@@ -1684,7 +1683,7 @@ function openRoleEditor(roleObj = null) {
     els.roleEditorTitle.textContent = 'สร้าง Role ใหม่';
     els.roleEditorForm.reset();
     renderShopColorPicker(els.roleColorPalette, els.roleColorInput, '#475569');
-    renderPermCheckboxes(els.rolePermCheckboxes, { force_15h_logout: true }, ROLE_PERMISSION_DEFS);
+    renderPermCheckboxes(els.rolePermCheckboxes, {}, ROLE_PERMISSION_DEFS);
   }
   els.roleNameInput?.focus();
 }
@@ -3633,7 +3632,7 @@ function connectSse() {
 
   es.addEventListener('session:expired', () => {
     api('/api/auth/logout', { method: 'POST' }).catch(() => {});
-    showLoginScreen('เซสชันหมดอายุแล้ว (ครบ 15 ชั่วโมง) กรุณาเข้าสู่ระบบใหม่');
+    showLoginScreen('เซสชันหมดอายุแล้ว (ระบบบังคับออกจากระบบอัตโนมัติทุก 15 ชม. เพื่อความปลอดภัย) กรุณาเข้าสู่ระบบใหม่');
   });
 
   es.addEventListener('session:revoked', (event) => {

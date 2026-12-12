@@ -3,26 +3,20 @@ import { timingSafeEqualStr } from './crypto.service.js';
 
 export const SESSION_COOKIE_NAME = 'dmcare_session';
 export const LEGACY_SESSION_COOKIE_NAME = 'omnichat_session';
-export const AGENT_SESSION_TTL_MS = 15 * 60 * 60 * 1000; // 15 hours for Tier 3 staff (agent)
-export const MANAGER_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days for Manager / Owner / Super Admin
+export const MANDATORY_SESSION_TTL_MS = 15 * 60 * 60 * 1000; // Mandatory 15-hour auto-logout for all accounts
 
-export function getSessionTtlMs(roleOrAgent, config = {}) {
-  const isObj = roleOrAgent && typeof roleOrAgent === 'object';
-  const role = isObj ? roleOrAgent.role : roleOrAgent;
-  if (isSuperAdminRole(role)) return MANAGER_SESSION_TTL_MS;
-
-  const force15h = isObj && typeof roleOrAgent.permissions?.force_15h_logout === 'boolean'
-    ? roleOrAgent.permissions.force_15h_logout
-    : !isManagerRole(role);
-
-  if (force15h) {
-    const customHours = Number(config.agentSessionHours || process.env.AGENT_SESSION_HOURS || 0);
-    if (Number.isFinite(customHours) && customHours > 0) {
-      return Math.round(customHours * 60 * 60 * 1000);
-    }
-    return AGENT_SESSION_TTL_MS;
+export function getSessionTtlMs(_roleOrAgent, config = {}) {
+  const customHours = Number(
+    config.sessionHours ||
+      config.agentSessionHours ||
+      process.env.SESSION_HOURS ||
+      process.env.AGENT_SESSION_HOURS ||
+      0
+  );
+  if (Number.isFinite(customHours) && customHours > 0) {
+    return Math.round(customHours * 60 * 60 * 1000);
   }
-  return MANAGER_SESSION_TTL_MS;
+  return MANDATORY_SESSION_TTL_MS;
 }
 
 /**
@@ -118,7 +112,7 @@ export function parseCookies(cookieHeader) {
   return map;
 }
 
-export function buildSessionCookieHeader(token, { secure = false, maxAgeSec = 7 * 24 * 3600 } = {}) {
+export function buildSessionCookieHeader(token, { secure = false, maxAgeSec = 15 * 3600 } = {}) {
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -151,7 +145,6 @@ export const PERMISSION_KEYS = [
   'can_manage_campaigns',
   'can_manage_channels',
   'can_manage_agents',
-  'force_15h_logout',
 ];
 
 export const DEFAULT_WORKSPACE_ROLES = [
@@ -167,7 +160,6 @@ export const DEFAULT_WORKSPACE_ROLES = [
       can_manage_campaigns: true,
       can_manage_channels: true,
       can_manage_agents: true,
-      force_15h_logout: false,
     },
   },
   {
@@ -182,7 +174,6 @@ export const DEFAULT_WORKSPACE_ROLES = [
       can_manage_campaigns: true,
       can_manage_channels: true,
       can_manage_agents: true,
-      force_15h_logout: false,
     },
   },
   {
@@ -197,7 +188,6 @@ export const DEFAULT_WORKSPACE_ROLES = [
       can_manage_campaigns: false,
       can_manage_channels: false,
       can_manage_agents: false,
-      force_15h_logout: true,
     },
   },
 ];
@@ -226,15 +216,15 @@ export function resolveEffectivePermissions(
 
   for (const key of PERMISSION_KEYS) {
     if (isSuper) {
-      effective[key] = key === 'force_15h_logout' ? false : true;
+      effective[key] = true;
     } else if (typeof agentPermissions?.[key] === 'boolean') {
       effective[key] = agentPermissions[key];
-    } else if (key !== 'force_15h_logout' && typeof departmentPermissions?.[key] === 'boolean') {
+    } else if (typeof departmentPermissions?.[key] === 'boolean') {
       effective[key] = departmentPermissions[key];
     } else if (hasCustomRole && typeof customRolePermissions[key] === 'boolean') {
       effective[key] = customRolePermissions[key];
     } else {
-      effective[key] = key === 'force_15h_logout' ? !legacyMgr : legacyMgr;
+      effective[key] = legacyMgr;
     }
   }
   return effective;
