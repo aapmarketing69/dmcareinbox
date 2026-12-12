@@ -20,6 +20,7 @@ const state = {
   teamTasks: [],
   teamBoardTab: 'tasks',
   teamTaskFilter: 'active',
+  taskAssignMode: 'all',
   geminiEnabled: false,
   liveDeliveryEnabled: false,
   publicBaseUrl: '',
@@ -298,6 +299,7 @@ const els = {
   agPasswordInput: document.getElementById('agPasswordInput'),
   agPwHint: document.getElementById('agPwHint'),
   agRoleSelect: document.getElementById('agRoleSelect'),
+  agDeptInput: document.getElementById('agDeptInput'),
   agShopsSection: document.getElementById('agShopsSection'),
   agShopCheckboxes: document.getElementById('agShopCheckboxes'),
   cancelAgentEditorBtn: document.getElementById('cancelAgentEditorBtn'),
@@ -368,7 +370,11 @@ const els = {
   newTaskForm: document.getElementById('newTaskForm'),
   taskTitleInput: document.getElementById('taskTitleInput'),
   taskDescInput: document.getElementById('taskDescInput'),
-  taskAssigneeSelect: document.getElementById('taskAssigneeSelect'),
+  taskPeoplePickerWrap: document.getElementById('taskPeoplePickerWrap'),
+  taskAssigneeCheckboxes: document.getElementById('taskAssigneeCheckboxes'),
+  taskDeptPickerWrap: document.getElementById('taskDeptPickerWrap'),
+  taskDeptInput: document.getElementById('taskDeptInput'),
+  taskDeptOptionsList: document.getElementById('taskDeptOptionsList'),
   taskChannelSelect: document.getElementById('taskChannelSelect'),
   taskPrioritySelect: document.getElementById('taskPrioritySelect'),
   taskDueInput: document.getElementById('taskDueInput'),
@@ -379,6 +385,7 @@ const els = {
   annTitleInput: document.getElementById('annTitleInput'),
   annBodyInput: document.getElementById('annBodyInput'),
   annPrioritySelect: document.getElementById('annPrioritySelect'),
+  annTargetDeptSelect: document.getElementById('annTargetDeptSelect'),
   annPinnedInput: document.getElementById('annPinnedInput'),
   cancelNewAnnBtn: document.getElementById('cancelNewAnnBtn'),
   teamAnnouncementsList: document.getElementById('teamAnnouncementsList'),
@@ -1509,6 +1516,7 @@ function openAgentEditor(agent = null) {
     els.agPasswordInput.required = false;
     els.agPwHint.textContent = 'ปล่อยว่างถ้าไม่เปลี่ยน';
     els.agRoleSelect.value = agent.role;
+    if (els.agDeptInput) els.agDeptInput.value = agent.department || '';
     renderAgentShopCheckboxes(agent.channel_ids || []);
   } else {
     els.agentEditorTitle.textContent = 'เพิ่มบัญชีแอดมินใหม่';
@@ -1517,6 +1525,7 @@ function openAgentEditor(agent = null) {
     els.agPasswordInput.required = true;
     els.agPwHint.textContent = 'อย่างน้อย 6 ตัว';
     els.agRoleSelect.value = 'agent';
+    if (els.agDeptInput) els.agDeptInput.value = '';
     renderAgentShopCheckboxes([]);
   }
   toggleAgentShopsVisibility();
@@ -1554,6 +1563,12 @@ async function loadAgentsManagementList() {
     statusTag.className = `vch-status ${ag.is_active ? 'available' : 'claimed'}`;
     statusTag.textContent = ag.is_active ? 'เปิดใช้งาน' : 'ระงับแล้ว';
     head.append(nameEl, roleTag, statusTag);
+    if (ag.department) {
+      const deptTag = document.createElement('span');
+      deptTag.className = 'dept-chip';
+      deptTag.textContent = `🏢 ${ag.department}`;
+      head.append(deptTag);
+    }
     if (ag.totp_enabled) {
       const totpTag = document.createElement('span');
       totpTag.className = 'totp-status-pill on';
@@ -3208,17 +3223,26 @@ function connectSse() {
     try {
       await loadTeamBoard();
       if (payload.actorId && payload.actorId !== state.currentUser?.id) {
+        const myDept = String(state.currentUser?.department || '').trim().toLowerCase();
         if (payload.kind === 'announcement_created') {
-          showToast(`📢 ประกาศใหม่จากหัวหน้า: ${payload.title || ''}`, {
-            onClick: () => openTeamBoard('announcements'),
-          });
-        } else if (
-          payload.kind === 'task_created' &&
-          (!payload.assignedAgentId || payload.assignedAgentId === state.currentUser?.id)
-        ) {
-          showToast(`📋 งานใหม่มอบหมายถึงคุณ: ${payload.title || ''}`, {
-            onClick: () => openTeamBoard('tasks'),
-          });
+          const targetDept = String(payload.targetDepartment || '').trim().toLowerCase();
+          if (state.currentUser?.is_manager || !targetDept || (myDept && targetDept === myDept)) {
+            showToast(`📢 ประกาศใหม่จากหัวหน้า: ${payload.title || ''}`, {
+              onClick: () => openTeamBoard('announcements'),
+            });
+          }
+        } else if (payload.kind === 'task_created') {
+          const ids = Array.isArray(payload.assignedAgentIds) ? payload.assignedAgentIds : [];
+          const dept = String(payload.assignedDepartment || '').trim().toLowerCase();
+          const isForMe =
+            (!dept && ids.length === 0) ||
+            ids.includes(state.currentUser?.id) ||
+            (dept && myDept && dept === myDept);
+          if (isForMe) {
+            showToast(`📋 งานใหม่มอบหมายถึงคุณ: ${payload.title || ''}`, {
+              onClick: () => openTeamBoard('tasks'),
+            });
+          }
         }
       }
     } catch {
@@ -3275,20 +3299,69 @@ async function loadTeamBoard() {
   }
 }
 
+const DEFAULT_DEPARTMENTS = [
+  'ฝ่ายตอบแชท',
+  'ฝ่ายการเงิน / เติมเครดิต',
+  'ฝ่ายการตลาด',
+  'ฝ่ายดูแลลูกค้า',
+  'กะเช้า',
+  'กะบ่าย',
+  'กะดึก',
+];
+
+function getKnownDepartments() {
+  const fromAgents = (state.agents || [])
+    .map((a) => String(a.department || '').trim())
+    .filter(Boolean);
+  return [...new Set([...fromAgents, ...DEFAULT_DEPARTMENTS])];
+}
+
+function setTaskAssignMode(mode) {
+  state.taskAssignMode = ['all', 'people', 'department'].includes(mode) ? mode : 'all';
+  document.querySelectorAll('#taskAssignModePills .team-filter-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.assignMode === state.taskAssignMode);
+  });
+  els.taskPeoplePickerWrap?.classList.toggle('hidden', state.taskAssignMode !== 'people');
+  els.taskDeptPickerWrap?.classList.toggle('hidden', state.taskAssignMode !== 'department');
+}
+
 function populateTeamTaskSelectors() {
-  if (els.taskAssigneeSelect) {
-    const allOpt = document.createElement('option');
-    allOpt.value = '';
-    allOpt.textContent = '👥 ทุกคนในทีม (งานส่วนรวม)';
-    const opts = (state.agents || [])
+  if (els.taskAssigneeCheckboxes) {
+    const checkboxes = (state.agents || [])
       .filter((a) => a.is_active)
       .map((a) => {
-        const opt = document.createElement('option');
-        opt.value = a.id;
-        opt.textContent = `${a.display_name} (${a.role.toUpperCase()})`;
-        return opt;
+        const label = document.createElement('label');
+        label.className = 'shop-checkbox-label';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = a.id;
+        const deptText = a.department ? ` · ${a.department}` : '';
+        label.append(cb, document.createTextNode(`${a.display_name}${deptText}`));
+        return label;
       });
-    els.taskAssigneeSelect.replaceChildren(allOpt, ...opts);
+    els.taskAssigneeCheckboxes.replaceChildren(...checkboxes);
+  }
+  const depts = getKnownDepartments();
+  if (els.taskDeptOptionsList) {
+    els.taskDeptOptionsList.replaceChildren(
+      ...depts.map((d) => {
+        const opt = document.createElement('option');
+        opt.value = d;
+        return opt;
+      })
+    );
+  }
+  if (els.annTargetDeptSelect) {
+    const allOpt = document.createElement('option');
+    allOpt.value = '';
+    allOpt.textContent = '👥 ทุกคนในทีม';
+    const deptOpts = depts.map((d) => {
+      const opt = document.createElement('option');
+      opt.value = d;
+      opt.textContent = `🏢 เฉพาะแผนก: ${d}`;
+      return opt;
+    });
+    els.annTargetDeptSelect.replaceChildren(allOpt, ...deptOpts);
   }
   if (els.taskChannelSelect) {
     const anyOpt = document.createElement('option');
@@ -3339,12 +3412,16 @@ function renderTeamTasks() {
   if (!els.teamTasksList) return;
   const isMgr = Boolean(state.currentUser?.is_manager);
   const myId = state.currentUser?.id;
+  const myDept = String(state.currentUser?.department || '').trim().toLowerCase();
 
   const filtered = (state.teamTasks || []).filter((t) => {
     if (state.teamTaskFilter === 'active') return t.status !== 'done';
     if (state.teamTaskFilter === 'done') return t.status === 'done';
     if (state.teamTaskFilter === 'mine') {
-      return t.status !== 'done' && (!t.assigned_agent_id || t.assigned_agent_id === myId);
+      if (t.status === 'done') return false;
+      const ids = Array.isArray(t.assigned_agent_ids) ? t.assigned_agent_ids : [];
+      const dept = String(t.assigned_department || '').trim().toLowerCase();
+      return (!dept && ids.length === 0) || ids.includes(myId) || (dept && myDept && dept === myDept);
     }
     return true;
   });
@@ -3397,8 +3474,19 @@ function renderTeamTasks() {
     meta.className = 'team-card-meta';
 
     const assigneeChip = document.createElement('span');
-    assigneeChip.className = 'agent-chip';
-    assigneeChip.textContent = task.assigned_agent_name ? `👤 ${task.assigned_agent_name}` : '👥 ทุกคนในทีม';
+    if (task.assigned_department) {
+      assigneeChip.className = 'dept-chip';
+      assigneeChip.textContent = `🏢 แผนก: ${task.assigned_department}`;
+    } else if (Array.isArray(task.assigned_agent_names) && task.assigned_agent_names.length > 0) {
+      assigneeChip.className = 'agent-chip';
+      assigneeChip.textContent = `👤 ${task.assigned_agent_names.join(', ')}`;
+    } else if (task.assigned_agent_name) {
+      assigneeChip.className = 'agent-chip';
+      assigneeChip.textContent = `👤 ${task.assigned_agent_name}`;
+    } else {
+      assigneeChip.className = 'agent-chip';
+      assigneeChip.textContent = '👥 ทุกคนในทีม';
+    }
     meta.append(assigneeChip);
 
     if (task.channel_id && task.channel_shop_code) {
@@ -3546,7 +3634,13 @@ function renderTeamAnnouncements() {
 
     const meta = document.createElement('div');
     meta.className = 'team-card-meta';
-    meta.textContent = `โพสต์โดย ${ann.created_by_name || 'หัวหน้า'} · ${formatTime(ann.created_at)}`;
+    if (ann.target_department) {
+      const deptPill = document.createElement('span');
+      deptPill.className = 'dept-chip';
+      deptPill.textContent = `🏢 เฉพาะแผนก: ${ann.target_department}`;
+      meta.append(deptPill);
+    }
+    meta.append(document.createTextNode(`โพสต์โดย ${ann.created_by_name || 'หัวหน้า'} · ${formatTime(ann.created_at)}`));
     card.append(meta);
 
     if (ann.ack_count > 0) {
@@ -4116,6 +4210,7 @@ function bindEvents() {
       displayName: els.agNameInput.value.trim(),
       email: els.agEmailInput.value.trim(),
       role: els.agRoleSelect.value,
+      department: els.agDeptInput ? els.agDeptInput.value.trim() : '',
       channelIds: checkedChannels,
     };
     if (els.agPasswordInput.value) {
@@ -4436,30 +4531,55 @@ function bindEvents() {
       renderTeamTasks();
     });
   });
+  document.querySelectorAll('#taskAssignModePills .team-filter-pill').forEach((btn) => {
+    btn.addEventListener('click', () => setTaskAssignMode(btn.dataset.assignMode));
+  });
   els.toggleNewTaskBtn?.addEventListener('click', () => {
     populateTeamTaskSelectors();
+    setTaskAssignMode('all');
     els.newTaskForm.classList.toggle('hidden');
     if (!els.newTaskForm.classList.contains('hidden')) els.taskTitleInput.focus();
   });
   els.cancelNewTaskBtn?.addEventListener('click', () => {
     els.newTaskForm.reset();
+    setTaskAssignMode('all');
     els.newTaskForm.classList.add('hidden');
   });
   els.newTaskForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    let assignedAgentIds = [];
+    let assignedDepartment = null;
+    if (state.taskAssignMode === 'people') {
+      assignedAgentIds = Array.from(
+        els.taskAssigneeCheckboxes?.querySelectorAll('input[type="checkbox"]:checked') || []
+      ).map((cb) => cb.value);
+      if (assignedAgentIds.length === 0) {
+        showToast('กรุณาติ๊กเลือกพนักงานอย่างน้อย 1 คน (หรือสลับเป็น "ทุกคนในทีม")');
+        return;
+      }
+    } else if (state.taskAssignMode === 'department') {
+      assignedDepartment = els.taskDeptInput?.value.trim() || '';
+      if (!assignedDepartment) {
+        showToast('กรุณาเลือกหรือพิมพ์ชื่อแผนกที่ต้องการมอบหมายงาน');
+        els.taskDeptInput?.focus();
+        return;
+      }
+    }
     try {
       await api('/api/team-board/tasks', {
         method: 'POST',
         body: JSON.stringify({
           title: els.taskTitleInput.value.trim(),
           description: els.taskDescInput.value.trim(),
-          assignedAgentId: els.taskAssigneeSelect.value || null,
+          assignedAgentIds,
+          assignedDepartment,
           channelId: els.taskChannelSelect.value || null,
           priority: els.taskPrioritySelect.value || 'normal',
           dueAt: els.taskDueInput.value.trim() || null,
         }),
       });
       els.newTaskForm.reset();
+      setTaskAssignMode('all');
       els.newTaskForm.classList.add('hidden');
       await loadTeamBoard();
       showToast('แจกจ่ายงานให้ทีมเรียบร้อยแล้ว 📋');
@@ -4469,6 +4589,7 @@ function bindEvents() {
   });
 
   els.toggleNewAnnBtn?.addEventListener('click', () => {
+    populateTeamTaskSelectors();
     els.newAnnForm.classList.toggle('hidden');
     if (!els.newAnnForm.classList.contains('hidden')) els.annTitleInput.focus();
   });
@@ -4485,6 +4606,7 @@ function bindEvents() {
           title: els.annTitleInput.value.trim(),
           body: els.annBodyInput.value.trim(),
           priority: els.annPrioritySelect.value || 'normal',
+          targetDepartment: els.annTargetDeptSelect?.value || null,
           isPinned: Boolean(els.annPinnedInput.checked),
         }),
       });

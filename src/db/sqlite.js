@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS agents (
   totp_secret_encrypted TEXT,
   totp_recovery_hashes TEXT NOT NULL DEFAULT '[]',
   session_version INTEGER NOT NULL DEFAULT 1,
+  department TEXT NOT NULL DEFAULT '',
   role TEXT NOT NULL DEFAULT 'agent',
   avatar_color TEXT NOT NULL DEFAULT '#2563eb',
   is_active INTEGER NOT NULL DEFAULT 1,
@@ -207,6 +208,7 @@ CREATE TABLE IF NOT EXISTS team_announcements (
   title TEXT NOT NULL,
   body TEXT NOT NULL DEFAULT '',
   priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal', 'important', 'urgent')),
+  target_department TEXT,
   is_pinned INTEGER NOT NULL DEFAULT 0,
   created_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -228,6 +230,8 @@ CREATE TABLE IF NOT EXISTS team_tasks (
   description TEXT NOT NULL DEFAULT '',
   channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL,
   assigned_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+  assigned_agent_ids TEXT NOT NULL DEFAULT '[]',
+  assigned_department TEXT,
   priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high')),
   status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
   due_at TEXT,
@@ -325,6 +329,22 @@ function ensureAgentAuthColumns(db) {
   }
   if (!cols.includes('session_version')) {
     db.exec('ALTER TABLE agents ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!cols.includes('department')) {
+    db.exec("ALTER TABLE agents ADD COLUMN department TEXT NOT NULL DEFAULT ''");
+  }
+
+  const annCols = db.prepare('PRAGMA table_info(team_announcements)').all().map((c) => c.name);
+  if (annCols.length > 0 && !annCols.includes('target_department')) {
+    db.exec('ALTER TABLE team_announcements ADD COLUMN target_department TEXT');
+  }
+
+  const taskCols = db.prepare('PRAGMA table_info(team_tasks)').all().map((c) => c.name);
+  if (taskCols.length > 0 && !taskCols.includes('assigned_agent_ids')) {
+    db.exec("ALTER TABLE team_tasks ADD COLUMN assigned_agent_ids TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (taskCols.length > 0 && !taskCols.includes('assigned_department')) {
+    db.exec('ALTER TABLE team_tasks ADD COLUMN assigned_department TEXT');
   }
 }
 

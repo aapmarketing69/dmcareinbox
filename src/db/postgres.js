@@ -39,6 +39,7 @@ const PG_SCHEMA_STATEMENTS = [
     totp_secret_encrypted TEXT,
     totp_recovery_hashes TEXT NOT NULL DEFAULT '[]',
     session_version INTEGER NOT NULL DEFAULT 1,
+    department TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL DEFAULT 'agent',
     avatar_color TEXT NOT NULL DEFAULT '#2563eb',
     is_active INTEGER NOT NULL DEFAULT 1,
@@ -197,6 +198,7 @@ const PG_SCHEMA_STATEMENTS = [
     title TEXT NOT NULL,
     body TEXT NOT NULL DEFAULT '',
     priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal', 'important', 'urgent')),
+    target_department TEXT,
     is_pinned INTEGER NOT NULL DEFAULT 0,
     created_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL
@@ -215,6 +217,8 @@ const PG_SCHEMA_STATEMENTS = [
     description TEXT NOT NULL DEFAULT '',
     channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL,
     assigned_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    assigned_agent_ids TEXT NOT NULL DEFAULT '[]',
+    assigned_department TEXT,
     priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high')),
     status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
     due_at TEXT,
@@ -235,6 +239,10 @@ const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS totp_secret_encrypted TEXT`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS totp_recovery_hashes TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1`,
+  `ALTER TABLE agents ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE team_announcements ADD COLUMN IF NOT EXISTS target_department TEXT`,
+  `ALTER TABLE team_tasks ADD COLUMN IF NOT EXISTS assigned_agent_ids TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE team_tasks ADD COLUMN IF NOT EXISTS assigned_department TEXT`,
   `ALTER TABLE channels ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE channels ADD COLUMN IF NOT EXISTS theme_color TEXT`,
   `ALTER TABLE quick_replies ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
@@ -651,11 +659,11 @@ export function createPgRepository(pool, encryptionKey) {
     async listAgents(workspaceId = null) {
       const res = workspaceId
         ? await pool.query(
-            'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = $1 ORDER BY id ASC',
+            'SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = $1 ORDER BY id ASC',
             [workspaceId]
           )
         : await pool.query(
-            'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC'
+            'SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC'
           );
       const permsRes = await pool.query(
         'SELECT agent_id, channel_id FROM agent_channel_permissions ORDER BY channel_id ASC'
@@ -667,6 +675,7 @@ export function createPgRepository(pool, encryptionKey) {
       }
       return res.rows.map((a) => ({
         ...a,
+        department: a.department || '',
         is_active: Boolean(a.is_active),
         must_change_password: Boolean(a.must_change_password),
         totp_enabled: Boolean(a.totp_enabled),
@@ -679,13 +688,14 @@ export function createPgRepository(pool, encryptionKey) {
 
     async getAgentById(id) {
       const res = await pool.query(
-        'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = $1',
+        'SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = $1',
         [id]
       );
       const a = res.rows[0];
       if (!a) return null;
       return {
         ...a,
+        department: a.department || '',
         is_active: Boolean(a.is_active),
         must_change_password: Boolean(a.must_change_password),
         totp_enabled: Boolean(a.totp_enabled),
@@ -759,6 +769,7 @@ export function createPgRepository(pool, encryptionKey) {
       email,
       password,
       role = 'agent',
+      department = '',
       avatarColor = '#2563eb',
       channelIds = [],
     }) {
@@ -796,9 +807,9 @@ export function createPgRepository(pool, encryptionKey) {
       try {
         await client.query('BEGIN');
         await client.query(
-          `INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, avatar_color, is_active)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 1)`,
-          [id, workspaceId, displayName.trim(), cleanEmail, pwHash, role, avatarColor || '#2563eb']
+          `INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, department, avatar_color, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1)`,
+          [id, workspaceId, displayName.trim(), cleanEmail, pwHash, role, String(department || '').trim().slice(0, 80), avatarColor || '#2563eb']
         );
         if (Array.isArray(channelIds) && channelIds.length > 0) {
           for (const chId of channelIds) {
@@ -822,7 +833,7 @@ export function createPgRepository(pool, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    async updateAgent(agentId, { displayName, role, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+    async updateAgent(agentId, { displayName, role, department, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existingRes = await pool.query('SELECT id, workspace_id, role FROM agents WHERE id = $1', [agentId]);
       const existing = existingRes.rows[0];
       if (!existing) return null;
@@ -840,6 +851,9 @@ export function createPgRepository(pool, encryptionKey) {
         }
         if (role && ['owner', 'admin', 'supervisor', 'agent'].includes(role) && existing.role !== 'super_admin') {
           await client.query('UPDATE agents SET role = $1 WHERE id = $2', [role, agentId]);
+        }
+        if (typeof department === 'string') {
+          await client.query('UPDATE agents SET department = $1 WHERE id = $2', [department.trim().slice(0, 80), agentId]);
         }
         if (typeof isActive === 'boolean') {
           await client.query('UPDATE agents SET is_active = $1 WHERE id = $2', [isActive ? 1 : 0, agentId]);
@@ -2146,7 +2160,7 @@ export function createPgRepository(pool, encryptionKey) {
     // =========================================================================
     // TEAM BOARD: ANNOUNCEMENTS & SHIFT TO-DO LIST (Workspace Isolated)
     // =========================================================================
-    async listTeamAnnouncements(workspaceId = 'ws_default', { viewerAgentId = null } = {}) {
+    async listTeamAnnouncements(workspaceId = 'ws_default', { viewerAgentId = null, viewerDepartment = '', isManager = true } = {}) {
       const res = await pool.query(
         `SELECT a.*, ag.display_name AS created_by_name
          FROM team_announcements a
@@ -2174,16 +2188,23 @@ export function createPgRepository(pool, encryptionKey) {
           acked_at: r.acked_at,
         });
       }
-      return res.rows.map((row) => {
-        const acks = ackMap.get(row.id) || [];
-        return {
-          ...row,
-          is_pinned: Boolean(row.is_pinned),
-          acked_by: acks,
-          ack_count: acks.length,
-          acked_by_me: viewerAgentId ? acks.some((x) => x.agent_id === viewerAgentId) : false,
-        };
-      });
+      const normDept = String(viewerDepartment || '').trim().toLowerCase();
+      return res.rows
+        .filter((row) => {
+          if (isManager || !row.target_department) return true;
+          return normDept && String(row.target_department).trim().toLowerCase() === normDept;
+        })
+        .map((row) => {
+          const acks = ackMap.get(row.id) || [];
+          return {
+            ...row,
+            target_department: row.target_department || null,
+            is_pinned: Boolean(row.is_pinned),
+            acked_by: acks,
+            ack_count: acks.length,
+            acked_by_me: viewerAgentId ? acks.some((x) => x.agent_id === viewerAgentId) : false,
+          };
+        });
     },
 
     async createTeamAnnouncement({
@@ -2191,6 +2212,7 @@ export function createPgRepository(pool, encryptionKey) {
       title,
       body = '',
       priority = 'normal',
+      targetDepartment = null,
       isPinned = false,
       createdByAgentId = null,
     }) {
@@ -2201,12 +2223,13 @@ export function createPgRepository(pool, encryptionKey) {
         throw err;
       }
       const safePriority = ['normal', 'important', 'urgent'].includes(priority) ? priority : 'normal';
+      const cleanDept = String(targetDepartment || '').trim().slice(0, 80) || null;
       const id = `ann_${crypto.randomBytes(4).toString('hex')}`;
       const nowIso = new Date().toISOString();
       await pool.query(
-        `INSERT INTO team_announcements (id, workspace_id, title, body, priority, is_pinned, created_by_agent_id, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [id, workspaceId, cleanTitle.slice(0, 180), String(body || '').trim(), safePriority, isPinned ? 1 : 0, createdByAgentId, nowIso]
+        `INSERT INTO team_announcements (id, workspace_id, title, body, priority, target_department, is_pinned, created_by_agent_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [id, workspaceId, cleanTitle.slice(0, 180), String(body || '').trim(), safePriority, cleanDept, isPinned ? 1 : 0, createdByAgentId, nowIso]
       );
       if (createdByAgentId) {
         await pool.query(
@@ -2215,7 +2238,7 @@ export function createPgRepository(pool, encryptionKey) {
           [id, createdByAgentId, nowIso]
         );
       }
-      const list = await this.listTeamAnnouncements(workspaceId, { viewerAgentId: createdByAgentId });
+      const list = await this.listTeamAnnouncements(workspaceId, { viewerAgentId: createdByAgentId, isManager: true });
       return list.find((a) => a.id === id) || null;
     },
 
@@ -2275,13 +2298,7 @@ export function createPgRepository(pool, encryptionKey) {
       return { deleted: true, id };
     },
 
-    async listTeamTasks(workspaceId = 'ws_default', { viewerAgentId = null, isManager = true } = {}) {
-      const where = ['t.workspace_id = $1'];
-      const params = [workspaceId];
-      if (!isManager && viewerAgentId) {
-        params.push(viewerAgentId);
-        where.push(`(t.assigned_agent_id IS NULL OR t.assigned_agent_id = $${params.length})`);
-      }
+    async listTeamTasks(workspaceId = 'ws_default', { viewerAgentId = null, viewerDepartment = '', isManager = true } = {}) {
       const res = await pool.query(
         `SELECT
           t.*,
@@ -2297,15 +2314,44 @@ export function createPgRepository(pool, encryptionKey) {
          LEFT JOIN agents asg ON asg.id = t.assigned_agent_id
          LEFT JOIN agents cr ON cr.id = t.created_by_agent_id
          LEFT JOIN agents cp ON cp.id = t.completed_by_agent_id
-         WHERE ${where.join(' AND ')}
+         WHERE t.workspace_id = $1
          ORDER BY
            CASE t.status WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 ELSE 2 END,
            CASE t.priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
            t.created_at DESC
          LIMIT 200`,
-        params
+        [workspaceId]
       );
-      return res.rows;
+      const agRes = await pool.query('SELECT id, display_name FROM agents WHERE workspace_id = $1', [workspaceId]);
+      const agentMap = new Map(agRes.rows.map((a) => [a.id, a.display_name]));
+      const normDept = String(viewerDepartment || '').trim().toLowerCase();
+
+      return res.rows
+        .map((row) => {
+          const parsedIds = safeJsonParse(row.assigned_agent_ids, []);
+          const ids = Array.isArray(parsedIds) && parsedIds.length > 0
+            ? [...new Set(parsedIds.filter(Boolean))]
+            : row.assigned_agent_id
+              ? [row.assigned_agent_id]
+              : [];
+          const names = ids.map((id) => agentMap.get(id)).filter(Boolean);
+          return {
+            ...row,
+            assigned_agent_ids: ids,
+            assigned_agent_names: names,
+            assigned_department: row.assigned_department || null,
+          };
+        })
+        .filter((task) => {
+          if (isManager || !viewerAgentId) return true;
+          const isEveryone = !task.assigned_department && task.assigned_agent_ids.length === 0;
+          const matchesMe = task.assigned_agent_ids.includes(viewerAgentId);
+          const matchesDept =
+            Boolean(task.assigned_department) &&
+            Boolean(normDept) &&
+            String(task.assigned_department).trim().toLowerCase() === normDept;
+          return isEveryone || matchesMe || matchesDept;
+        });
     },
 
     async createTeamTask({
@@ -2314,6 +2360,8 @@ export function createPgRepository(pool, encryptionKey) {
       description = '',
       channelId = null,
       assignedAgentId = null,
+      assignedAgentIds = null,
+      assignedDepartment = null,
       priority = 'normal',
       dueAt = null,
       createdByAgentId = null,
@@ -2325,21 +2373,32 @@ export function createPgRepository(pool, encryptionKey) {
         throw err;
       }
       const safePriority = ['low', 'normal', 'high'].includes(priority) ? priority : 'normal';
+      const cleanDept = String(assignedDepartment || '').trim().slice(0, 80) || null;
+      const cleanIds = cleanDept
+        ? []
+        : Array.isArray(assignedAgentIds)
+          ? [...new Set(assignedAgentIds.map((x) => String(x || '').trim()).filter(Boolean))]
+          : assignedAgentId
+            ? [String(assignedAgentId).trim()]
+            : [];
+      const primaryAgentId = cleanIds[0] || null;
       const id = `task_${crypto.randomBytes(4).toString('hex')}`;
       const nowIso = new Date().toISOString();
       await pool.query(
         `INSERT INTO team_tasks (
-           id, workspace_id, title, description, channel_id, assigned_agent_id,
+           id, workspace_id, title, description, channel_id, assigned_agent_id, assigned_agent_ids, assigned_department,
            priority, status, due_at, created_by_agent_id, created_at, updated_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'todo', $8, $9, $10, $11)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'todo', $10, $11, $12, $13)`,
         [
           id,
           workspaceId,
           cleanTitle.slice(0, 200),
           String(description || '').trim(),
           channelId || null,
-          assignedAgentId || null,
+          primaryAgentId,
+          JSON.stringify(cleanIds),
+          cleanDept,
           safePriority,
           dueAt ? String(dueAt).trim() : null,
           createdByAgentId,
@@ -2353,7 +2412,7 @@ export function createPgRepository(pool, encryptionKey) {
 
     async updateTeamTask(
       id,
-      { title, description, channelId, assignedAgentId, priority, status, dueAt, actorAgentId = null, isManager = true },
+      { title, description, channelId, assignedAgentId, assignedAgentIds, assignedDepartment, priority, status, dueAt, actorAgentId = null, actorDepartment = '', isManager = true },
       { workspaceId = null } = {}
     ) {
       const existingRes = await pool.query('SELECT * FROM team_tasks WHERE id = $1', [id]);
@@ -2364,10 +2423,24 @@ export function createPgRepository(pool, encryptionKey) {
         err.statusCode = 403;
         throw err;
       }
-      if (!isManager && existing.assigned_agent_id && existing.assigned_agent_id !== actorAgentId) {
-        const err = new Error('คุณสามารถอัปเดตได้เฉพาะงานที่มอบหมายให้คุณหรืองานส่วนรวมเท่านั้น');
-        err.statusCode = 403;
-        throw err;
+      const existingIds = safeJsonParse(existing.assigned_agent_ids, []);
+      const allAssignedIds = Array.isArray(existingIds) && existingIds.length > 0
+        ? existingIds
+        : existing.assigned_agent_id
+          ? [existing.assigned_agent_id]
+          : [];
+      if (!isManager) {
+        const isEveryone = !existing.assigned_department && allAssignedIds.length === 0;
+        const matchesMe = allAssignedIds.includes(actorAgentId);
+        const matchesDept =
+          Boolean(existing.assigned_department) &&
+          Boolean(actorDepartment) &&
+          String(existing.assigned_department).trim().toLowerCase() === String(actorDepartment).trim().toLowerCase();
+        if (!isEveryone && !matchesMe && !matchesDept) {
+          const err = new Error('คุณสามารถอัปเดตได้เฉพาะงานที่มอบหมายให้คุณ แผนกของคุณ หรืองานส่วนรวมเท่านั้น');
+          err.statusCode = 403;
+          throw err;
+        }
       }
 
       const nowIso = new Date().toISOString();
@@ -2381,8 +2454,19 @@ export function createPgRepository(pool, encryptionKey) {
         if (channelId !== undefined) {
           await pool.query('UPDATE team_tasks SET channel_id = $1 WHERE id = $2', [channelId || null, id]);
         }
-        if (assignedAgentId !== undefined) {
-          await pool.query('UPDATE team_tasks SET assigned_agent_id = $1 WHERE id = $2', [assignedAgentId || null, id]);
+        if (assignedDepartment !== undefined || assignedAgentIds !== undefined || assignedAgentId !== undefined) {
+          const cleanDept = String(assignedDepartment || '').trim().slice(0, 80) || null;
+          const cleanIds = cleanDept
+            ? []
+            : Array.isArray(assignedAgentIds)
+              ? [...new Set(assignedAgentIds.map((x) => String(x || '').trim()).filter(Boolean))]
+              : assignedAgentId
+                ? [String(assignedAgentId).trim()]
+                : [];
+          await pool.query(
+            'UPDATE team_tasks SET assigned_agent_id = $1, assigned_agent_ids = $2, assigned_department = $3 WHERE id = $4',
+            [cleanIds[0] || null, JSON.stringify(cleanIds), cleanDept, id]
+          );
         }
         if (priority && ['low', 'normal', 'high'].includes(priority)) {
           await pool.query('UPDATE team_tasks SET priority = $1 WHERE id = $2', [priority, id]);

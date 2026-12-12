@@ -592,6 +592,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           email: body.email,
           password: body.password,
           role: body.role || 'agent',
+          department: body.department || '',
           avatarColor: body.avatarColor || '#2563eb',
           channelIds: Array.isArray(body.channelIds) ? body.channelIds : [],
         });
@@ -610,6 +611,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           {
             displayName: body.displayName,
             role: body.role,
+            department: body.department,
             isActive: body.isActive,
             password: body.password,
             channelIds: body.channelIds,
@@ -700,9 +702,14 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           quickReplies: await repo.listQuickReplies(null, workspaceId),
           customStickers: await repo.listCustomStickers(workspaceId),
           campaigns: await repo.listCampaignsWithStats(workspaceId),
-          teamAnnouncements: await repo.listTeamAnnouncements(workspaceId, { viewerAgentId: authUser.id }),
+          teamAnnouncements: await repo.listTeamAnnouncements(workspaceId, {
+            viewerAgentId: authUser.id,
+            viewerDepartment: authUser.department || '',
+            isManager: authUser.is_manager,
+          }),
           teamTasks: await repo.listTeamTasks(workspaceId, {
             viewerAgentId: authUser.id,
+            viewerDepartment: authUser.department || '',
             isManager: authUser.is_manager,
           }),
           presence: presenceService.getSnapshot(workspaceId),
@@ -715,9 +722,14 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       // --- REST API: Team Board (Shift To-Do List & Team Announcements) ---
       if (method === 'GET' && pathname === '/api/team-board') {
         const [announcements, tasks] = await Promise.all([
-          repo.listTeamAnnouncements(workspaceId, { viewerAgentId: authUser.id }),
+          repo.listTeamAnnouncements(workspaceId, {
+            viewerAgentId: authUser.id,
+            viewerDepartment: authUser.department || '',
+            isManager: authUser.is_manager,
+          }),
           repo.listTeamTasks(workspaceId, {
             viewerAgentId: authUser.id,
+            viewerDepartment: authUser.department || '',
             isManager: authUser.is_manager,
           }),
         ]);
@@ -732,6 +744,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           title: body.title,
           body: body.body,
           priority: body.priority,
+          targetDepartment: body.targetDepartment || null,
           isPinned: Boolean(body.isPinned),
           createdByAgentId: authUser.id,
         });
@@ -742,6 +755,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             announcementId: created.id,
             title: created.title,
             priority: created.priority,
+            targetDepartment: created.target_department || null,
             actorId: authUser.id,
           },
           { workspaceId }
@@ -797,6 +811,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           description: body.description,
           channelId: body.channelId || null,
           assignedAgentId: body.assignedAgentId || null,
+          assignedAgentIds: Array.isArray(body.assignedAgentIds) ? body.assignedAgentIds : null,
+          assignedDepartment: body.assignedDepartment || null,
           priority: body.priority,
           dueAt: body.dueAt || null,
           createdByAgentId: authUser.id,
@@ -808,6 +824,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             taskId: created.id,
             title: created.title,
             assignedAgentId: created.assigned_agent_id,
+            assignedAgentIds: created.assigned_agent_ids || [],
+            assignedDepartment: created.assigned_department || null,
             actorId: authUser.id,
           },
           { workspaceId }
@@ -825,10 +843,13 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             description: body.description,
             channelId: body.channelId,
             assignedAgentId: body.assignedAgentId,
+            assignedAgentIds: body.assignedAgentIds,
+            assignedDepartment: body.assignedDepartment,
             priority: body.priority,
             status: body.status,
             dueAt: body.dueAt,
             actorAgentId: authUser.id,
+            actorDepartment: authUser.department || '',
             isManager: authUser.is_manager,
           },
           { workspaceId }

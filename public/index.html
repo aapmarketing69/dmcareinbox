@@ -900,6 +900,19 @@
               <option value="admin">Admin (สิทธิ์เต็ม)</option>
             </select>
           </label>
+          <label class="field-group" style="grid-column:1 / -1;">
+            <span>🏢 แผนก / กะการทำงาน (เอาไว้ใช้ตอนแจกจ่ายงานและประกาศแยกแผนก)</span>
+            <input id="agDeptInput" type="text" class="text-input" list="departmentPresets" placeholder="เช่น ฝ่ายตอบแชท, ฝ่ายการเงิน, กะเช้า, กะดึก (ไม่บังคับ)" maxlength="80" />
+            <datalist id="departmentPresets">
+              <option value="ฝ่ายตอบแชท"></option>
+              <option value="ฝ่ายการเงิน / เติมเครดิต"></option>
+              <option value="ฝ่ายการตลาด"></option>
+              <option value="ฝ่ายดูแลลูกค้า"></option>
+              <option value="กะเช้า"></option>
+              <option value="กะบ่าย"></option>
+              <option value="กะดึก"></option>
+            </datalist>
+          </label>
         </div>
 
         <div id="agShopsSection" class="field-group">
@@ -1222,10 +1235,21 @@
               <span>รายละเอียดเพิ่มเติม (ไม่บังคับ)</span>
               <textarea id="taskDescInput" rows="2" class="text-input" placeholder="ระบุรายละเอียดหรือขั้นตอนการทำงาน..."></textarea>
             </label>
-            <label class="field-group">
+            <div class="field-group" style="grid-column:1 / -1;">
               <span>มอบหมายให้</span>
-              <select id="taskAssigneeSelect" class="select-input"></select>
-            </label>
+              <div class="assign-mode-pills" id="taskAssignModePills">
+                <button type="button" class="team-filter-pill active" data-assign-mode="all">👥 ทุกคนในทีม</button>
+                <button type="button" class="team-filter-pill" data-assign-mode="people">👤 เลือกคน (ติ๊กได้หลายคน)</button>
+                <button type="button" class="team-filter-pill" data-assign-mode="department">🏢 เลือกเป็นแผนก</button>
+              </div>
+              <div id="taskPeoplePickerWrap" class="hidden" style="margin-top:6px;">
+                <div id="taskAssigneeCheckboxes" class="shop-checkbox-grid"></div>
+              </div>
+              <div id="taskDeptPickerWrap" class="hidden" style="margin-top:6px;">
+                <input id="taskDeptInput" type="text" class="text-input" list="taskDeptOptionsList" placeholder="เลือกหรือพิมพ์ชื่อแผนก เช่น ฝ่ายตอบแชท, กะดึก..." maxlength="80" />
+                <datalist id="taskDeptOptionsList"></datalist>
+              </div>
+            </div>
             <label class="field-group">
               <span>ร้านค้าที่เกี่ยวข้อง</span>
               <select id="taskChannelSelect" class="select-input"></select>
@@ -1278,8 +1302,14 @@
                 <option value="urgent">🚨 ด่วนมาก</option>
               </select>
             </label>
-            <label class="field-group" style="justify-content:center;">
-              <span style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:16px;">
+            <label class="field-group">
+              <span>กลุ่มเป้าหมาย (ทุกคน หรือ แยกแผนก)</span>
+              <select id="annTargetDeptSelect" class="select-input">
+                <option value="">👥 ทุกคนในทีม</option>
+              </select>
+            </label>
+            <label class="field-group" style="grid-column:1 / -1;">
+              <span style="display:flex;align-items:center;gap:6px;cursor:pointer;">
                 <input id="annPinnedInput" type="checkbox" checked />
                 <span>📌 ปักหมุดประกาศไว้ด้านบนสุด</span>
               </span>

@@ -2108,4 +2108,52 @@ test('v1.2 Team Board: Manager assigns To-Do tasks & posts Announcements; Staff 
   assert.equal(mgrDelTask.status, 200);
   const mgrDelAnn = await app.inject({ method: 'DELETE', url: `/api/team-board/announcements/${annId}` });
   assert.equal(mgrDelAnn.status, 200);
+
+  // 7. Department & Multi-person task assignment + Department visibility scoping
+  await app.inject({
+    method: 'PATCH',
+    url: '/api/agents/agent_2',
+    headers: { 'Content-Type': 'application/json' },
+    body: { department: 'กะดึก' },
+  });
+  await app.inject({
+    method: 'PATCH',
+    url: '/api/agents/agent_3',
+    headers: { 'Content-Type': 'application/json' },
+    body: { department: 'กะเช้า' },
+  });
+
+  const deptTask = await app.inject({
+    method: 'POST',
+    url: '/api/team-board/tasks',
+    headers: { 'Content-Type': 'application/json' },
+    body: { title: 'สรุปยอดกะดึก', assignedDepartment: 'กะดึก', priority: 'high' },
+  });
+  assert.equal(deptTask.status, 201);
+  const deptTaskId = deptTask.json().task.id;
+
+  const multiTask = await app.inject({
+    method: 'POST',
+    url: '/api/team-board/tasks',
+    headers: { 'Content-Type': 'application/json' },
+    body: { title: 'เช็กสต็อกร่วมกัน', assignedAgentIds: ['agent_2', 'agent_3'] },
+  });
+  assert.equal(multiTask.status, 201);
+  assert.equal(multiTask.json().task.assigned_agent_ids.length, 2);
+  const multiTaskId = multiTask.json().task.id;
+
+  const { cookie: ton2Cookie } = await loginAs('ton@shop.local', 'agent1234');
+  const { cookie: fahCookie } = await loginAs('fah@shop.local', 'agent1234');
+  const tonBoard = (await app.inject({ method: 'GET', url: '/api/team-board', headers: { Cookie: ton2Cookie } })).json();
+  const fahBoard = (await app.inject({ method: 'GET', url: '/api/team-board', headers: { Cookie: fahCookie } })).json();
+
+  // agent_2 (กะดึก) sees deptTask & multiTask; agent_3 (กะเช้า) sees multiTask but NOT กะดึก task
+  assert.ok(tonBoard.tasks.some((t) => t.id === deptTaskId));
+  assert.ok(tonBoard.tasks.some((t) => t.id === multiTaskId));
+  assert.ok(!fahBoard.tasks.some((t) => t.id === deptTaskId));
+  assert.ok(fahBoard.tasks.some((t) => t.id === multiTaskId));
+
+  // Clean up
+  await app.inject({ method: 'DELETE', url: `/api/team-board/tasks/${deptTaskId}` });
+  await app.inject({ method: 'DELETE', url: `/api/team-board/tasks/${multiTaskId}` });
 });

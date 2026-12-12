@@ -242,11 +242,12 @@ export function createRepository(db, encryptionKey) {
 
     listAgents(workspaceId = null) {
       const sql = workspaceId
-        ? 'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
-        : 'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
+        ? 'SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
+        : 'SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
       const rows = workspaceId ? db.prepare(sql).all(workspaceId) : db.prepare(sql).all();
       return rows.map((a) => ({
         ...a,
+        department: a.department || '',
         is_active: Boolean(a.is_active),
         must_change_password: Boolean(a.must_change_password),
         totp_enabled: Boolean(a.totp_enabled),
@@ -259,11 +260,12 @@ export function createRepository(db, encryptionKey) {
 
     getAgentById(id) {
       const a = db
-        .prepare('SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
+        .prepare('SELECT id, workspace_id, display_name, email, role, department, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
         .get(id);
       if (!a) return null;
       return {
         ...a,
+        department: a.department || '',
         is_active: Boolean(a.is_active),
         must_change_password: Boolean(a.must_change_password),
         totp_enabled: Boolean(a.totp_enabled),
@@ -328,6 +330,7 @@ export function createRepository(db, encryptionKey) {
       email,
       password,
       role = 'agent',
+      department = '',
       avatarColor = '#2563eb',
       channelIds = [],
     }) {
@@ -365,9 +368,9 @@ export function createRepository(db, encryptionKey) {
       db.exec('BEGIN IMMEDIATE');
       try {
         db.prepare(`
-          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, avatar_color, is_active)
-          VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, role, avatarColor || '#2563eb');
+          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, department, avatar_color, is_active)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, role, String(department || '').trim().slice(0, 80), avatarColor || '#2563eb');
 
         if (Array.isArray(channelIds) && channelIds.length > 0) {
           const validCh = db.prepare('SELECT id FROM channels WHERE id = ? AND workspace_id = ?');
@@ -387,7 +390,7 @@ export function createRepository(db, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    updateAgent(agentId, { displayName, role, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+    updateAgent(agentId, { displayName, role, department, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existing = db.prepare('SELECT id, workspace_id, role FROM agents WHERE id = ?').get(agentId);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
@@ -403,6 +406,9 @@ export function createRepository(db, encryptionKey) {
         }
         if (role && ['owner', 'admin', 'supervisor', 'agent'].includes(role) && existing.role !== 'super_admin') {
           db.prepare('UPDATE agents SET role = ? WHERE id = ?').run(role, agentId);
+        }
+        if (typeof department === 'string') {
+          db.prepare('UPDATE agents SET department = ? WHERE id = ?').run(department.trim().slice(0, 80), agentId);
         }
         if (typeof isActive === 'boolean') {
           db.prepare('UPDATE agents SET is_active = ? WHERE id = ?').run(isActive ? 1 : 0, agentId);
@@ -1607,7 +1613,7 @@ export function createRepository(db, encryptionKey) {
     // =========================================================================
     // TEAM BOARD: ANNOUNCEMENTS & SHIFT TO-DO LIST (Workspace Isolated)
     // =========================================================================
-    listTeamAnnouncements(workspaceId = 'ws_default', { viewerAgentId = null } = {}) {
+    listTeamAnnouncements(workspaceId = 'ws_default', { viewerAgentId = null, viewerDepartment = '', isManager = true } = {}) {
       const rows = db.prepare(`
         SELECT
           a.*,
@@ -1638,16 +1644,23 @@ export function createRepository(db, encryptionKey) {
         });
       }
 
-      return rows.map((row) => {
-        const acks = ackMap.get(row.id) || [];
-        return {
-          ...row,
-          is_pinned: Boolean(row.is_pinned),
-          acked_by: acks,
-          ack_count: acks.length,
-          acked_by_me: viewerAgentId ? acks.some((x) => x.agent_id === viewerAgentId) : false,
-        };
-      });
+      const normDept = String(viewerDepartment || '').trim().toLowerCase();
+      return rows
+        .filter((row) => {
+          if (isManager || !row.target_department) return true;
+          return normDept && String(row.target_department).trim().toLowerCase() === normDept;
+        })
+        .map((row) => {
+          const acks = ackMap.get(row.id) || [];
+          return {
+            ...row,
+            target_department: row.target_department || null,
+            is_pinned: Boolean(row.is_pinned),
+            acked_by: acks,
+            ack_count: acks.length,
+            acked_by_me: viewerAgentId ? acks.some((x) => x.agent_id === viewerAgentId) : false,
+          };
+        });
     },
 
     createTeamAnnouncement({
@@ -1655,6 +1668,7 @@ export function createRepository(db, encryptionKey) {
       title,
       body = '',
       priority = 'normal',
+      targetDepartment = null,
       isPinned = false,
       createdByAgentId = null,
     }) {
@@ -1665,12 +1679,13 @@ export function createRepository(db, encryptionKey) {
         throw err;
       }
       const safePriority = ['normal', 'important', 'urgent'].includes(priority) ? priority : 'normal';
+      const cleanDept = String(targetDepartment || '').trim().slice(0, 80) || null;
       const id = `ann_${crypto.randomBytes(4).toString('hex')}`;
       const nowIso = new Date().toISOString();
       db.prepare(`
-        INSERT INTO team_announcements (id, workspace_id, title, body, priority, is_pinned, created_by_agent_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, workspaceId, cleanTitle.slice(0, 180), String(body || '').trim(), safePriority, isPinned ? 1 : 0, createdByAgentId, nowIso);
+        INSERT INTO team_announcements (id, workspace_id, title, body, priority, target_department, is_pinned, created_by_agent_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, workspaceId, cleanTitle.slice(0, 180), String(body || '').trim(), safePriority, cleanDept, isPinned ? 1 : 0, createdByAgentId, nowIso);
 
       if (createdByAgentId) {
         db.prepare(`
@@ -1679,7 +1694,7 @@ export function createRepository(db, encryptionKey) {
         `).run(id, createdByAgentId, nowIso);
       }
 
-      return this.listTeamAnnouncements(workspaceId, { viewerAgentId: createdByAgentId }).find((a) => a.id === id) || null;
+      return this.listTeamAnnouncements(workspaceId, { viewerAgentId: createdByAgentId, isManager: true }).find((a) => a.id === id) || null;
     },
 
     updateTeamAnnouncement(id, { title, body, priority, isPinned }, { workspaceId = null } = {}) {
@@ -1732,14 +1747,8 @@ export function createRepository(db, encryptionKey) {
       return { deleted: true, id };
     },
 
-    listTeamTasks(workspaceId = 'ws_default', { viewerAgentId = null, isManager = true } = {}) {
-      const where = ['t.workspace_id = ?'];
-      const params = [workspaceId];
-      if (!isManager && viewerAgentId) {
-        where.push('(t.assigned_agent_id IS NULL OR t.assigned_agent_id = ?)');
-        params.push(viewerAgentId);
-      }
-      return db.prepare(`
+    listTeamTasks(workspaceId = 'ws_default', { viewerAgentId = null, viewerDepartment = '', isManager = true } = {}) {
+      const rows = db.prepare(`
         SELECT
           t.*,
           ch.shop_code AS channel_shop_code,
@@ -1754,13 +1763,45 @@ export function createRepository(db, encryptionKey) {
         LEFT JOIN agents asg ON asg.id = t.assigned_agent_id
         LEFT JOIN agents cr ON cr.id = t.created_by_agent_id
         LEFT JOIN agents cp ON cp.id = t.completed_by_agent_id
-        WHERE ${where.join(' AND ')}
+        WHERE t.workspace_id = ?
         ORDER BY
           CASE t.status WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 ELSE 2 END,
           CASE t.priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
           t.created_at DESC
         LIMIT 200
-      `).all(...params);
+      `).all(workspaceId);
+
+      const agentMap = new Map(
+        db.prepare('SELECT id, display_name FROM agents WHERE workspace_id = ?').all(workspaceId).map((a) => [a.id, a.display_name])
+      );
+      const normDept = String(viewerDepartment || '').trim().toLowerCase();
+
+      return rows
+        .map((row) => {
+          const parsedIds = safeJsonParse(row.assigned_agent_ids, []);
+          const ids = Array.isArray(parsedIds) && parsedIds.length > 0
+            ? [...new Set(parsedIds.filter(Boolean))]
+            : row.assigned_agent_id
+              ? [row.assigned_agent_id]
+              : [];
+          const names = ids.map((id) => agentMap.get(id)).filter(Boolean);
+          return {
+            ...row,
+            assigned_agent_ids: ids,
+            assigned_agent_names: names,
+            assigned_department: row.assigned_department || null,
+          };
+        })
+        .filter((task) => {
+          if (isManager || !viewerAgentId) return true;
+          const isEveryone = !task.assigned_department && task.assigned_agent_ids.length === 0;
+          const matchesMe = task.assigned_agent_ids.includes(viewerAgentId);
+          const matchesDept =
+            Boolean(task.assigned_department) &&
+            Boolean(normDept) &&
+            String(task.assigned_department).trim().toLowerCase() === normDept;
+          return isEveryone || matchesMe || matchesDept;
+        });
     },
 
     createTeamTask({
@@ -1769,6 +1810,8 @@ export function createRepository(db, encryptionKey) {
       description = '',
       channelId = null,
       assignedAgentId = null,
+      assignedAgentIds = null,
+      assignedDepartment = null,
       priority = 'normal',
       dueAt = null,
       createdByAgentId = null,
@@ -1780,21 +1823,32 @@ export function createRepository(db, encryptionKey) {
         throw err;
       }
       const safePriority = ['low', 'normal', 'high'].includes(priority) ? priority : 'normal';
+      const cleanDept = String(assignedDepartment || '').trim().slice(0, 80) || null;
+      const cleanIds = cleanDept
+        ? []
+        : Array.isArray(assignedAgentIds)
+          ? [...new Set(assignedAgentIds.map((x) => String(x || '').trim()).filter(Boolean))]
+          : assignedAgentId
+            ? [String(assignedAgentId).trim()]
+            : [];
+      const primaryAgentId = cleanIds[0] || null;
       const id = `task_${crypto.randomBytes(4).toString('hex')}`;
       const nowIso = new Date().toISOString();
       db.prepare(`
         INSERT INTO team_tasks (
-          id, workspace_id, title, description, channel_id, assigned_agent_id,
+          id, workspace_id, title, description, channel_id, assigned_agent_id, assigned_agent_ids, assigned_department,
           priority, status, due_at, created_by_agent_id, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
       `).run(
         id,
         workspaceId,
         cleanTitle.slice(0, 200),
         String(description || '').trim(),
         channelId || null,
-        assignedAgentId || null,
+        primaryAgentId,
+        JSON.stringify(cleanIds),
+        cleanDept,
         safePriority,
         dueAt ? String(dueAt).trim() : null,
         createdByAgentId,
@@ -1806,7 +1860,7 @@ export function createRepository(db, encryptionKey) {
 
     updateTeamTask(
       id,
-      { title, description, channelId, assignedAgentId, priority, status, dueAt, actorAgentId = null, isManager = true },
+      { title, description, channelId, assignedAgentId, assignedAgentIds, assignedDepartment, priority, status, dueAt, actorAgentId = null, actorDepartment = '', isManager = true },
       { workspaceId = null } = {}
     ) {
       const existing = db.prepare('SELECT * FROM team_tasks WHERE id = ?').get(id);
@@ -1816,10 +1870,24 @@ export function createRepository(db, encryptionKey) {
         err.statusCode = 403;
         throw err;
       }
-      if (!isManager && existing.assigned_agent_id && existing.assigned_agent_id !== actorAgentId) {
-        const err = new Error('คุณสามารถอัปเดตได้เฉพาะงานที่มอบหมายให้คุณหรืองานส่วนรวมเท่านั้น');
-        err.statusCode = 403;
-        throw err;
+      const existingIds = safeJsonParse(existing.assigned_agent_ids, []);
+      const allAssignedIds = Array.isArray(existingIds) && existingIds.length > 0
+        ? existingIds
+        : existing.assigned_agent_id
+          ? [existing.assigned_agent_id]
+          : [];
+      if (!isManager) {
+        const isEveryone = !existing.assigned_department && allAssignedIds.length === 0;
+        const matchesMe = allAssignedIds.includes(actorAgentId);
+        const matchesDept =
+          Boolean(existing.assigned_department) &&
+          Boolean(actorDepartment) &&
+          String(existing.assigned_department).trim().toLowerCase() === String(actorDepartment).trim().toLowerCase();
+        if (!isEveryone && !matchesMe && !matchesDept) {
+          const err = new Error('คุณสามารถอัปเดตได้เฉพาะงานที่มอบหมายให้คุณ แผนกของคุณ หรืองานส่วนรวมเท่านั้น');
+          err.statusCode = 403;
+          throw err;
+        }
       }
 
       const nowIso = new Date().toISOString();
@@ -1833,8 +1901,21 @@ export function createRepository(db, encryptionKey) {
         if (channelId !== undefined) {
           db.prepare('UPDATE team_tasks SET channel_id = ? WHERE id = ?').run(channelId || null, id);
         }
-        if (assignedAgentId !== undefined) {
-          db.prepare('UPDATE team_tasks SET assigned_agent_id = ? WHERE id = ?').run(assignedAgentId || null, id);
+        if (assignedDepartment !== undefined || assignedAgentIds !== undefined || assignedAgentId !== undefined) {
+          const cleanDept = String(assignedDepartment || '').trim().slice(0, 80) || null;
+          const cleanIds = cleanDept
+            ? []
+            : Array.isArray(assignedAgentIds)
+              ? [...new Set(assignedAgentIds.map((x) => String(x || '').trim()).filter(Boolean))]
+              : assignedAgentId
+                ? [String(assignedAgentId).trim()]
+                : [];
+          db.prepare('UPDATE team_tasks SET assigned_agent_id = ?, assigned_agent_ids = ?, assigned_department = ? WHERE id = ?').run(
+            cleanIds[0] || null,
+            JSON.stringify(cleanIds),
+            cleanDept,
+            id
+          );
         }
         if (priority && ['low', 'normal', 'high'].includes(priority)) {
           db.prepare('UPDATE team_tasks SET priority = ? WHERE id = ?').run(priority, id);
