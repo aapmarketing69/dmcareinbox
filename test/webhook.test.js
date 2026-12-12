@@ -1252,6 +1252,70 @@ test('v1.1 Add, Pause/Resume, and Delete Channel work cleanly', async () => {
   assert.equal(pauseRes.status, 200);
   assert.equal(pauseRes.json().channel.is_active, false);
 
+  // Inbound webhook to paused channel must return 200 OK (ignored) and NOT create a message
+  const pausedLineBody = Buffer.from(
+    JSON.stringify({
+      events: [
+        {
+          type: 'message',
+          replyToken: 'rt_paused_1',
+          timestamp: Date.now(),
+          source: { type: 'user', userId: 'U_paused_cust_01' },
+          message: { id: 'msg_paused_01', type: 'text', text: 'ข้อความตอนร้านพักอยู่' },
+        },
+      ],
+    }),
+    'utf8'
+  );
+  const pausedWh = await app.inject({
+    method: 'POST',
+    url: '/webhooks/line/temp99',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Line-Signature': signLinePayload(pausedLineBody, 'mock_line_secret_temp99'),
+    },
+    body: pausedLineBody,
+  });
+  assert.equal(pausedWh.status, 200);
+  assert.equal(pausedWh.json().paused, true);
+  assert.equal(pausedWh.json().results.length, 0);
+
+  // Resume channel -> inbound webhook works again
+  const resumeRes = await app.inject({
+    method: 'PATCH',
+    url: `/api/channels/${chId}`,
+    headers: { 'Content-Type': 'application/json' },
+    body: { isActive: true },
+  });
+  assert.equal(resumeRes.status, 200);
+  const resumedWh = await app.inject({
+    method: 'POST',
+    url: '/webhooks/line/temp99',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Line-Signature': signLinePayload(pausedLineBody, 'mock_line_secret_temp99'),
+    },
+    body: pausedLineBody,
+  });
+  assert.equal(resumedWh.status, 200);
+  assert.equal(resumedWh.json().results.length, 1);
+  const tempConvId = resumedWh.json().results[0].conversation.id;
+
+  // Pause again -> outbound reply is blocked with 400
+  await app.inject({
+    method: 'PATCH',
+    url: `/api/channels/${chId}`,
+    headers: { 'Content-Type': 'application/json' },
+    body: { isActive: false },
+  });
+  const blockedReply = await app.inject({
+    method: 'POST',
+    url: `/api/conversations/${tempConvId}/messages`,
+    headers: { 'Content-Type': 'application/json' },
+    body: { text: 'ตอบตอนร้านพัก' },
+  });
+  assert.equal(blockedReply.status, 400);
+
   // Delete channel
   const delRes = await app.inject({
     method: 'DELETE',

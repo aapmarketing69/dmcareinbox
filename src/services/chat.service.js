@@ -153,6 +153,17 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
         throw err;
       }
 
+      if (!channel.is_active) {
+        await repo.logWebhookEvent({
+          platform: 'line',
+          channelId: channel.id,
+          status: 'ignored',
+          errorMessage: 'Channel is paused',
+          payload: parsedBody,
+        });
+        return { received: 0, paused: true, results: [] };
+      }
+
       const events = parseLineWebhookEvents(parsedBody);
       const results = [];
       for (const ev of events) {
@@ -197,6 +208,16 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
           });
           continue;
         }
+        if (!channel.is_active) {
+          await repo.logWebhookEvent({
+            platform: 'facebook',
+            channelId: channel.id,
+            status: 'ignored',
+            errorMessage: 'Channel is paused',
+            payload: ev.raw,
+          });
+          continue;
+        }
         results.push(await ingestNormalizedEvent(channel, ev));
       }
 
@@ -204,7 +225,7 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
       let readUpdates = 0;
       for (const rv of readEvents) {
         const channel = await repo.getChannelByExternalId('facebook', rv.externalChannelId);
-        if (!channel) continue;
+        if (!channel || !channel.is_active) continue;
         const conv = await repo.findLatestConversationByCustomerExternalId?.(channel.id, rv.externalUserId);
         if (!conv) continue;
         const changed = await repo.markAgentMessagesReadByCustomer?.({
@@ -264,6 +285,11 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
       }
 
       const channel = await repo.getChannelById(conv.channel_id);
+      if (!channel || !channel.is_active) {
+        const err = new Error('ร้านนี้ถูกพักการใช้งานชั่วคราว กรุณากด "▶ เปิด" ในหน้าตั้งค่าร้านก่อนส่งข้อความ');
+        err.statusCode = 400;
+        throw err;
+      }
       const accessToken = decryptSecret(channel.access_token_enc, config.encryptionKey);
       const isLiveRealToken = Boolean(config.liveDeliveryEnabled && accessToken && !accessToken.startsWith('mock_'));
       const outboundMediaUrl = resolveOutboundMediaUrl(effectiveMediaUrl, {
