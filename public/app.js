@@ -1759,6 +1759,7 @@ function openChannelEditor(ch) {
   els.editChSecretWrap.classList.toggle('hidden', ch.platform !== 'line');
   renderShopColorPicker(els.editChColorPalette, els.editChThemeColor, ch.theme_color || '');
   els.editChannelForm.classList.remove('hidden');
+  els.editChannelForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function renderManageChannelsList() {
@@ -1848,7 +1849,7 @@ function renderManageChannelsList() {
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
     editBtn.className = 'btn btn-primary compact';
-    editBtn.textContent = 'แก้ Token';
+    editBtn.textContent = '🎨 แก้ไข / สี';
     editBtn.addEventListener('click', () => openChannelEditor(ch));
 
     const toggleBtn = document.createElement('button');
