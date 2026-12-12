@@ -248,8 +248,8 @@ export function createRepository(db, encryptionKey) {
 
     listAgents(workspaceId = null) {
       const sql = workspaceId
-        ? 'SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
-        : 'SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
+        ? 'SELECT id, workspace_id, display_name, email, role, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
+        : 'SELECT id, workspace_id, display_name, email, role, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
       const rows = workspaceId ? db.prepare(sql).all(workspaceId) : db.prepare(sql).all();
       const deptRows = workspaceId
         ? db.prepare('SELECT workspace_id, name, color, permissions FROM workspace_departments WHERE workspace_id = ?').all(workspaceId)
@@ -266,6 +266,7 @@ export function createRepository(db, encryptionKey) {
         return {
           ...a,
           department: a.department || '',
+          job_title: a.job_title || '',
           department_color: deptEntry?.color || null,
           custom_permissions: ownPerms,
           permissions: resolveEffectivePermissions(a.role, ownPerms, deptPerms),
@@ -282,7 +283,7 @@ export function createRepository(db, encryptionKey) {
 
     getAgentById(id) {
       const a = db
-        .prepare('SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
+        .prepare('SELECT id, workspace_id, display_name, email, role, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
         .get(id);
       if (!a) return null;
       const ownPerms = sanitizePermissions(safeJsonParse(a.permissions, {}));
@@ -295,6 +296,7 @@ export function createRepository(db, encryptionKey) {
       return {
         ...a,
         department: a.department || '',
+        job_title: a.job_title || '',
         department_color: deptEntry?.color || null,
         custom_permissions: ownPerms,
         permissions: resolveEffectivePermissions(a.role, ownPerms, deptPerms),
@@ -363,6 +365,7 @@ export function createRepository(db, encryptionKey) {
       password,
       role = 'agent',
       department = '',
+      jobTitle = '',
       permissions = {},
       avatarColor = '#2563eb',
       channelIds = [],
@@ -402,9 +405,9 @@ export function createRepository(db, encryptionKey) {
       try {
         const cleanPerms = JSON.stringify(sanitizePermissions(permissions));
         db.prepare(`
-          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, department, permissions, avatar_color, is_active)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, role, String(department || '').trim().slice(0, 80), cleanPerms, avatarColor || '#2563eb');
+          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, department, job_title, permissions, avatar_color, is_active)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, role, String(department || '').trim().slice(0, 80), String(jobTitle || '').trim().slice(0, 80), cleanPerms, avatarColor || '#2563eb');
 
         if (Array.isArray(channelIds) && channelIds.length > 0) {
           const validCh = db.prepare('SELECT id FROM channels WHERE id = ? AND workspace_id = ?');
@@ -424,7 +427,7 @@ export function createRepository(db, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    updateAgent(agentId, { displayName, role, department, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+    updateAgent(agentId, { displayName, role, department, jobTitle, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existing = db.prepare('SELECT id, workspace_id, role FROM agents WHERE id = ?').get(agentId);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
@@ -443,6 +446,9 @@ export function createRepository(db, encryptionKey) {
         }
         if (typeof department === 'string') {
           db.prepare('UPDATE agents SET department = ? WHERE id = ?').run(department.trim().slice(0, 80), agentId);
+        }
+        if (typeof jobTitle === 'string') {
+          db.prepare('UPDATE agents SET job_title = ? WHERE id = ?').run(jobTitle.trim().slice(0, 80), agentId);
         }
         if (permissions !== undefined && permissions !== null && typeof permissions === 'object') {
           db.prepare('UPDATE agents SET permissions = ? WHERE id = ?').run(

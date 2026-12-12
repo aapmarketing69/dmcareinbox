@@ -46,6 +46,7 @@ const PG_SCHEMA_STATEMENTS = [
     totp_recovery_hashes TEXT NOT NULL DEFAULT '[]',
     session_version INTEGER NOT NULL DEFAULT 1,
     department TEXT NOT NULL DEFAULT '',
+    job_title TEXT NOT NULL DEFAULT '',
     permissions TEXT NOT NULL DEFAULT '{}',
     role TEXT NOT NULL DEFAULT 'agent',
     avatar_color TEXT NOT NULL DEFAULT '#2563eb',
@@ -257,6 +258,7 @@ const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS totp_recovery_hashes TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE agents ADD COLUMN IF NOT EXISTS job_title TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS permissions TEXT NOT NULL DEFAULT '{}'`,
   `ALTER TABLE team_announcements ADD COLUMN IF NOT EXISTS target_department TEXT`,
   `ALTER TABLE team_tasks ADD COLUMN IF NOT EXISTS assigned_agent_ids TEXT NOT NULL DEFAULT '[]'`,
@@ -677,11 +679,11 @@ export function createPgRepository(pool, encryptionKey) {
     async listAgents(workspaceId = null) {
       const res = workspaceId
         ? await pool.query(
-            'SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = $1 ORDER BY id ASC',
+            'SELECT id, workspace_id, display_name, email, role, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = $1 ORDER BY id ASC',
             [workspaceId]
           )
         : await pool.query(
-            'SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC'
+            'SELECT id, workspace_id, display_name, email, role, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC'
           );
       const permsRes = await pool.query(
         'SELECT agent_id, channel_id FROM agent_channel_permissions ORDER BY channel_id ASC'
@@ -706,6 +708,7 @@ export function createPgRepository(pool, encryptionKey) {
         return {
           ...a,
           department: a.department || '',
+          job_title: a.job_title || '',
           department_color: deptEntry?.color || null,
           custom_permissions: ownPerms,
           permissions: resolveEffectivePermissions(a.role, ownPerms, deptPerms),
@@ -722,7 +725,7 @@ export function createPgRepository(pool, encryptionKey) {
 
     async getAgentById(id) {
       const res = await pool.query(
-        'SELECT id, workspace_id, display_name, email, role, department, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = $1',
+        'SELECT id, workspace_id, display_name, email, role, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = $1',
         [id]
       );
       const a = res.rows[0];
@@ -739,6 +742,7 @@ export function createPgRepository(pool, encryptionKey) {
       return {
         ...a,
         department: a.department || '',
+        job_title: a.job_title || '',
         department_color: deptEntry?.color || null,
         custom_permissions: ownPerms,
         permissions: resolveEffectivePermissions(a.role, ownPerms, deptPerms),
@@ -816,6 +820,7 @@ export function createPgRepository(pool, encryptionKey) {
       password,
       role = 'agent',
       department = '',
+      jobTitle = '',
       permissions = {},
       avatarColor = '#2563eb',
       channelIds = [],
@@ -854,8 +859,8 @@ export function createPgRepository(pool, encryptionKey) {
       try {
         await client.query('BEGIN');
         await client.query(
-          `INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, department, permissions, avatar_color, is_active)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1)`,
+          `INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, department, job_title, permissions, avatar_color, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1)`,
           [
             id,
             workspaceId,
@@ -864,6 +869,7 @@ export function createPgRepository(pool, encryptionKey) {
             pwHash,
             role,
             String(department || '').trim().slice(0, 80),
+            String(jobTitle || '').trim().slice(0, 80),
             JSON.stringify(sanitizePermissions(permissions)),
             avatarColor || '#2563eb',
           ]
@@ -890,7 +896,7 @@ export function createPgRepository(pool, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    async updateAgent(agentId, { displayName, role, department, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+    async updateAgent(agentId, { displayName, role, department, jobTitle, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existingRes = await pool.query('SELECT id, workspace_id, role FROM agents WHERE id = $1', [agentId]);
       const existing = existingRes.rows[0];
       if (!existing) return null;
@@ -911,6 +917,9 @@ export function createPgRepository(pool, encryptionKey) {
         }
         if (typeof department === 'string') {
           await client.query('UPDATE agents SET department = $1 WHERE id = $2', [department.trim().slice(0, 80), agentId]);
+        }
+        if (typeof jobTitle === 'string') {
+          await client.query('UPDATE agents SET job_title = $1 WHERE id = $2', [jobTitle.trim().slice(0, 80), agentId]);
         }
         if (permissions !== undefined && permissions !== null && typeof permissions === 'object') {
           await client.query('UPDATE agents SET permissions = $1 WHERE id = $2', [

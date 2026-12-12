@@ -900,22 +900,35 @@
               <input id="agEmailInput" type="email" class="text-input" placeholder="boy@shop.local" required />
             </label>
             <label class="field-group">
+              <span>🏷 ตำแหน่งงาน (พิมพ์ตั้งชื่อตำแหน่งเองได้)</span>
+              <input id="agJobTitleInput" type="text" class="text-input" list="jobTitlePresets" placeholder="เช่น แอดมินตอบแชท, พนักงานเติมเครดิต, หัวหน้ากะดึก" maxlength="80" />
+              <datalist id="jobTitlePresets">
+                <option value="แอดมินตอบแชท"></option>
+                <option value="แอดมินตอบแชทอาวุโส"></option>
+                <option value="พนักงานเติมเครดิต"></option>
+                <option value="หัวหน้ากะเช้า"></option>
+                <option value="หัวหน้ากะดึก"></option>
+                <option value="ฝ่ายบัญชี / การเงิน"></option>
+                <option value="ผู้จัดการร้าน"></option>
+              </datalist>
+            </label>
+            <label class="field-group">
+              <span>🏢 ฝ่าย / แผนกที่สังกัด</span>
+              <input id="agDeptInput" type="text" class="text-input" list="departmentPresets" placeholder="เลือกฝ่ายที่มี หรือพิมพ์ชื่อฝ่าย..." maxlength="80" />
+              <datalist id="departmentPresets"></datalist>
+            </label>
+            <label class="field-group">
               <span>รหัสผ่าน (<span id="agPwHint">อย่างน้อย 6 ตัว</span>)</span>
               <input id="agPasswordInput" type="password" class="text-input" placeholder="••••••" />
             </label>
             <label class="field-group">
-              <span>บทบาท (Role)</span>
+              <span>ระดับสิทธิ์ระบบ (Role)</span>
               <select id="agRoleSelect" class="select-input">
                 <option value="agent">Agent (กำหนดสิทธิ์เอง + แยกร้าน)</option>
                 <option value="supervisor">Supervisor (หัวหน้าทีม · สิทธิ์ครบ)</option>
                 <option value="admin">Admin (ผู้ดูแล · สิทธิ์ครบ)</option>
                 <option value="owner">Owner (เจ้าของร้าน · สิทธิ์เต็มองค์กร)</option>
               </select>
-            </label>
-            <label class="field-group" style="grid-column:1 / -1;">
-              <span>🏢 ฝ่าย / แผนกที่สังกัด (ตั้งชื่อฝ่ายเองได้ในแท็บ "จัดการฝ่าย / แผนก")</span>
-              <input id="agDeptInput" type="text" class="text-input" list="departmentPresets" placeholder="เลือกฝ่ายที่มี หรือพิมพ์ชื่อฝ่าย..." maxlength="80" />
-              <datalist id="departmentPresets"></datalist>
             </label>
           </div>
 

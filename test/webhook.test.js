@@ -2227,4 +2227,15 @@ test('v1.2 Tier 2 Custom Departments, Rename Cascade, Member Assignment & Granul
     headers: { Cookie: tonCookie },
   });
   assert.equal(tonDashAfter.status, 403);
+
+  // 5. Setting custom jobTitle + department on agent persists cleanly
+  const jtRes = await app.inject({
+    method: 'PATCH',
+    url: '/api/agents/agent_2',
+    headers: { 'Content-Type': 'application/json' },
+    body: { jobTitle: 'พนักงานเติมเครดิตอาวุโส', department: 'ฝ่ายการเงิน' },
+  });
+  assert.equal(jtRes.status, 200);
+  assert.equal(jtRes.json().agent.job_title, 'พนักงานเติมเครดิตอาวุโส');
+  assert.equal(jtRes.json().agent.department, 'ฝ่ายการเงิน');
 });

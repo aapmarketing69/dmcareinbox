@@ -301,6 +301,7 @@ const els = {
   agPasswordInput: document.getElementById('agPasswordInput'),
   agPwHint: document.getElementById('agPwHint'),
   agRoleSelect: document.getElementById('agRoleSelect'),
+  agJobTitleInput: document.getElementById('agJobTitleInput'),
   agDeptInput: document.getElementById('agDeptInput'),
   departmentPresets: document.getElementById('departmentPresets'),
   agShopsSection: document.getElementById('agShopsSection'),
@@ -1402,11 +1403,12 @@ function renderCurrentUserCard() {
   els.userAvatarBadge.style.background = u.avatar_color || '#2563eb';
   els.userDisplayName.textContent = u.display_name;
   const deptPart = u.department ? ` · ${u.department}` : '';
+  const titlePart = u.job_title ? u.job_title : u.role.toUpperCase();
   const roleLabel = u.is_super_admin
-    ? 'SUPER ADMIN · เจ้าของระบบ'
+    ? (u.job_title ? `${u.job_title} · SUPER ADMIN` : 'SUPER ADMIN · เจ้าของระบบ')
     : u.is_manager
-      ? `${u.role.toUpperCase()}${deptPart} · เห็นทุกร้าน`
-      : `${u.role.toUpperCase()}${deptPart} · ${(u.channel_ids || []).length} ร้าน`;
+      ? `${titlePart}${deptPart} · เห็นทุกร้าน`
+      : `${titlePart}${deptPart} · ${(u.channel_ids || []).length} ร้าน`;
   els.userRoleLabel.textContent = roleLabel;
 
   const isMgr = Boolean(u.is_manager);
@@ -1593,6 +1595,7 @@ function openAgentEditor(agent = null) {
     els.agPasswordInput.required = false;
     els.agPwHint.textContent = 'ปล่อยว่างถ้าไม่เปลี่ยน';
     els.agRoleSelect.value = agent.role === 'super_admin' ? 'owner' : agent.role;
+    if (els.agJobTitleInput) els.agJobTitleInput.value = agent.job_title || '';
     if (els.agDeptInput) els.agDeptInput.value = agent.department || '';
     renderAgentShopCheckboxes(agent.channel_ids || []);
     renderPermCheckboxes(els.agPermCheckboxes, agent.custom_permissions || {});
@@ -1603,6 +1606,7 @@ function openAgentEditor(agent = null) {
     els.agPasswordInput.required = true;
     els.agPwHint.textContent = 'อย่างน้อย 6 ตัว';
     els.agRoleSelect.value = 'agent';
+    if (els.agJobTitleInput) els.agJobTitleInput.value = '';
     if (els.agDeptInput) els.agDeptInput.value = '';
     renderAgentShopCheckboxes([]);
     renderPermCheckboxes(els.agPermCheckboxes, {});
@@ -1793,6 +1797,12 @@ async function loadAgentsManagementList() {
     statusTag.className = `vch-status ${ag.is_active ? 'available' : 'claimed'}`;
     statusTag.textContent = ag.is_active ? 'เปิดใช้งาน' : 'ระงับแล้ว';
     head.append(nameEl, roleTag, statusTag);
+    if (ag.job_title) {
+      const jtTag = document.createElement('span');
+      jtTag.className = 'perm-pill';
+      jtTag.textContent = `🏷 ${ag.job_title}`;
+      head.append(jtTag);
+    }
     if (ag.department) {
       const deptTag = document.createElement('span');
       deptTag.className = 'dept-chip';
@@ -3571,8 +3581,9 @@ function populateTeamTaskSelectors() {
         const cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.value = a.id;
+        const titleText = a.job_title ? ` (${a.job_title})` : '';
         const deptText = a.department ? ` · ${a.department}` : '';
-        label.append(cb, document.createTextNode(`${a.display_name}${deptText}`));
+        label.append(cb, document.createTextNode(`${a.display_name}${titleText}${deptText}`));
         return label;
       });
     els.taskAssigneeCheckboxes.replaceChildren(...checkboxes);
@@ -4490,6 +4501,7 @@ function bindEvents() {
       displayName: els.agNameInput.value.trim(),
       email: els.agEmailInput.value.trim(),
       role: els.agRoleSelect.value,
+      jobTitle: els.agJobTitleInput ? els.agJobTitleInput.value.trim() : '',
       department: els.agDeptInput ? els.agDeptInput.value.trim() : '',
       permissions: els.agRoleSelect.value === 'agent' ? readPermCheckboxes(els.agPermCheckboxes) : {},
       channelIds: checkedChannels,
