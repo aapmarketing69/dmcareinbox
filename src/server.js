@@ -19,6 +19,7 @@ import {
   buildSessionCookieHeader,
   createSessionToken,
   createSignedActionToken,
+  getSessionTtlMs,
   parseCookies,
   verifyPassword,
   verifySessionToken,
@@ -197,6 +198,9 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       if (authUser && !authUser.is_active) {
         authUser = null;
       }
+      if (authUser && sessionPayload?.sv && Number(authUser.session_version || 1) !== Number(sessionPayload.sv)) {
+        authUser = null;
+      }
 
       // Active workspace: Super Admin can switch into any client workspace via signed token; others stay locked to their own workspace
       let activeWorkspaceId = authUser ? authUser.workspace_id || 'ws_default' : null;
@@ -213,6 +217,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           authenticated: Boolean(usable),
           user: usable ? authUser : null,
           workspace: usable ? activeWorkspace : null,
+          sessionExpiresAt: usable && sessionPayload?.exp ? new Date(sessionPayload.exp).toISOString() : null,
           isProduction: config.isProduction,
           brandName: config.brandName,
         });
@@ -259,12 +264,18 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
         await repo.recordAgentLogin(rawAgent.id);
         const updatedUser = await repo.getAgentById(rawAgent.id);
-        const token = createSessionToken(updatedUser, config, { activeWorkspaceId: updatedUser.workspace_id });
+        const ttlMs = getSessionTtlMs(updatedUser.role, config);
+        const token = createSessionToken(updatedUser, config, { activeWorkspaceId: updatedUser.workspace_id, ttlMs });
         return sendJson(
           res,
           200,
-          { authenticated: true, user: updatedUser, workspace: ws },
-          { 'Set-Cookie': buildSessionCookieHeader(token, { secure: isHttps }) }
+          {
+            authenticated: true,
+            user: updatedUser,
+            workspace: ws,
+            sessionExpiresAt: new Date(Date.now() + ttlMs).toISOString(),
+          },
+          { 'Set-Cookie': buildSessionCookieHeader(token, { secure: isHttps, maxAgeSec: Math.floor(ttlMs / 1000) }) }
         );
       }
 
@@ -310,7 +321,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
         await repo.recordAgentLogin(secrets.id);
         const updatedUser = await repo.getAgentById(secrets.id);
-        const token = createSessionToken(updatedUser, config, { activeWorkspaceId: updatedUser.workspace_id });
+        const ttlMs = getSessionTtlMs(updatedUser.role, config);
+        const token = createSessionToken(updatedUser, config, { activeWorkspaceId: updatedUser.workspace_id, ttlMs });
         return sendJson(
           res,
           200,
@@ -318,10 +330,11 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             authenticated: true,
             user: updatedUser,
             workspace: ws,
+            sessionExpiresAt: new Date(Date.now() + ttlMs).toISOString(),
             usedRecoveryCode,
             remainingRecoveryCodes,
           },
-          { 'Set-Cookie': buildSessionCookieHeader(token, { secure: isHttps }) }
+          { 'Set-Cookie': buildSessionCookieHeader(token, { secure: isHttps, maxAgeSec: Math.floor(ttlMs / 1000) }) }
         );
       }
 
@@ -601,19 +614,41 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             password: body.password,
             channelIds: body.channelIds,
             resetTotp: body.resetTotp === true,
+            forceLogout: body.forceLogout === true,
           },
           { workspaceId }
         );
         if (!updated) return sendJson(res, 404, { error: 'ไม่พบบัญชีแอดมินนี้' });
+        if (body.forceLogout === true || body.isActive === false || (typeof body.password === 'string' && body.password.length > 0)) {
+          sseHub.broadcast(
+            'session:revoked',
+            { agentId: updated.id, reason: body.isActive === false ? 'suspended' : 'force_logout' },
+            { workspaceId }
+          );
+        }
         return sendJson(res, 200, { agent: updated });
       }
 
       // --- Real-time SSE Stream (Workspace Isolated) ---
       if (method === 'GET' && pathname === '/api/events') {
         const clientId = url.searchParams.get('clientId');
+        let expiryTimer = null;
+        const remainingMs = sessionPayload?.exp ? Math.max(0, Number(sessionPayload.exp) - Date.now()) : 0;
+        if (remainingMs > 0 && remainingMs <= 2_147_483_647) {
+          expiryTimer = setTimeout(() => {
+            try {
+              res.write(`event: session:expired\ndata: ${JSON.stringify({ reason: 'session_timeout' })}\n\n`);
+              res.end();
+            } catch {
+              // Ignore closed socket
+            }
+          }, remainingMs);
+          expiryTimer.unref?.();
+        }
         return sseHub.addClient(req, res, {
           workspaceId,
           onDisconnect: () => {
+            if (expiryTimer) clearTimeout(expiryTimer);
             if (clientId && presenceService.removeClient(clientId)) {
               sseHub.broadcast(
                 'presence:updated',
@@ -655,6 +690,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           user: authUser,
           workspace: activeWorkspace,
           workspaces,
+          sessionExpiresAt: sessionPayload?.exp ? new Date(sessionPayload.exp).toISOString() : null,
           brandName: config.brandName,
           isProduction: config.isProduction,
           dbEngine,

@@ -1979,4 +1979,34 @@ test('v1.1 TOTP 2FA (RFC 6238, offline QR SVG, 2-step login, 1-time recovery cod
   const convAfterColor = (await app.inject({ method: 'GET', url: '/api/conversations?box=all' })).json().conversations;
   const matchedConv = convAfterColor.find((c) => c.id === targetConv.id);
   assert.equal(matchedConv.channel_theme_color, '#8b5cf6');
+
+  // 9. Staff (agent) session enforces 15-hour Max-Age & instant force-logout via session_version
+  const staffLogin = await loginAs('ton@shop.local', 'agent1234');
+  assert.equal(staffLogin.res.status, 200);
+  const staffSetCookie = String(staffLogin.res.headers['Set-Cookie'] || '');
+  assert.ok(staffSetCookie.includes('Max-Age=54000'), `Expected 15h Max-Age=54000, got: ${staffSetCookie}`);
+  assert.ok(staffLogin.res.json().sessionExpiresAt);
+
+  // Staff cookie works before force-logout
+  const staffMeBefore = await app.inject({
+    method: 'GET',
+    url: '/api/auth/me',
+    headers: { Cookie: staffLogin.cookie },
+  });
+  assert.equal(staffMeBefore.json().authenticated, true);
+
+  // Manager kicks staff out (forceLogout: true) -> staff session immediately invalidated!
+  const kickRes = await app.inject({
+    method: 'PATCH',
+    url: '/api/agents/agent_2',
+    headers: { 'Content-Type': 'application/json' },
+    body: { forceLogout: true },
+  });
+  assert.equal(kickRes.status, 200);
+  const staffMeAfter = await app.inject({
+    method: 'GET',
+    url: '/api/auth/me',
+    headers: { Cookie: staffLogin.cookie },
+  });
+  assert.equal(staffMeAfter.json().authenticated, false);
 });

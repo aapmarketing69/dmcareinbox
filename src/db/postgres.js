@@ -38,6 +38,7 @@ const PG_SCHEMA_STATEMENTS = [
     totp_enabled INTEGER NOT NULL DEFAULT 0,
     totp_secret_encrypted TEXT,
     totp_recovery_hashes TEXT NOT NULL DEFAULT '[]',
+    session_version INTEGER NOT NULL DEFAULT 1,
     role TEXT NOT NULL DEFAULT 'agent',
     avatar_color TEXT NOT NULL DEFAULT '#2563eb',
     is_active INTEGER NOT NULL DEFAULT 1,
@@ -199,6 +200,7 @@ const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS totp_enabled INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS totp_secret_encrypted TEXT`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS totp_recovery_hashes TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE agents ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1`,
   `ALTER TABLE channels ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE channels ADD COLUMN IF NOT EXISTS theme_color TEXT`,
   `ALTER TABLE quick_replies ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
@@ -615,11 +617,11 @@ export function createPgRepository(pool, encryptionKey) {
     async listAgents(workspaceId = null) {
       const res = workspaceId
         ? await pool.query(
-            'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, last_login_at FROM agents WHERE workspace_id = $1 ORDER BY id ASC',
+            'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = $1 ORDER BY id ASC',
             [workspaceId]
           )
         : await pool.query(
-            'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, last_login_at FROM agents ORDER BY id ASC'
+            'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC'
           );
       const permsRes = await pool.query(
         'SELECT agent_id, channel_id FROM agent_channel_permissions ORDER BY channel_id ASC'
@@ -634,6 +636,7 @@ export function createPgRepository(pool, encryptionKey) {
         is_active: Boolean(a.is_active),
         must_change_password: Boolean(a.must_change_password),
         totp_enabled: Boolean(a.totp_enabled),
+        session_version: Number(a.session_version || 1),
         is_super_admin: isSuperAdminRole(a.role),
         is_manager: isManagerRole(a.role),
         channel_ids: permMap.get(a.id) || [],
@@ -642,7 +645,7 @@ export function createPgRepository(pool, encryptionKey) {
 
     async getAgentById(id) {
       const res = await pool.query(
-        'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, last_login_at FROM agents WHERE id = $1',
+        'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = $1',
         [id]
       );
       const a = res.rows[0];
@@ -652,6 +655,7 @@ export function createPgRepository(pool, encryptionKey) {
         is_active: Boolean(a.is_active),
         must_change_password: Boolean(a.must_change_password),
         totp_enabled: Boolean(a.totp_enabled),
+        session_version: Number(a.session_version || 1),
         is_super_admin: isSuperAdminRole(a.role),
         is_manager: isManagerRole(a.role),
         channel_ids: await getAgentChannelIds(a.id),
@@ -784,7 +788,7 @@ export function createPgRepository(pool, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    async updateAgent(agentId, { displayName, role, isActive, password, channelIds, resetTotp }, { workspaceId = null } = {}) {
+    async updateAgent(agentId, { displayName, role, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existingRes = await pool.query('SELECT id, workspace_id, role FROM agents WHERE id = $1', [agentId]);
       const existing = existingRes.rows[0];
       if (!existing) return null;
@@ -807,10 +811,13 @@ export function createPgRepository(pool, encryptionKey) {
           await client.query('UPDATE agents SET is_active = $1 WHERE id = $2', [isActive ? 1 : 0, agentId]);
         }
         if (typeof password === 'string' && password.length > 0) {
-          await client.query('UPDATE agents SET password_hash = $1 WHERE id = $2', [hashPassword(password), agentId]);
+          await client.query('UPDATE agents SET password_hash = $1, session_version = COALESCE(session_version, 1) + 1 WHERE id = $2', [hashPassword(password), agentId]);
         }
         if (resetTotp === true) {
           await client.query("UPDATE agents SET totp_enabled = 0, totp_secret_encrypted = NULL, totp_recovery_hashes = '[]' WHERE id = $1", [agentId]);
+        }
+        if (forceLogout === true || isActive === false) {
+          await client.query('UPDATE agents SET session_version = COALESCE(session_version, 1) + 1 WHERE id = $1', [agentId]);
         }
         if (Array.isArray(channelIds)) {
           await client.query('DELETE FROM agent_channel_permissions WHERE agent_id = $1', [agentId]);

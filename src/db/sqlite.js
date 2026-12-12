@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS agents (
   totp_enabled INTEGER NOT NULL DEFAULT 0,
   totp_secret_encrypted TEXT,
   totp_recovery_hashes TEXT NOT NULL DEFAULT '[]',
+  session_version INTEGER NOT NULL DEFAULT 1,
   role TEXT NOT NULL DEFAULT 'agent',
   avatar_color TEXT NOT NULL DEFAULT '#2563eb',
   is_active INTEGER NOT NULL DEFAULT 1,
@@ -282,6 +283,9 @@ function ensureAgentAuthColumns(db) {
   }
   if (!cols.includes('totp_recovery_hashes')) {
     db.exec("ALTER TABLE agents ADD COLUMN totp_recovery_hashes TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!cols.includes('session_version')) {
+    db.exec('ALTER TABLE agents ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1');
   }
 }
 

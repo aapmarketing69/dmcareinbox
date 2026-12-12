@@ -3,7 +3,19 @@ import { timingSafeEqualStr } from './crypto.service.js';
 
 export const SESSION_COOKIE_NAME = 'dmcare_session';
 export const LEGACY_SESSION_COOKIE_NAME = 'omnichat_session';
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const AGENT_SESSION_TTL_MS = 15 * 60 * 60 * 1000; // 15 hours for Tier 3 staff (agent)
+export const MANAGER_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days for Manager / Owner / Super Admin
+
+export function getSessionTtlMs(role, config = {}) {
+  if (!isManagerRole(role)) {
+    const customHours = Number(config.agentSessionHours || process.env.AGENT_SESSION_HOURS || 0);
+    if (Number.isFinite(customHours) && customHours > 0) {
+      return Math.round(customHours * 60 * 60 * 1000);
+    }
+    return AGENT_SESSION_TTL_MS;
+  }
+  return MANAGER_SESSION_TTL_MS;
+}
 
 /**
  * Hashes a password with Node's built-in scrypt KDF + random 16-byte salt.
@@ -31,12 +43,14 @@ function getSigningSecret(config) {
   return config.sessionSecret || `${config.encryptionKey}:session_signing_v1`;
 }
 
-export function createSessionToken(agent, config, { activeWorkspaceId = null } = {}) {
+export function createSessionToken(agent, config, { activeWorkspaceId = null, ttlMs = null } = {}) {
+  const effectiveTtlMs = Number(ttlMs) > 0 ? Number(ttlMs) : getSessionTtlMs(agent.role, config);
   const payload = {
     sub: agent.id,
     role: agent.role,
+    sv: Number(agent.session_version || 1),
     ws: activeWorkspaceId || agent.workspace_id || 'ws_default',
-    exp: Date.now() + SESSION_TTL_MS,
+    exp: Date.now() + effectiveTtlMs,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto

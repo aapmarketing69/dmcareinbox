@@ -1588,6 +1588,25 @@ async function loadAgentsManagementList() {
     }
 
     if (ag.id !== state.currentUser?.id) {
+      const kickBtn = document.createElement('button');
+      kickBtn.type = 'button';
+      kickBtn.className = 'btn btn-secondary compact';
+      kickBtn.textContent = '🚪 เตะออก';
+      kickBtn.title = 'บังคับออกจากระบบทุกเครื่องทันที';
+      kickBtn.addEventListener('click', async () => {
+        if (!window.confirm(`บังคับออกจากระบบบัญชี "${ag.display_name}" ทุกเครื่องทันทีใช่หรือไม่?`)) return;
+        try {
+          await api(`/api/agents/${ag.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ forceLogout: true }),
+          });
+          showToast(`บังคับออกจากระบบบัญชี ${ag.display_name} เรียบร้อยแล้ว`);
+        } catch (err) {
+          showToast(`ทำรายการไม่สำเร็จ: ${err.message}`);
+        }
+      });
+      actions.append(kickBtn);
+
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
       toggleBtn.className = ag.is_active ? 'btn btn-danger compact' : 'btn btn-voucher compact';
@@ -3148,6 +3167,23 @@ function connectSse() {
     }
   });
 
+  es.addEventListener('session:expired', () => {
+    api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    showLoginScreen('เซสชันหมดอายุแล้ว (ครบ 15 ชั่วโมง) กรุณาเข้าสู่ระบบใหม่');
+  });
+
+  es.addEventListener('session:revoked', (event) => {
+    const payload = JSON.parse(event.data);
+    if (payload.agentId && payload.agentId === state.currentUser?.id) {
+      api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      showLoginScreen(
+        payload.reason === 'suspended'
+          ? 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ'
+          : 'บัญชีนี้ถูกบังคับออกจากระบบโดยผู้ดูแล กรุณาเข้าสู่ระบบใหม่'
+      );
+    }
+  });
+
   es.onerror = () => {
     els.sseStatus.textContent = '○ Reconnecting...';
     els.sseStatus.className = 'sse-pill offline';
@@ -4507,7 +4543,30 @@ function bindEvents() {
   }, 20_000);
 }
 
+let sessionExpiryTimer = null;
+
+function scheduleSessionExpiry(expiresAtIso) {
+  clearTimeout(sessionExpiryTimer);
+  sessionExpiryTimer = null;
+  if (!expiresAtIso) return;
+  const remainingMs = Date.parse(expiresAtIso) - Date.now();
+  if (!Number.isFinite(remainingMs)) return;
+  if (remainingMs <= 0) {
+    showLoginScreen('เซสชันหมดอายุแล้ว กรุณาเข้าสู่ระบบใหม่');
+    return;
+  }
+  // Safe cap for JS 32-bit timer max (~24.8 days)
+  if (remainingMs <= 2_147_483_647) {
+    sessionExpiryTimer = setTimeout(() => {
+      api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      showLoginScreen('เซสชันหมดอายุแล้ว (ครบกำหนดเวลา) กรุณาเข้าสู่ระบบใหม่');
+    }, remainingMs);
+  }
+}
+
 function showLoginScreen(errorMsg = '') {
+  clearTimeout(sessionExpiryTimer);
+  sessionExpiryTimer = null;
   disconnectSse();
   lastPresenceSent = { conversationId: null, isTyping: false, at: 0 };
   state.currentUser = null;
@@ -4557,6 +4616,7 @@ async function startAuthenticatedSession(user) {
   els.appShell.classList.remove('hidden');
 
   const boot = await api('/api/bootstrap');
+  scheduleSessionExpiry(boot.sessionExpiresAt);
   state.currentUser = boot.user || user;
   state.currentAgentId = state.currentUser.id;
   state.workspace = boot.workspace || null;

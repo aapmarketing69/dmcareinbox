@@ -242,14 +242,15 @@ export function createRepository(db, encryptionKey) {
 
     listAgents(workspaceId = null) {
       const sql = workspaceId
-        ? 'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
-        : 'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, last_login_at FROM agents ORDER BY id ASC';
+        ? 'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
+        : 'SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
       const rows = workspaceId ? db.prepare(sql).all(workspaceId) : db.prepare(sql).all();
       return rows.map((a) => ({
         ...a,
         is_active: Boolean(a.is_active),
         must_change_password: Boolean(a.must_change_password),
         totp_enabled: Boolean(a.totp_enabled),
+        session_version: Number(a.session_version || 1),
         is_super_admin: isSuperAdminRole(a.role),
         is_manager: isManagerRole(a.role),
         channel_ids: getAgentChannelIds(a.id),
@@ -258,7 +259,7 @@ export function createRepository(db, encryptionKey) {
 
     getAgentById(id) {
       const a = db
-        .prepare('SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, last_login_at FROM agents WHERE id = ?')
+        .prepare('SELECT id, workspace_id, display_name, email, role, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
         .get(id);
       if (!a) return null;
       return {
@@ -266,6 +267,7 @@ export function createRepository(db, encryptionKey) {
         is_active: Boolean(a.is_active),
         must_change_password: Boolean(a.must_change_password),
         totp_enabled: Boolean(a.totp_enabled),
+        session_version: Number(a.session_version || 1),
         is_super_admin: isSuperAdminRole(a.role),
         is_manager: isManagerRole(a.role),
         channel_ids: getAgentChannelIds(a.id),
@@ -385,7 +387,7 @@ export function createRepository(db, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    updateAgent(agentId, { displayName, role, isActive, password, channelIds, resetTotp }, { workspaceId = null } = {}) {
+    updateAgent(agentId, { displayName, role, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existing = db.prepare('SELECT id, workspace_id, role FROM agents WHERE id = ?').get(agentId);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
@@ -407,10 +409,13 @@ export function createRepository(db, encryptionKey) {
         }
         if (typeof password === 'string' && password.length > 0) {
           const pwHash = hashPassword(password);
-          db.prepare('UPDATE agents SET password_hash = ? WHERE id = ?').run(pwHash, agentId);
+          db.prepare('UPDATE agents SET password_hash = ?, session_version = COALESCE(session_version, 1) + 1 WHERE id = ?').run(pwHash, agentId);
         }
         if (resetTotp === true) {
           db.prepare("UPDATE agents SET totp_enabled = 0, totp_secret_encrypted = NULL, totp_recovery_hashes = '[]' WHERE id = ?").run(agentId);
+        }
+        if (forceLogout === true || isActive === false) {
+          db.prepare('UPDATE agents SET session_version = COALESCE(session_version, 1) + 1 WHERE id = ?').run(agentId);
         }
         if (Array.isArray(channelIds)) {
           db.prepare('DELETE FROM agent_channel_permissions WHERE agent_id = ?').run(agentId);
