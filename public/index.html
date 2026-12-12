@@ -577,6 +577,11 @@
         <span>LINE Channel Secret (เฉพาะ LINE)</span>
         <input id="newChSecret" type="password" class="text-input mono" placeholder="ปล่อยว่างสำหรับ Facebook" />
       </label>
+      <div class="field-group">
+        <span>สีธีม &amp; กรอบกล่องข้อความของร้านนี้ (ช่วยแยกแต่ละร้านชัดเจน)</span>
+        <input id="newChThemeColor" type="hidden" value="" />
+        <div id="newChColorPalette" class="shop-color-picker"></div>
+      </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-close-dialog="addChannelDialog">ยกเลิก</button>
         <button type="submit" class="btn btn-primary">บันทึกร้านค้า</button>
@@ -935,6 +940,11 @@
             <span>LINE Channel Secret ใหม่ (ปล่อยว่างถ้าไม่เปลี่ยน)</span>
             <input id="editChSecret" type="password" class="text-input mono" placeholder="วาง LINE Channel Secret จริง..." />
           </label>
+        </div>
+        <div class="field-group" style="margin-top:8px;">
+          <span>🎨 สีธีม &amp; กรอบกล่องข้อความของร้านนี้</span>
+          <input id="editChThemeColor" type="hidden" value="" />
+          <div id="editChColorPalette" class="shop-color-picker"></div>
         </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;">
           <button type="button" id="cancelEditChannelBtn" class="btn btn-secondary compact">ยกเลิก</button>

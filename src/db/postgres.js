@@ -53,6 +53,7 @@ const PG_SCHEMA_STATEMENTS = [
     access_token_enc TEXT NOT NULL,
     channel_secret_enc TEXT,
     webhook_path_key TEXT NOT NULL UNIQUE,
+    theme_color TEXT,
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     UNIQUE (platform, external_channel_id)
@@ -199,6 +200,7 @@ const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS totp_secret_encrypted TEXT`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS totp_recovery_hashes TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE channels ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
+  `ALTER TABLE channels ADD COLUMN IF NOT EXISTS theme_color TEXT`,
   `ALTER TABLE quick_replies ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_read_by_agent_id TEXT`,
@@ -967,6 +969,7 @@ export function createPgRepository(pool, encryptionKey) {
           c.external_channel_id,
           c.access_token_enc,
           c.webhook_path_key,
+          c.theme_color,
           c.is_active,
           c.created_at,
           COALESCE(SUM(CASE WHEN conv.status != 'resolved' THEN conv.unread_count ELSE 0 END), 0)::int AS unread_count,
@@ -1022,7 +1025,7 @@ export function createPgRepository(pool, encryptionKey) {
       return res.rows[0] || null;
     },
 
-    async createChannel({ workspaceId = 'ws_default', shopCode, name, platform, externalChannelId, accessToken, channelSecret }) {
+    async createChannel({ workspaceId = 'ws_default', shopCode, name, platform, externalChannelId, accessToken, channelSecret, themeColor = null }) {
       const ws = await this.getWorkspaceById(workspaceId);
       if (ws) {
         const cntRes = await pool.query('SELECT COUNT(*)::int AS cnt FROM channels WHERE workspace_id = $1', [workspaceId]);
@@ -1041,18 +1044,21 @@ export function createPgRepository(pool, encryptionKey) {
 
       const accessTokenEnc = encryptSecret(accessToken || `mock_${platform}_token_${shopCode}`, encryptionKey);
       const channelSecretEnc = channelSecret ? encryptSecret(channelSecret, encryptionKey) : null;
+      const cleanColor = /^#[0-9a-fA-F]{6}$/.test(String(themeColor || '').trim())
+        ? String(themeColor).trim().toLowerCase()
+        : null;
 
       await pool.query(
-        `INSERT INTO channels (id, workspace_id, shop_code, name, platform, external_channel_id, access_token_enc, channel_secret_enc, webhook_path_key, is_active, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10)`,
-        [id, workspaceId, shopCode.trim(), name.trim(), platform, String(externalChannelId).trim(), accessTokenEnc, channelSecretEnc, webhookPathKey, new Date().toISOString()]
+        `INSERT INTO channels (id, workspace_id, shop_code, name, platform, external_channel_id, access_token_enc, channel_secret_enc, webhook_path_key, theme_color, is_active, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11)`,
+        [id, workspaceId, shopCode.trim(), name.trim(), platform, String(externalChannelId).trim(), accessTokenEnc, channelSecretEnc, webhookPathKey, cleanColor, new Date().toISOString()]
       );
 
       const list = await this.listChannelsWithStats(null, workspaceId);
       return list.find((c) => c.id === id) || null;
     },
 
-    async updateChannel(id, { name, externalChannelId, accessToken, channelSecret, isActive }, { workspaceId = null } = {}) {
+    async updateChannel(id, { name, externalChannelId, accessToken, channelSecret, isActive, themeColor }, { workspaceId = null } = {}) {
       const existing = await this.getChannelById(id);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
@@ -1084,6 +1090,12 @@ export function createPgRepository(pool, encryptionKey) {
       }
       if (typeof isActive === 'boolean') {
         await pool.query('UPDATE channels SET is_active = $1 WHERE id = $2', [isActive ? 1 : 0, id]);
+      }
+      if (themeColor !== undefined) {
+        const cleanColor = /^#[0-9a-fA-F]{6}$/.test(String(themeColor || '').trim())
+          ? String(themeColor).trim().toLowerCase()
+          : null;
+        await pool.query('UPDATE channels SET theme_color = $1 WHERE id = $2', [cleanColor, id]);
       }
       const list = await this.listChannelsWithStats(null, existing.workspace_id);
       return list.find((c) => c.id === id) || null;
@@ -1402,6 +1414,7 @@ export function createPgRepository(pool, encryptionKey) {
           ch.shop_code,
           ch.name AS channel_name,
           ch.platform,
+          ch.theme_color AS channel_theme_color,
           ch.external_channel_id,
           cust.display_name AS customer_name,
           cust.external_user_id AS customer_external_id,
@@ -1487,6 +1500,7 @@ export function createPgRepository(pool, encryptionKey) {
           ch.shop_code,
           ch.name AS channel_name,
           ch.platform,
+          ch.theme_color AS channel_theme_color,
           ch.external_channel_id,
           cust.display_name AS customer_name,
           cust.external_user_id AS customer_external_id,

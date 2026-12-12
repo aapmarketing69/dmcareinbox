@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS channels (
   access_token_enc TEXT NOT NULL,
   channel_secret_enc TEXT,
   webhook_path_key TEXT NOT NULL UNIQUE,
+  theme_color TEXT,
   is_active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (platform, external_channel_id)
@@ -251,6 +252,11 @@ function ensureWorkspaceSchemaAndSeed(db) {
     if (!cols.includes('workspace_id')) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'ws_default'`);
     }
+  }
+
+  const chCols = db.prepare('PRAGMA table_info(channels)').all().map((c) => c.name);
+  if (!chCols.includes('theme_color')) {
+    db.exec('ALTER TABLE channels ADD COLUMN theme_color TEXT');
   }
 }
 

@@ -549,6 +549,7 @@ export function createRepository(db, encryptionKey) {
           c.external_channel_id,
           c.access_token_enc,
           c.webhook_path_key,
+          c.theme_color,
           c.is_active,
           c.created_at,
           COALESCE(SUM(CASE WHEN conv.status != 'resolved' THEN conv.unread_count ELSE 0 END), 0) AS unread_count,
@@ -598,7 +599,7 @@ export function createRepository(db, encryptionKey) {
         .get(platform, String(externalChannelId)) || null;
     },
 
-    createChannel({ workspaceId = 'ws_default', shopCode, name, platform, externalChannelId, accessToken, channelSecret }) {
+    createChannel({ workspaceId = 'ws_default', shopCode, name, platform, externalChannelId, accessToken, channelSecret, themeColor = null }) {
       const ws = this.getWorkspaceById(workspaceId);
       if (ws) {
         const currentCount = db.prepare('SELECT COUNT(*) AS cnt FROM channels WHERE workspace_id = ?').get(workspaceId)?.cnt || 0;
@@ -616,16 +617,19 @@ export function createRepository(db, encryptionKey) {
 
       const accessTokenEnc = encryptSecret(accessToken || `mock_${platform}_token_${shopCode}`, encryptionKey);
       const channelSecretEnc = channelSecret ? encryptSecret(channelSecret, encryptionKey) : null;
+      const cleanColor = /^#[0-9a-fA-F]{6}$/.test(String(themeColor || '').trim())
+        ? String(themeColor).trim().toLowerCase()
+        : null;
 
       db.prepare(`
-        INSERT INTO channels (id, workspace_id, shop_code, name, platform, external_channel_id, access_token_enc, channel_secret_enc, webhook_path_key, is_active)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-      `).run(id, workspaceId, shopCode.trim(), name.trim(), platform, String(externalChannelId).trim(), accessTokenEnc, channelSecretEnc, webhookPathKey);
+        INSERT INTO channels (id, workspace_id, shop_code, name, platform, external_channel_id, access_token_enc, channel_secret_enc, webhook_path_key, theme_color, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      `).run(id, workspaceId, shopCode.trim(), name.trim(), platform, String(externalChannelId).trim(), accessTokenEnc, channelSecretEnc, webhookPathKey, cleanColor);
 
       return this.listChannelsWithStats(null, workspaceId).find((c) => c.id === id);
     },
 
-    updateChannel(id, { name, externalChannelId, accessToken, channelSecret, isActive }, { workspaceId = null } = {}) {
+    updateChannel(id, { name, externalChannelId, accessToken, channelSecret, isActive, themeColor }, { workspaceId = null } = {}) {
       const existing = this.getChannelById(id);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
@@ -654,6 +658,12 @@ export function createRepository(db, encryptionKey) {
       }
       if (typeof isActive === 'boolean') {
         db.prepare('UPDATE channels SET is_active = ? WHERE id = ?').run(isActive ? 1 : 0, id);
+      }
+      if (themeColor !== undefined) {
+        const cleanColor = /^#[0-9a-fA-F]{6}$/.test(String(themeColor || '').trim())
+          ? String(themeColor).trim().toLowerCase()
+          : null;
+        db.prepare('UPDATE channels SET theme_color = ? WHERE id = ?').run(cleanColor, id);
       }
       return this.listChannelsWithStats(null, existing.workspace_id).find((c) => c.id === id);
     },
@@ -941,6 +951,7 @@ export function createRepository(db, encryptionKey) {
           ch.shop_code,
           ch.name AS channel_name,
           ch.platform,
+          ch.theme_color AS channel_theme_color,
           ch.external_channel_id,
           cust.display_name AS customer_name,
           cust.external_user_id AS customer_external_id,
@@ -1022,6 +1033,7 @@ export function createRepository(db, encryptionKey) {
           ch.shop_code,
           ch.name AS channel_name,
           ch.platform,
+          ch.theme_color AS channel_theme_color,
           ch.external_channel_id,
           cust.display_name AS customer_name,
           cust.external_user_id AS customer_external_id,
@@ -1657,6 +1669,7 @@ export function formatConversationSummary(row) {
     shop_code: row.shop_code,
     channel_name: row.channel_name,
     platform: row.platform,
+    channel_theme_color: row.channel_theme_color || null,
     external_channel_id: row.external_channel_id,
     customer_id: row.customer_id,
     customer_name: row.customer_name,

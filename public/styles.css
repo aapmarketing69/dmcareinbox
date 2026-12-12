@@ -1226,6 +1226,117 @@ body {
   color: #166534 !important;
 }
 
+/* Per-Shop Custom Theme Color Picker & Chat Frame Accent */
+.shop-color-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+.shop-color-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.shop-color-swatch:hover {
+  transform: scale(1.12);
+}
+
+.shop-color-swatch.active {
+  border-color: #0f172a;
+  box-shadow: 0 0 0 2px #fff inset;
+  transform: scale(1.12);
+}
+
+.shop-color-custom-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: 2px;
+}
+
+.shop-color-custom-input {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+  background: transparent;
+}
+
+.shop-color-reset-btn {
+  margin-left: auto;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 6px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.shop-color-reset-btn:hover {
+  color: var(--text);
+  background: #e2e8f0;
+}
+
+.shop-color-reset-btn.active {
+  border-color: #0f172a;
+  color: #0f172a;
+  background: #e2e8f0;
+}
+
+.conv-card.has-shop-theme {
+  border-left: 4px solid var(--shop-accent);
+}
+
+.chat-workspace.has-shop-theme {
+  border-top: 4px solid var(--shop-accent);
+}
+
+.chat-workspace.has-shop-theme .composer-wrap {
+  border-top: 2px solid var(--shop-accent);
+  background: color-mix(in srgb, var(--shop-accent) 7%, #ffffff);
+}
+
+.chat-workspace.has-shop-theme .reply-form textarea {
+  border: 2px solid color-mix(in srgb, var(--shop-accent) 55%, #ffffff);
+  background: #ffffff;
+}
+
+.chat-workspace.has-shop-theme .reply-form textarea:focus {
+  outline: none;
+  border-color: var(--shop-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--shop-accent) 18%, transparent);
+}
+
+.chat-workspace.has-shop-theme #sendReplyBtn {
+  background: var(--shop-accent);
+  border-color: var(--shop-accent);
+}
+
+.chat-workspace.has-shop-theme #sendReplyBtn:hover {
+  filter: brightness(0.92);
+}
+
+.chat-workspace.has-shop-theme .msg-row.agent .msg-bubble {
+  background: var(--shop-accent);
+}
+
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;

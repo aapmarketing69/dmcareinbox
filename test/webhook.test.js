@@ -1902,4 +1902,17 @@ test('v1.1 TOTP 2FA (RFC 6238, offline QR SVG, 2-step login, 1-time recovery cod
   });
   assert.equal(renameRes.status, 200);
   assert.equal(renameRes.json().conversation.customer_name, 'คุณลูกค้า VIP (แก้ไขชื่อแล้ว)');
+
+  // 8. Per-shop custom theme_color persists via PATCH /api/channels/:id and appears on conversations
+  const colorPatch = await app.inject({
+    method: 'PATCH',
+    url: `/api/channels/${targetConv.channel_id}`,
+    headers: { 'Content-Type': 'application/json' },
+    body: { themeColor: '#8b5cf6' },
+  });
+  assert.equal(colorPatch.status, 200);
+  assert.equal(colorPatch.json().channel.theme_color, '#8b5cf6');
+  const convAfterColor = (await app.inject({ method: 'GET', url: '/api/conversations?box=all' })).json().conversations;
+  const matchedConv = convAfterColor.find((c) => c.id === targetConv.id);
+  assert.equal(matchedConv.channel_theme_color, '#8b5cf6');
 });

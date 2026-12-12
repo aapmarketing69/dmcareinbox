@@ -304,6 +304,10 @@ const els = {
   editChAccessToken: document.getElementById('editChAccessToken'),
   editChSecretWrap: document.getElementById('editChSecretWrap'),
   editChSecret: document.getElementById('editChSecret'),
+  editChThemeColor: document.getElementById('editChThemeColor'),
+  editChColorPalette: document.getElementById('editChColorPalette'),
+  newChThemeColor: document.getElementById('newChThemeColor'),
+  newChColorPalette: document.getElementById('newChColorPalette'),
   cancelEditChannelBtn: document.getElementById('cancelEditChannelBtn'),
   manageChannelsList: document.getElementById('manageChannelsList'),
   dashboardDialog: document.getElementById('dashboardDialog'),
@@ -1283,6 +1287,9 @@ function createChannelButton(ch) {
   const label = document.createElement('span');
   const dot = document.createElement('span');
   dot.className = `dot ${ch.platform}`;
+  if (ch.theme_color) {
+    dot.style.background = ch.theme_color;
+  }
   const pauseSuffix = ch.is_active === false ? ' (พัก)' : '';
   label.append(dot, `${ch.shop_code} · ${ch.name.replace(/^ร้าน |^เพจ /, '')}${pauseSuffix}`);
 
@@ -1615,6 +1622,79 @@ function getFullWebhookUrl(webhookPath) {
   return `${base.replace(/\/+$/, '')}${webhookPath}`;
 }
 
+const SHOP_THEME_PRESETS = [
+  { hex: '#06c755', name: 'เขียว LINE' },
+  { hex: '#8b5cf6', name: 'ม่วง' },
+  { hex: '#2563eb', name: 'น้ำเงิน' },
+  { hex: '#f97316', name: 'ส้ม' },
+  { hex: '#ec4899', name: 'ชมพู' },
+  { hex: '#ef4444', name: 'แดง' },
+  { hex: '#14b8a6', name: 'เขียวมิ้นท์' },
+  { hex: '#d97706', name: 'เหลืองอำพัน' },
+  { hex: '#334155', name: 'กรมท่า' },
+];
+
+function getChannelThemeColor(channelId, fallbackColor = null) {
+  if (fallbackColor) return fallbackColor;
+  const ch = state.channels.find((c) => c.id === channelId);
+  return ch?.theme_color || null;
+}
+
+function applyShopPillTheme(pillEl, color) {
+  if (color) {
+    pillEl.style.background = `color-mix(in srgb, ${color} 15%, #ffffff)`;
+    pillEl.style.color = color;
+    pillEl.style.border = `1px solid color-mix(in srgb, ${color} 35%, #ffffff)`;
+  } else {
+    pillEl.style.background = '';
+    pillEl.style.color = '';
+    pillEl.style.border = '';
+  }
+}
+
+function renderShopColorPicker(containerEl, hiddenInputEl, initialColor = '') {
+  if (!containerEl || !hiddenInputEl) return;
+  const current = /^#[0-9a-fA-F]{6}$/.test(String(initialColor || ''))
+    ? String(initialColor).toLowerCase()
+    : '';
+  hiddenInputEl.value = current;
+
+  const nodes = [];
+  for (const preset of SHOP_THEME_PRESETS) {
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = `shop-color-swatch${current === preset.hex ? ' active' : ''}`;
+    sw.style.background = preset.hex;
+    sw.title = `${preset.name} (${preset.hex})`;
+    sw.setAttribute('aria-label', preset.name);
+    sw.addEventListener('click', () => renderShopColorPicker(containerEl, hiddenInputEl, preset.hex));
+    nodes.push(sw);
+  }
+
+  const customWrap = document.createElement('label');
+  customWrap.className = 'shop-color-custom-wrap';
+  customWrap.title = 'เลือกสีเองตามใจชอบ';
+  const colorInput = document.createElement('input');
+  colorInput.type = 'color';
+  colorInput.className = 'shop-color-custom-input';
+  colorInput.value = current || '#8b5cf6';
+  colorInput.addEventListener('input', () => {
+    hiddenInputEl.value = colorInput.value.toLowerCase();
+    containerEl.querySelectorAll('.shop-color-swatch, .shop-color-reset-btn').forEach((el) => el.classList.remove('active'));
+  });
+  customWrap.append(colorInput, document.createTextNode('กำหนดเอง'));
+  nodes.push(customWrap);
+
+  const resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.className = `shop-color-reset-btn${!current ? ' active' : ''}`;
+  resetBtn.textContent = 'ค่าเริ่มต้น';
+  resetBtn.addEventListener('click', () => renderShopColorPicker(containerEl, hiddenInputEl, ''));
+  nodes.push(resetBtn);
+
+  containerEl.replaceChildren(...nodes);
+}
+
 function openChannelEditor(ch) {
   state.editingChannelId = ch.id;
   els.editChannelHeading.textContent = `แก้ไขตั้งค่า: [${ch.platform.toUpperCase()} ${ch.shop_code}] ${ch.name}`;
@@ -1623,6 +1703,7 @@ function openChannelEditor(ch) {
   els.editChAccessToken.value = '';
   els.editChSecret.value = '';
   els.editChSecretWrap.classList.toggle('hidden', ch.platform !== 'line');
+  renderShopColorPicker(els.editChColorPalette, els.editChThemeColor, ch.theme_color || '');
   els.editChannelForm.classList.remove('hidden');
 }
 
@@ -1668,6 +1749,10 @@ function renderManageChannelsList() {
     const pill = document.createElement('span');
     pill.className = `channel-pill ${ch.platform}`;
     pill.textContent = `${ch.platform === 'line' ? 'LINE' : 'FB'} ${ch.shop_code}`;
+    if (ch.theme_color) {
+      applyShopPillTheme(pill, ch.theme_color);
+      row.style.borderLeft = `4px solid ${ch.theme_color}`;
+    }
 
     const title = document.createElement('strong');
     title.textContent = ch.name;
@@ -2218,6 +2303,12 @@ function renderConversations() {
     const pill = document.createElement('span');
     pill.className = `channel-pill ${conv.platform}`;
     pill.textContent = `${conv.platform === 'line' ? 'LINE' : 'FB'} ${conv.shop_code}`;
+    const cardThemeColor = getChannelThemeColor(conv.channel_id, conv.channel_theme_color);
+    if (cardThemeColor) {
+      card.classList.add('has-shop-theme');
+      card.style.setProperty('--shop-accent', cardThemeColor);
+      applyShopPillTheme(pill, cardThemeColor);
+    }
     leftMeta.append(pill);
 
     if (conv.status === 'pending') {
@@ -2305,6 +2396,18 @@ function renderActiveChat(conv) {
   els.chatChannelPill.className = `channel-pill ${conv.platform}`;
   els.chatChannelPill.textContent = `${conv.platform === 'line' ? 'LINE' : 'FB'} ${conv.shop_code} · ${conv.channel_name}`;
 
+  // Apply per-shop custom theme color to chat frame, message box, send button & agent bubbles
+  const activeShopColor = getChannelThemeColor(conv.channel_id, conv.channel_theme_color);
+  if (activeShopColor) {
+    els.chatWorkspace.classList.add('has-shop-theme');
+    els.chatWorkspace.style.setProperty('--shop-accent', activeShopColor);
+    applyShopPillTheme(els.chatChannelPill, activeShopColor);
+  } else {
+    els.chatWorkspace.classList.remove('has-shop-theme');
+    els.chatWorkspace.style.removeProperty('--shop-accent');
+    applyShopPillTheme(els.chatChannelPill, null);
+  }
+
   const policy = conv.policy;
   els.chatPolicyBanner.textContent = policy ? policy.label : '';
   els.chatPolicyBanner.className = 'policy-text';
@@ -2358,7 +2461,12 @@ function renderActiveChat(conv) {
       row.append(img);
     }
 
-    if (m.content_text && !(m.message_type === 'sticker' && m.media_url)) {
+    const trimmedText = String(m.content_text || '').trim();
+    const isMediaPlaceholder =
+      m.media_url &&
+      (m.message_type === 'sticker' ||
+        ['[รูปภาพจากลูกค้า]', '[รูปภาพ]', '[แนบรูปภาพ]', '[ส่งรูปภาพ]'].includes(trimmedText));
+    if (trimmedText && !isMediaPlaceholder) {
       const bubble = document.createElement('div');
       bubble.className = 'msg-bubble';
       bubble.textContent = m.content_text;
@@ -2980,6 +3088,15 @@ function connectSse() {
     if (payload.channels) {
       state.channels = filterChannelsForCurrentUser(payload.channels);
       renderChannels();
+      renderConversations();
+      if (state.activeConversation) {
+        const ch = state.channels.find((c) => c.id === state.activeConversation.channel_id);
+        if (ch) {
+          state.activeConversation.channel_theme_color = ch.theme_color || null;
+          state.activeConversation.channel_name = ch.name;
+          renderActiveChat(state.activeConversation);
+        }
+      }
       if (els.manageChannelsDialog.open) {
         renderManageChannelsList();
       }
@@ -3998,6 +4115,7 @@ function bindEvents() {
     const payload = {
       name: els.editChName.value.trim(),
       externalChannelId: els.editChExternalId.value.trim(),
+      themeColor: els.editChThemeColor ? (els.editChThemeColor.value.trim() || null) : undefined,
     };
     if (els.editChAccessToken.value.trim()) {
       payload.accessToken = els.editChAccessToken.value.trim();
@@ -4016,7 +4134,16 @@ function bindEvents() {
       state.channels = refreshed.channels;
       renderChannels();
       renderManageChannelsList();
-      showToast('บันทึกการตั้งค่าร้านค้าและเข้ารหัส Token เรียบร้อยแล้ว');
+      renderConversations();
+      if (state.activeConversation) {
+        const updatedCh = state.channels.find((c) => c.id === state.activeConversation.channel_id);
+        if (updatedCh) {
+          state.activeConversation.channel_theme_color = updatedCh.theme_color || null;
+          state.activeConversation.channel_name = updatedCh.name;
+          renderActiveChat(state.activeConversation);
+        }
+      }
+      showToast('บันทึกการตั้งค่าร้านค้าเรียบร้อยแล้ว');
     } catch (err) {
       showToast(`บันทึกไม่สำเร็จ: ${err.message}`);
     }
@@ -4024,7 +4151,10 @@ function bindEvents() {
 
   // Dialog openers/closers
   document.getElementById('openSimulatorBtn').addEventListener('click', () => els.simulatorDialog.showModal());
-  document.getElementById('openAddChannelBtn').addEventListener('click', () => els.addChannelDialog.showModal());
+  document.getElementById('openAddChannelBtn').addEventListener('click', () => {
+    renderShopColorPicker(els.newChColorPalette, els.newChThemeColor, '');
+    els.addChannelDialog.showModal();
+  });
   els.openAddQuickReplyBtn.addEventListener('click', () => openQuickReplyEditor(null));
   els.openManageQuickReplyBtn.addEventListener('click', () => {
     renderManageQuickRepliesList();
@@ -4323,6 +4453,7 @@ function bindEvents() {
           externalChannelId: document.getElementById('newChExternalId').value.trim(),
           accessToken: document.getElementById('newChAccessToken').value.trim() || undefined,
           channelSecret: document.getElementById('newChSecret').value.trim() || undefined,
+          themeColor: els.newChThemeColor ? (els.newChThemeColor.value.trim() || null) : null,
         }),
       });
       els.addChannelForm.reset();
