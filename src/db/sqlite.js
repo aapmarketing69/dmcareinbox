@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS agents (
   session_version INTEGER NOT NULL DEFAULT 1,
   department TEXT NOT NULL DEFAULT '',
   job_title TEXT NOT NULL DEFAULT '',
+  role_id TEXT,
   permissions TEXT NOT NULL DEFAULT '{}',
   role TEXT NOT NULL DEFAULT 'agent',
   avatar_color TEXT NOT NULL DEFAULT '#2563eb',
@@ -257,6 +258,19 @@ CREATE TABLE IF NOT EXISTS workspace_departments (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ws_departments_ws ON workspace_departments(workspace_id, name ASC);
+
+CREATE TABLE IF NOT EXISTS workspace_roles (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT '#475569',
+  permissions TEXT NOT NULL DEFAULT '{}',
+  sort_order INTEGER NOT NULL DEFAULT 10,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (workspace_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ws_roles_ws ON workspace_roles(workspace_id, sort_order ASC, name ASC);
 `;
 
 export function initDb(customDbPath, customEncryptionKey, options = {}) {
@@ -349,6 +363,9 @@ function ensureAgentAuthColumns(db) {
   }
   if (!cols.includes('job_title')) {
     db.exec("ALTER TABLE agents ADD COLUMN job_title TEXT NOT NULL DEFAULT ''");
+  }
+  if (!cols.includes('role_id')) {
+    db.exec('ALTER TABLE agents ADD COLUMN role_id TEXT');
   }
   if (!cols.includes('permissions')) {
     db.exec("ALTER TABLE agents ADD COLUMN permissions TEXT NOT NULL DEFAULT '{}'");

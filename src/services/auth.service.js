@@ -6,8 +6,16 @@ export const LEGACY_SESSION_COOKIE_NAME = 'omnichat_session';
 export const AGENT_SESSION_TTL_MS = 15 * 60 * 60 * 1000; // 15 hours for Tier 3 staff (agent)
 export const MANAGER_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days for Manager / Owner / Super Admin
 
-export function getSessionTtlMs(role, config = {}) {
-  if (!isManagerRole(role)) {
+export function getSessionTtlMs(roleOrAgent, config = {}) {
+  const isObj = roleOrAgent && typeof roleOrAgent === 'object';
+  const role = isObj ? roleOrAgent.role : roleOrAgent;
+  if (isSuperAdminRole(role)) return MANAGER_SESSION_TTL_MS;
+
+  const force15h = isObj && typeof roleOrAgent.permissions?.force_15h_logout === 'boolean'
+    ? roleOrAgent.permissions.force_15h_logout
+    : !isManagerRole(role);
+
+  if (force15h) {
     const customHours = Number(config.agentSessionHours || process.env.AGENT_SESSION_HOURS || 0);
     if (Number.isFinite(customHours) && customHours > 0) {
       return Math.round(customHours * 60 * 60 * 1000);
@@ -137,11 +145,61 @@ export function isManagerRole(role) {
 }
 
 export const PERMISSION_KEYS = [
+  'can_see_all_channels',
   'can_view_dashboard',
   'can_manage_team_board',
   'can_manage_campaigns',
   'can_manage_channels',
   'can_manage_agents',
+  'force_15h_logout',
+];
+
+export const DEFAULT_WORKSPACE_ROLES = [
+  {
+    key: 'owner',
+    name: 'เจ้าของ',
+    color: '#2563eb',
+    legacyRole: 'owner',
+    permissions: {
+      can_see_all_channels: true,
+      can_view_dashboard: true,
+      can_manage_team_board: true,
+      can_manage_campaigns: true,
+      can_manage_channels: true,
+      can_manage_agents: true,
+      force_15h_logout: false,
+    },
+  },
+  {
+    key: 'supervisor',
+    name: 'หัวหน้า',
+    color: '#7c3aed',
+    legacyRole: 'supervisor',
+    permissions: {
+      can_see_all_channels: true,
+      can_view_dashboard: true,
+      can_manage_team_board: true,
+      can_manage_campaigns: true,
+      can_manage_channels: true,
+      can_manage_agents: true,
+      force_15h_logout: false,
+    },
+  },
+  {
+    key: 'agent',
+    name: 'พนักงาน',
+    color: '#475569',
+    legacyRole: 'agent',
+    permissions: {
+      can_see_all_channels: false,
+      can_view_dashboard: false,
+      can_manage_team_board: false,
+      can_manage_campaigns: false,
+      can_manage_channels: false,
+      can_manage_agents: false,
+      force_15h_logout: true,
+    },
+  },
 ];
 
 export function sanitizePermissions(input) {
@@ -155,19 +213,36 @@ export function sanitizePermissions(input) {
   return out;
 }
 
-export function resolveEffectivePermissions(role, agentPermissions = {}, departmentPermissions = {}) {
-  const manager = isManagerRole(role);
+export function resolveEffectivePermissions(
+  role,
+  agentPermissions = {},
+  departmentPermissions = {},
+  customRolePermissions = null
+) {
+  const isSuper = isSuperAdminRole(role);
+  const hasCustomRole = customRolePermissions && typeof customRolePermissions === 'object' && Object.keys(customRolePermissions).length > 0;
+  const legacyMgr = isManagerRole(role);
   const effective = {};
+
   for (const key of PERMISSION_KEYS) {
-    if (manager) {
-      effective[key] = true;
+    if (isSuper) {
+      effective[key] = key === 'force_15h_logout' ? false : true;
     } else if (typeof agentPermissions?.[key] === 'boolean') {
       effective[key] = agentPermissions[key];
-    } else if (typeof departmentPermissions?.[key] === 'boolean') {
+    } else if (key !== 'force_15h_logout' && typeof departmentPermissions?.[key] === 'boolean') {
       effective[key] = departmentPermissions[key];
+    } else if (hasCustomRole && typeof customRolePermissions[key] === 'boolean') {
+      effective[key] = customRolePermissions[key];
     } else {
-      effective[key] = false;
+      effective[key] = key === 'force_15h_logout' ? !legacyMgr : legacyMgr;
     }
   }
   return effective;
+}
+
+export function deriveLegacyRoleFromPermissions(perms = {}) {
+  const p = perms || {};
+  if (p.can_manage_agents && p.can_manage_channels && p.can_see_all_channels) return 'owner';
+  if (p.can_manage_agents || p.can_manage_channels || p.can_view_dashboard || p.can_manage_team_board) return 'supervisor';
+  return 'agent';
 }

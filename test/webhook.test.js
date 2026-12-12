@@ -2239,3 +2239,85 @@ test('v1.2 Tier 2 Custom Departments, Rename Cascade, Member Assignment & Granul
   assert.equal(jtRes.json().agent.job_title, 'พนักงานเติมเครดิตอาวุโส');
   assert.equal(jtRes.json().agent.department, 'ฝ่ายการเงิน');
 });
+
+test('v1.2 Custom Workspace Roles: default Thai roles (เจ้าของ/หัวหน้า/พนักงาน), Tier 1 & Tier 2 create/rename/permissions & 15h policy', async () => {
+  // 1. Default workspace auto-seeds 3 Thai roles: เจ้าของ, หัวหน้า, พนักงาน
+  const rolesRes = await app.inject({ method: 'GET', url: '/api/roles' });
+  assert.equal(rolesRes.status, 200);
+  const roleNames = rolesRes.json().roles.map((r) => r.name);
+  assert.ok(roleNames.includes('เจ้าของ'));
+  assert.ok(roleNames.includes('หัวหน้า'));
+  assert.ok(roleNames.includes('พนักงาน'));
+
+  // 2. Create a brand new Custom Role ("ฝ่ายเติมเครดิต") with dashboard + team board ON, channels OFF, 15h logout OFF
+  const createRoleRes = await app.inject({
+    method: 'POST',
+    url: '/api/roles',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      name: 'ฝ่ายเติมเครดิต',
+      color: '#10b981',
+      permissions: {
+        can_see_all_channels: true,
+        can_view_dashboard: true,
+        can_manage_team_board: true,
+        can_manage_campaigns: true,
+        can_manage_channels: false,
+        can_manage_agents: false,
+        force_15h_logout: false,
+      },
+    },
+  });
+  assert.equal(createRoleRes.status, 201);
+  const customRoleId = createRoleRes.json().role.id;
+
+  // 3. Assign agent_2 to this Custom Role -> gets dashboard & 7-day cookie, blocked from channel edits (403)
+  const assignRes = await app.inject({
+    method: 'PATCH',
+    url: '/api/agents/agent_2',
+    headers: { 'Content-Type': 'application/json' },
+    body: { roleId: customRoleId },
+  });
+  assert.equal(assignRes.status, 200);
+  assert.equal(assignRes.json().agent.role_name, 'ฝ่ายเติมเครดิต');
+
+  const tonLogin = await loginAs('ton@shop.local', 'agent1234');
+  assert.equal(tonLogin.res.status, 200);
+  assert.ok(String(tonLogin.res.headers['Set-Cookie'] || '').includes('Max-Age=604800'));
+
+  const tonDash = await app.inject({ method: 'GET', url: '/api/dashboard?range=30d', headers: { Cookie: tonLogin.cookie } });
+  assert.equal(tonDash.status, 200);
+
+  const tonChEdit = await app.inject({
+    method: 'POST',
+    url: '/api/channels',
+    headers: { 'Content-Type': 'application/json', Cookie: tonLogin.cookie },
+    body: { shopCode: 'z9', name: 'ห้ามสร้าง', platform: 'line', externalChannelId: '88888' },
+  });
+  assert.equal(tonChEdit.status, 403);
+
+  // 4. Cannot delete role while in use (409), rename updates agent.role_name live
+  const delBusy = await app.inject({ method: 'DELETE', url: `/api/roles/${customRoleId}` });
+  assert.equal(delBusy.status, 409);
+
+  const renameRole = await app.inject({
+    method: 'PATCH',
+    url: `/api/roles/${customRoleId}`,
+    headers: { 'Content-Type': 'application/json' },
+    body: { name: 'หัวหน้าเติมเครดิต' },
+  });
+  assert.equal(renameRole.status, 200);
+  const tonMe = (await app.inject({ method: 'GET', url: '/api/auth/me', headers: { Cookie: tonLogin.cookie } })).json();
+  assert.equal(tonMe.user.role_name, 'หัวหน้าเติมเครดิต');
+
+  // 5. Reassign agent_2 back to "พนักงาน" -> deletes custom role cleanly & restores 15h logout
+  const staffRole = rolesRes.json().roles.find((r) => r.name === 'พนักงาน');
+  await app.inject({
+    method: 'PATCH',
+    url: '/api/agents/agent_2',
+    headers: { 'Content-Type': 'application/json' },
+    body: { roleId: staffRole.id },
+  });
+  const delOk = await app.inject({ method: 'DELETE', url: `/api/roles/${customRoleId}` });
+  assert.equal(delOk.status, 200);
+});

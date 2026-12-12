@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { decryptSecret, encryptSecret } from '../services/crypto.service.js';
 import {
+  DEFAULT_WORKSPACE_ROLES,
+  deriveLegacyRoleFromPermissions,
   hashPassword,
   isManagerRole,
   isSuperAdminRole,
@@ -20,6 +22,34 @@ export function createRepository(db, encryptionKey) {
       .prepare('SELECT channel_id FROM agent_channel_permissions WHERE agent_id = ? ORDER BY channel_id ASC')
       .all(agentId)
       .map((r) => r.channel_id);
+  }
+
+  function ensureWorkspaceDefaultRoles(workspaceId = 'ws_default') {
+    const cnt = db.prepare('SELECT COUNT(*) AS cnt FROM workspace_roles WHERE workspace_id = ?').get(workspaceId)?.cnt || 0;
+    if (Number(cnt) > 0) return;
+    const nowIso = new Date().toISOString();
+    const ins = db.prepare(`
+      INSERT OR IGNORE INTO workspace_roles (id, workspace_id, name, color, permissions, sort_order, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    DEFAULT_WORKSPACE_ROLES.forEach((r, idx) => {
+      const roleId = `role_${workspaceId}_${r.key}`;
+      ins.run(roleId, workspaceId, r.name, r.color, JSON.stringify(r.permissions), idx + 1, nowIso);
+    });
+    db.prepare(`
+      UPDATE agents
+      SET role_id = CASE
+        WHEN role IN ('owner', 'admin') THEN ?
+        WHEN role = 'supervisor' THEN ?
+        ELSE ?
+      END
+      WHERE workspace_id = ? AND role != 'super_admin' AND (role_id IS NULL OR role_id = '')
+    `).run(
+      `role_${workspaceId}_owner`,
+      `role_${workspaceId}_supervisor`,
+      `role_${workspaceId}_agent`,
+      workspaceId
+    );
   }
 
   return {
@@ -247,9 +277,10 @@ export function createRepository(db, encryptionKey) {
     },
 
     listAgents(workspaceId = null) {
+      if (workspaceId) ensureWorkspaceDefaultRoles(workspaceId);
       const sql = workspaceId
-        ? 'SELECT id, workspace_id, display_name, email, role, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
-        : 'SELECT id, workspace_id, display_name, email, role, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
+        ? 'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
+        : 'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
       const rows = workspaceId ? db.prepare(sql).all(workspaceId) : db.prepare(sql).all();
       const deptRows = workspaceId
         ? db.prepare('SELECT workspace_id, name, color, permissions FROM workspace_departments WHERE workspace_id = ?').all(workspaceId)
@@ -257,25 +288,37 @@ export function createRepository(db, encryptionKey) {
       const deptMap = new Map(
         deptRows.map((d) => [`${d.workspace_id}::${String(d.name).trim().toLowerCase()}`, d])
       );
+      const roleRows = workspaceId
+        ? db.prepare('SELECT id, workspace_id, name, color, permissions FROM workspace_roles WHERE workspace_id = ?').all(workspaceId)
+        : db.prepare('SELECT id, workspace_id, name, color, permissions FROM workspace_roles').all();
+      const roleMap = new Map(roleRows.map((r) => [r.id, r]));
+
       return rows.map((a) => {
         const ownPerms = sanitizePermissions(safeJsonParse(a.permissions, {}));
         const deptEntry = a.department
           ? deptMap.get(`${a.workspace_id || 'ws_default'}::${String(a.department).trim().toLowerCase()}`)
           : null;
         const deptPerms = deptEntry ? sanitizePermissions(safeJsonParse(deptEntry.permissions, {})) : {};
+        const roleEntry = a.role_id ? roleMap.get(a.role_id) : null;
+        const customRolePerms = roleEntry ? sanitizePermissions(safeJsonParse(roleEntry.permissions, {})) : null;
+        const effectivePerms = resolveEffectivePermissions(a.role, ownPerms, deptPerms, customRolePerms);
+        const isSuper = isSuperAdminRole(a.role);
         return {
           ...a,
+          role_id: a.role_id || null,
+          role_name: isSuper ? 'Super Admin' : (roleEntry?.name || a.role),
+          role_color: isSuper ? '#7c3aed' : (roleEntry?.color || null),
           department: a.department || '',
           job_title: a.job_title || '',
           department_color: deptEntry?.color || null,
           custom_permissions: ownPerms,
-          permissions: resolveEffectivePermissions(a.role, ownPerms, deptPerms),
+          permissions: effectivePerms,
           is_active: Boolean(a.is_active),
           must_change_password: Boolean(a.must_change_password),
           totp_enabled: Boolean(a.totp_enabled),
           session_version: Number(a.session_version || 1),
-          is_super_admin: isSuperAdminRole(a.role),
-          is_manager: isManagerRole(a.role),
+          is_super_admin: isSuper,
+          is_manager: isSuper || Boolean(effectivePerms.can_manage_agents || effectivePerms.can_manage_channels || (!roleEntry && isManagerRole(a.role))),
           channel_ids: getAgentChannelIds(a.id),
         };
       });
@@ -283,30 +326,43 @@ export function createRepository(db, encryptionKey) {
 
     getAgentById(id) {
       const a = db
-        .prepare('SELECT id, workspace_id, display_name, email, role, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
+        .prepare('SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
         .get(id);
       if (!a) return null;
-      const ownPerms = sanitizePermissions(safeJsonParse(a.permissions, {}));
-      const deptEntry = a.department
+      ensureWorkspaceDefaultRoles(a.workspace_id || 'ws_default');
+      const fresh = db
+        .prepare('SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
+        .get(id);
+      const ownPerms = sanitizePermissions(safeJsonParse(fresh.permissions, {}));
+      const deptEntry = fresh.department
         ? db
             .prepare('SELECT color, permissions FROM workspace_departments WHERE workspace_id = ? AND LOWER(name) = LOWER(?) LIMIT 1')
-            .get(a.workspace_id || 'ws_default', String(a.department).trim())
+            .get(fresh.workspace_id || 'ws_default', String(fresh.department).trim())
         : null;
       const deptPerms = deptEntry ? sanitizePermissions(safeJsonParse(deptEntry.permissions, {})) : {};
+      const roleEntry = fresh.role_id
+        ? db.prepare('SELECT id, name, color, permissions FROM workspace_roles WHERE id = ?').get(fresh.role_id)
+        : null;
+      const customRolePerms = roleEntry ? sanitizePermissions(safeJsonParse(roleEntry.permissions, {})) : null;
+      const effectivePerms = resolveEffectivePermissions(fresh.role, ownPerms, deptPerms, customRolePerms);
+      const isSuper = isSuperAdminRole(fresh.role);
       return {
-        ...a,
-        department: a.department || '',
-        job_title: a.job_title || '',
+        ...fresh,
+        role_id: fresh.role_id || null,
+        role_name: isSuper ? 'Super Admin' : (roleEntry?.name || fresh.role),
+        role_color: isSuper ? '#7c3aed' : (roleEntry?.color || null),
+        department: fresh.department || '',
+        job_title: fresh.job_title || '',
         department_color: deptEntry?.color || null,
         custom_permissions: ownPerms,
-        permissions: resolveEffectivePermissions(a.role, ownPerms, deptPerms),
-        is_active: Boolean(a.is_active),
-        must_change_password: Boolean(a.must_change_password),
-        totp_enabled: Boolean(a.totp_enabled),
-        session_version: Number(a.session_version || 1),
-        is_super_admin: isSuperAdminRole(a.role),
-        is_manager: isManagerRole(a.role),
-        channel_ids: getAgentChannelIds(a.id),
+        permissions: effectivePerms,
+        is_active: Boolean(fresh.is_active),
+        must_change_password: Boolean(fresh.must_change_password),
+        totp_enabled: Boolean(fresh.totp_enabled),
+        session_version: Number(fresh.session_version || 1),
+        is_super_admin: isSuper,
+        is_manager: isSuper || Boolean(effectivePerms.can_manage_agents || effectivePerms.can_manage_channels || (!roleEntry && isManagerRole(fresh.role))),
+        channel_ids: getAgentChannelIds(fresh.id),
       };
     },
 
@@ -364,22 +420,47 @@ export function createRepository(db, encryptionKey) {
       email,
       password,
       role = 'agent',
+      roleId = null,
       department = '',
       jobTitle = '',
       permissions = {},
       avatarColor = '#2563eb',
       channelIds = [],
     }) {
+      ensureWorkspaceDefaultRoles(workspaceId);
       const cleanEmail = String(email || '').trim().toLowerCase();
       if (!displayName || !cleanEmail || !password) {
         const err = new Error('กรุณากรอกชื่อ อีเมล และรหัสผ่านให้ครบ');
         err.statusCode = 400;
         throw err;
       }
-      if (!['owner', 'admin', 'supervisor', 'agent'].includes(role)) {
-        const err = new Error('บทบาทไม่ถูกต้อง');
-        err.statusCode = 400;
-        throw err;
+      let resolvedRoleId = roleId || null;
+      let resolvedLegacyRole = role || 'agent';
+      if (resolvedRoleId) {
+        const customRole = db
+          .prepare('SELECT id, permissions FROM workspace_roles WHERE id = ? AND workspace_id = ?')
+          .get(resolvedRoleId, workspaceId);
+        if (!customRole) {
+          const err = new Error('ไม่พบ Role ที่เลือกในองค์กรนี้');
+          err.statusCode = 400;
+          throw err;
+        }
+        resolvedLegacyRole = deriveLegacyRoleFromPermissions(safeJsonParse(customRole.permissions, {}));
+      } else {
+        if (!['owner', 'admin', 'supervisor', 'agent'].includes(resolvedLegacyRole)) {
+          const err = new Error('บทบาทไม่ถูกต้อง');
+          err.statusCode = 400;
+          throw err;
+        }
+        const fallbackKey = ['owner', 'admin'].includes(resolvedLegacyRole)
+          ? 'owner'
+          : resolvedLegacyRole === 'supervisor'
+            ? 'supervisor'
+            : 'agent';
+        const fallbackRow = db
+          .prepare('SELECT id FROM workspace_roles WHERE id = ? AND workspace_id = ?')
+          .get(`role_${workspaceId}_${fallbackKey}`, workspaceId);
+        resolvedRoleId = fallbackRow?.id || null;
       }
       const ws = this.getWorkspaceById(workspaceId);
       if (ws) {
@@ -405,9 +486,9 @@ export function createRepository(db, encryptionKey) {
       try {
         const cleanPerms = JSON.stringify(sanitizePermissions(permissions));
         db.prepare(`
-          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, department, job_title, permissions, avatar_color, is_active)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, role, String(department || '').trim().slice(0, 80), String(jobTitle || '').trim().slice(0, 80), cleanPerms, avatarColor || '#2563eb');
+          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, role_id, department, job_title, permissions, avatar_color, is_active)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, resolvedLegacyRole, resolvedRoleId, String(department || '').trim().slice(0, 80), String(jobTitle || '').trim().slice(0, 80), cleanPerms, avatarColor || '#2563eb');
 
         if (Array.isArray(channelIds) && channelIds.length > 0) {
           const validCh = db.prepare('SELECT id FROM channels WHERE id = ? AND workspace_id = ?');
@@ -427,7 +508,7 @@ export function createRepository(db, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    updateAgent(agentId, { displayName, role, department, jobTitle, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+    updateAgent(agentId, { displayName, role, roleId, department, jobTitle, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existing = db.prepare('SELECT id, workspace_id, role FROM agents WHERE id = ?').get(agentId);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
@@ -441,7 +522,18 @@ export function createRepository(db, encryptionKey) {
         if (typeof displayName === 'string' && displayName.trim()) {
           db.prepare('UPDATE agents SET display_name = ? WHERE id = ?').run(displayName.trim(), agentId);
         }
-        if (role && ['owner', 'admin', 'supervisor', 'agent'].includes(role) && existing.role !== 'super_admin') {
+        if (roleId && existing.role !== 'super_admin') {
+          const customRole = db
+            .prepare('SELECT id, permissions FROM workspace_roles WHERE id = ? AND workspace_id = ?')
+            .get(roleId, existing.workspace_id);
+          if (!customRole) {
+            const err = new Error('ไม่พบ Role ที่เลือกในองค์กรนี้');
+            err.statusCode = 400;
+            throw err;
+          }
+          const derivedLegacy = deriveLegacyRoleFromPermissions(safeJsonParse(customRole.permissions, {}));
+          db.prepare('UPDATE agents SET role_id = ?, role = ? WHERE id = ?').run(roleId, derivedLegacy, agentId);
+        } else if (role && ['owner', 'admin', 'supervisor', 'agent'].includes(role) && existing.role !== 'super_admin') {
           db.prepare('UPDATE agents SET role = ? WHERE id = ?').run(role, agentId);
         }
         if (typeof department === 'string') {
@@ -2157,6 +2249,122 @@ export function createRepository(db, encryptionKey) {
         db.exec('ROLLBACK');
         throw err;
       }
+      return { deleted: true, id };
+    },
+
+    // =========================================================================
+    // CUSTOM WORKSPACE ROLES (Tier 1 & Tier 2 — Create, Rename, Configure Perms)
+    // =========================================================================
+    listRoles(workspaceId = 'ws_default') {
+      ensureWorkspaceDefaultRoles(workspaceId);
+      const rows = db.prepare(`
+        SELECT * FROM workspace_roles
+        WHERE workspace_id = ?
+        ORDER BY sort_order ASC, created_at ASC, name ASC
+      `).all(workspaceId);
+      const agents = db.prepare("SELECT id, display_name, role_id FROM agents WHERE workspace_id = ? AND role != 'super_admin'").all(workspaceId);
+      return rows.map((row) => {
+        const members = agents.filter((a) => a.role_id === row.id);
+        return {
+          ...row,
+          permissions: sanitizePermissions(safeJsonParse(row.permissions, {})),
+          member_count: members.length,
+          member_ids: members.map((m) => m.id),
+          member_names: members.map((m) => m.display_name),
+        };
+      });
+    },
+
+    createRole({ workspaceId = 'ws_default', name, color = '#475569', permissions = {} }) {
+      ensureWorkspaceDefaultRoles(workspaceId);
+      const cleanName = String(name || '').trim().slice(0, 60);
+      if (!cleanName) {
+        const err = new Error('กรุณากรอกชื่อ Role');
+        err.statusCode = 400;
+        throw err;
+      }
+      const dup = db
+        .prepare('SELECT id FROM workspace_roles WHERE workspace_id = ? AND LOWER(name) = LOWER(?)')
+        .get(workspaceId, cleanName);
+      if (dup) {
+        const err = new Error(`มี Role ชื่อ "${cleanName}" อยู่ในองค์กรนี้แล้ว`);
+        err.statusCode = 409;
+        throw err;
+      }
+      const cleanColor = /^#[0-9a-fA-F]{6}$/.test(String(color || '').trim())
+        ? String(color).trim().toLowerCase()
+        : '#475569';
+      const id = `role_${crypto.randomBytes(4).toString('hex')}`;
+      const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM workspace_roles WHERE workspace_id = ?').get(workspaceId)?.m || 0;
+      db.prepare(`
+        INSERT INTO workspace_roles (id, workspace_id, name, color, permissions, sort_order, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(id, workspaceId, cleanName, cleanColor, JSON.stringify(sanitizePermissions(permissions)), Number(maxOrder) + 1, new Date().toISOString());
+      return this.listRoles(workspaceId).find((r) => r.id === id) || null;
+    },
+
+    updateRole(id, { name, color, permissions }, { workspaceId = null } = {}) {
+      const existing = db.prepare('SELECT * FROM workspace_roles WHERE id = ?').get(id);
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์แก้ไข Role นอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      const targetName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 60) : existing.name;
+      if (targetName.toLowerCase() !== String(existing.name).toLowerCase()) {
+        const dup = db
+          .prepare('SELECT id FROM workspace_roles WHERE workspace_id = ? AND LOWER(name) = LOWER(?) AND id != ?')
+          .get(existing.workspace_id, targetName, id);
+        if (dup) {
+          const err = new Error(`มี Role ชื่อ "${targetName}" อยู่ในองค์กรนี้แล้ว`);
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (targetName !== existing.name) {
+          db.prepare('UPDATE workspace_roles SET name = ? WHERE id = ?').run(targetName, id);
+        }
+        if (typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color.trim())) {
+          db.prepare('UPDATE workspace_roles SET color = ? WHERE id = ?').run(color.trim().toLowerCase(), id);
+        }
+        if (permissions && typeof permissions === 'object') {
+          const cleanPerms = sanitizePermissions(permissions);
+          db.prepare('UPDATE workspace_roles SET permissions = ? WHERE id = ?').run(JSON.stringify(cleanPerms), id);
+          const derivedLegacy = deriveLegacyRoleFromPermissions(cleanPerms);
+          db.prepare("UPDATE agents SET role = ? WHERE role_id = ? AND role != 'super_admin'").run(derivedLegacy, id);
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return this.listRoles(existing.workspace_id).find((r) => r.id === id) || null;
+    },
+
+    deleteRole(id, { workspaceId = null } = {}) {
+      const existing = db.prepare('SELECT * FROM workspace_roles WHERE id = ?').get(id);
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์ลบ Role นอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      const totalRoles = db.prepare('SELECT COUNT(*) AS cnt FROM workspace_roles WHERE workspace_id = ?').get(existing.workspace_id)?.cnt || 0;
+      if (Number(totalRoles) <= 1) {
+        const err = new Error('ต้องมี Role อย่างน้อย 1 รายการในองค์กร');
+        err.statusCode = 400;
+        throw err;
+      }
+      const inUse = db.prepare("SELECT COUNT(*) AS cnt FROM agents WHERE role_id = ? AND role != 'super_admin'").get(id)?.cnt || 0;
+      if (Number(inUse) > 0) {
+        const err = new Error(`ไม่สามารถลบ Role "${existing.name}" ได้ เนื่องจากยังมีพนักงานใช้งานอยู่ ${inUse} คน กรุณาเปลี่ยน Role ให้พนักงานก่อน`);
+        err.statusCode = 409;
+        throw err;
+      }
+      db.prepare('DELETE FROM workspace_roles WHERE id = ?').run(id);
       return { deleted: true, id };
     },
   };

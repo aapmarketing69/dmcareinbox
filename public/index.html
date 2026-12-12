@@ -873,7 +873,10 @@
 
       <div class="team-board-tabs" role="tablist">
         <button type="button" id="agTabStaffBtn" class="team-tab-btn active" data-ag-tab="staff">
-          👤 พนักงาน &amp; สิทธิ์
+          👤 พนักงาน
+        </button>
+        <button type="button" id="agTabRolesBtn" class="team-tab-btn" data-ag-tab="roles">
+          🛡 จัดการ Role <span id="agTabRolesCount" class="tab-count">3</span>
         </button>
         <button type="button" id="agTabDeptsBtn" class="team-tab-btn" data-ag-tab="departments">
           🏢 จัดการฝ่าย / แผนก <span id="agTabDeptsCount" class="tab-count">0</span>
@@ -922,13 +925,8 @@
               <input id="agPasswordInput" type="password" class="text-input" placeholder="••••••" />
             </label>
             <label class="field-group">
-              <span>ระดับสิทธิ์ระบบ (Role)</span>
-              <select id="agRoleSelect" class="select-input">
-                <option value="agent">Agent (กำหนดสิทธิ์เอง + แยกร้าน)</option>
-                <option value="supervisor">Supervisor (หัวหน้าทีม · สิทธิ์ครบ)</option>
-                <option value="admin">Admin (ผู้ดูแล · สิทธิ์ครบ)</option>
-                <option value="owner">Owner (เจ้าของร้าน · สิทธิ์เต็มองค์กร)</option>
-              </select>
+              <span>🛡 บทบาท (Role — สร้าง/แก้ชื่อได้ในแท็บ "จัดการ Role")</span>
+              <select id="agRoleSelect" class="select-input"></select>
             </label>
           </div>
 
@@ -951,7 +949,42 @@
         <div id="agentsListContainer" class="qr-manage-list"></div>
       </div>
 
-      <!-- Tab 2: Custom Departments & Department Permissions (Tier 2+) -->
+      <!-- Tab 2: Custom Workspace Roles (Tier 1 & Tier 2) -->
+      <div id="agRolesPanel" class="team-tab-panel hidden">
+        <div class="camp-top-bar">
+          <span style="font-size:12.5px;color:#64748b;">สร้าง Role ใหม่ เปลี่ยนชื่อ เลือกสี และติ๊กกำหนดสิทธิ์แต่ละข้อได้อิสระ (เช่น เจ้าของ, หัวหน้า, พนักงาน)</span>
+          <button type="button" id="openNewRoleFormBtn" class="btn btn-primary compact">+ สร้าง Role ใหม่</button>
+        </div>
+
+        <form id="roleEditorForm" class="new-camp-box hidden">
+          <strong id="roleEditorTitle" style="font-size:13px;">สร้าง Role ใหม่</strong>
+          <div class="agent-form-grid">
+            <label class="field-group" style="grid-column:1 / -1;">
+              <span>ชื่อ Role (ตั้งชื่อเองได้อิสระ)</span>
+              <input id="roleNameInput" type="text" class="text-input" placeholder="เช่น เจ้าของ, หัวหน้า, พนักงาน, ฝ่ายเติมเครดิต, หัวหน้ากะดึก" maxlength="60" required />
+            </label>
+            <div class="field-group" style="grid-column:1 / -1;">
+              <span>🎨 สีป้าย Role</span>
+              <input id="roleColorInput" type="hidden" value="#475569" />
+              <div id="roleColorPalette" class="shop-color-picker"></div>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <span>🔐 กำหนดสิทธิ์ของ Role นี้ (ติ๊กเปิด/ปิดได้ทุกข้อ):</span>
+            <div id="rolePermCheckboxes" class="perm-checkbox-grid"></div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" id="cancelRoleEditorBtn" class="btn btn-secondary compact">ยกเลิก</button>
+            <button type="submit" class="btn btn-primary compact">บันทึก Role</button>
+          </div>
+        </form>
+
+        <div id="rolesListContainer" class="qr-manage-list"></div>
+      </div>
+
+      <!-- Tab 3: Custom Departments & Department Permissions (Tier 2+) -->
       <div id="agDeptsPanel" class="team-tab-panel hidden">
         <div class="camp-top-bar">
           <span style="font-size:12.5px;color:#64748b;">สร้างฝ่าย ตั้งชื่อเอง กำหนดสิทธิ์เริ่มต้นของฝ่าย และติ๊กเลือกพนักงานเข้าฝ่ายได้เลย</span>

@@ -264,7 +264,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
         await repo.recordAgentLogin(rawAgent.id);
         const updatedUser = await repo.getAgentById(rawAgent.id);
-        const ttlMs = getSessionTtlMs(updatedUser.role, config);
+        const ttlMs = getSessionTtlMs(updatedUser, config);
         const token = createSessionToken(updatedUser, config, { activeWorkspaceId: updatedUser.workspace_id, ttlMs });
         return sendJson(
           res,
@@ -321,7 +321,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
         await repo.recordAgentLogin(secrets.id);
         const updatedUser = await repo.getAgentById(secrets.id);
-        const ttlMs = getSessionTtlMs(updatedUser.role, config);
+        const ttlMs = getSessionTtlMs(updatedUser, config);
         const token = createSessionToken(updatedUser, config, { activeWorkspaceId: updatedUser.workspace_id, ttlMs });
         return sendJson(
           res,
@@ -453,7 +453,15 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       }
 
       const workspaceId = activeWorkspaceId || 'ws_default';
-      const allowedChannelIds = authUser.is_manager ? null : authUser.channel_ids;
+      const hasPerm = (permKey) => Boolean(authUser.is_super_admin || authUser.permissions?.[permKey]);
+      const assertPerm = (permKey, msg = 'คุณไม่มีสิทธิ์ใช้งานฟังก์ชันนี้ กรุณาติดต่อหัวหน้าทีม') => {
+        if (!hasPerm(permKey)) {
+          const err = new Error(msg);
+          err.statusCode = 403;
+          throw err;
+        }
+      };
+      const allowedChannelIds = hasPerm('can_see_all_channels') ? null : authUser.channel_ids;
 
       const assertSuperAdmin = () => {
         if (!authUser.is_super_admin) {
@@ -465,14 +473,6 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       const assertManager = () => {
         if (!authUser.is_manager) {
           const err = new Error('ต้องใช้สิทธิ์ Owner / Supervisor เท่านั้น');
-          err.statusCode = 403;
-          throw err;
-        }
-      };
-      const hasPerm = (permKey) => Boolean(authUser.is_manager || authUser.permissions?.[permKey]);
-      const assertPerm = (permKey, msg = 'คุณไม่มีสิทธิ์ใช้งานฟังก์ชันนี้ กรุณาติดต่อหัวหน้าทีม') => {
-        if (!hasPerm(permKey)) {
-          const err = new Error(msg);
           err.statusCode = 403;
           throw err;
         }
@@ -585,6 +585,46 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         return sendJson(res, 200, dashboard);
       }
 
+      // --- Custom Workspace Roles (Tier 1 & Tier 2 — Create, Rename, Configure Perms) ---
+      if (method === 'GET' && pathname === '/api/roles') {
+        return sendJson(res, 200, { roles: await repo.listRoles(workspaceId) });
+      }
+
+      if (method === 'POST' && pathname === '/api/roles') {
+        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและ Role');
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const created = await repo.createRole({
+          workspaceId,
+          name: body.name,
+          color: body.color,
+          permissions: body.permissions || {},
+        });
+        sseHub.broadcast('roles:updated', { roles: await repo.listRoles(workspaceId) }, { workspaceId });
+        return sendJson(res, 201, { role: created });
+      }
+
+      const roleItemMatch = pathname.match(/^\/api\/roles\/([a-zA-Z0-9_-]+)$/);
+      if (method === 'PATCH' && roleItemMatch) {
+        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและ Role');
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const updated = await repo.updateRole(
+          roleItemMatch[1],
+          { name: body.name, color: body.color, permissions: body.permissions },
+          { workspaceId }
+        );
+        if (!updated) return sendJson(res, 404, { error: 'ไม่พบ Role นี้' });
+        sseHub.broadcast('roles:updated', { roles: await repo.listRoles(workspaceId) }, { workspaceId });
+        return sendJson(res, 200, { role: updated });
+      }
+
+      if (method === 'DELETE' && roleItemMatch) {
+        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและ Role');
+        const deleted = await repo.deleteRole(roleItemMatch[1], { workspaceId });
+        if (!deleted) return sendJson(res, 404, { error: 'ไม่พบ Role นี้' });
+        sseHub.broadcast('roles:updated', { roles: await repo.listRoles(workspaceId) }, { workspaceId });
+        return sendJson(res, 200, deleted);
+      }
+
       // --- Custom Workspace Departments (Tier 2+ or can_manage_agents) ---
       if (method === 'GET' && pathname === '/api/departments') {
         return sendJson(res, 200, { departments: await repo.listDepartments(workspaceId) });
@@ -658,6 +698,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           email: body.email,
           password: body.password,
           role: body.role || 'agent',
+          roleId: body.roleId || null,
           department: body.department || '',
           jobTitle: body.jobTitle || '',
           permissions: body.permissions || {},
@@ -679,6 +720,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           {
             displayName: body.displayName,
             role: body.role,
+            roleId: body.roleId,
             department: body.department,
             jobTitle: body.jobTitle,
             permissions: body.permissions,
@@ -769,6 +811,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           storageProvider: uploadService.storageProvider,
           channels: await repo.listChannelsWithStats(allowedChannelIds, workspaceId),
           agents: await repo.listAgents(workspaceId),
+          roles: await repo.listRoles(workspaceId),
           departments: await repo.listDepartments(workspaceId),
           quickReplies: await repo.listQuickReplies(null, workspaceId),
           customStickers: await repo.listCustomStickers(workspaceId),
