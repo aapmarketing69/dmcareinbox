@@ -191,7 +191,21 @@ export function createRepository(db, encryptionKey) {
       };
     },
 
-    updateWorkspace(id, { name, planCode, maxChannels, maxAgents, aiEnabled, isActive, expiresAt, extendDays, contactNotes }) {
+    updateWorkspace(id, {
+      name,
+      planCode,
+      maxChannels,
+      maxAgents,
+      aiEnabled,
+      sessionTtlHours,
+      require2faOnboarding,
+      ownerName,
+      ownerEmail,
+      isActive,
+      expiresAt,
+      extendDays,
+      contactNotes,
+    }) {
       const existing = this.getWorkspaceById(id);
       if (!existing) return null;
 
@@ -210,6 +224,13 @@ export function createRepository(db, encryptionKey) {
       if (typeof aiEnabled === 'boolean') {
         db.prepare('UPDATE workspaces SET ai_enabled = ? WHERE id = ?').run(aiEnabled ? 1 : 0, id);
       }
+      if (sessionTtlHours !== undefined && sessionTtlHours !== null && Number.isFinite(Number(sessionTtlHours))) {
+        const clampedHours = Math.max(1, Math.min(72, Math.round(Number(sessionTtlHours))));
+        db.prepare('UPDATE workspaces SET session_ttl_hours = ? WHERE id = ?').run(clampedHours, id);
+      }
+      if (typeof require2faOnboarding === 'boolean') {
+        db.prepare('UPDATE workspaces SET require_2fa_onboarding = ? WHERE id = ?').run(require2faOnboarding ? 1 : 0, id);
+      }
       if (typeof isActive === 'boolean') {
         if (id === 'ws_default' && !isActive) {
           const err = new Error('ไม่สามารถระงับองค์กรหลักของระบบได้');
@@ -220,6 +241,32 @@ export function createRepository(db, encryptionKey) {
       }
       if (typeof contactNotes === 'string') {
         db.prepare('UPDATE workspaces SET contact_notes = ? WHERE id = ?').run(contactNotes.trim(), id);
+      }
+      if ((typeof ownerName === 'string' && ownerName.trim()) || (typeof ownerEmail === 'string' && ownerEmail.trim())) {
+        const owner = db.prepare(`
+          SELECT id, display_name, email
+          FROM agents
+          WHERE workspace_id = ?
+          ORDER BY (role = 'super_admin') DESC, (role = 'owner') DESC, (role = 'supervisor') DESC, id ASC
+          LIMIT 1
+        `).get(id);
+        if (owner) {
+          if (typeof ownerEmail === 'string' && ownerEmail.trim()) {
+            const cleanEmail = ownerEmail.trim().toLowerCase();
+            if (cleanEmail !== String(owner.email || '').toLowerCase()) {
+              const dup = db.prepare('SELECT id FROM agents WHERE LOWER(email) = ? AND id != ?').get(cleanEmail, owner.id);
+              if (dup) {
+                const err = new Error('อีเมลเจ้าของบัญชีนี้ถูกใช้งานโดยบัญชีอื่นแล้ว');
+                err.statusCode = 409;
+                throw err;
+              }
+              db.prepare('UPDATE agents SET email = ? WHERE id = ?').run(cleanEmail, owner.id);
+            }
+          }
+          if (typeof ownerName === 'string' && ownerName.trim()) {
+            db.prepare('UPDATE agents SET display_name = ? WHERE id = ?').run(ownerName.trim(), owner.id);
+          }
+        }
       }
       if (extendDays !== undefined && Number(extendDays) > 0) {
         const baseMs = existing.expires_at && Date.parse(existing.expires_at) > Date.now()
@@ -486,11 +533,13 @@ export function createRepository(db, encryptionKey) {
 
       db.exec('BEGIN IMMEDIATE');
       try {
+        const wsForPolicy = this.getWorkspaceById(workspaceId);
+        const require2faFlag = wsForPolicy?.require_2fa_onboarding === false ? 0 : 1;
         const cleanPerms = JSON.stringify(sanitizePermissions(permissions));
         db.prepare(`
           INSERT INTO agents (id, workspace_id, display_name, email, password_hash, must_change_password, must_setup_2fa, role, role_id, department, job_title, permissions, avatar_color, is_active)
-          VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, 1)
-        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, resolvedLegacyRole, resolvedRoleId, String(department || '').trim().slice(0, 80), String(jobTitle || '').trim().slice(0, 80), cleanPerms, avatarColor || '#2563eb');
+          VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 1)
+        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, require2faFlag, resolvedLegacyRole, resolvedRoleId, String(department || '').trim().slice(0, 80), String(jobTitle || '').trim().slice(0, 80), cleanPerms, avatarColor || '#2563eb');
 
         if (Array.isArray(channelIds) && channelIds.length > 0) {
           const validCh = db.prepare('SELECT id FROM channels WHERE id = ? AND workspace_id = ?');

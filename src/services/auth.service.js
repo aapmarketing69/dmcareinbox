@@ -5,7 +5,11 @@ export const SESSION_COOKIE_NAME = 'dmcare_session';
 export const LEGACY_SESSION_COOKIE_NAME = 'omnichat_session';
 export const MANDATORY_SESSION_TTL_MS = 15 * 60 * 60 * 1000; // Mandatory 15-hour auto-logout for all accounts
 
-export function getSessionTtlMs(_roleOrAgent, config = {}) {
+export function getSessionTtlMs(_roleOrAgent, config = {}, workspace = null) {
+  const wsHours = Number(workspace?.session_ttl_hours || 0);
+  if (Number.isFinite(wsHours) && wsHours >= 1 && wsHours <= 72) {
+    return Math.round(wsHours * 60 * 60 * 1000);
+  }
   const customHours = Number(
     config.sessionHours ||
       config.agentSessionHours ||

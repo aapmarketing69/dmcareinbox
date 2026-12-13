@@ -31,6 +31,8 @@ const PG_SCHEMA_STATEMENTS = [
     max_channels INTEGER NOT NULL DEFAULT 10,
     max_agents INTEGER NOT NULL DEFAULT 10,
     ai_enabled INTEGER NOT NULL DEFAULT 1,
+    session_ttl_hours INTEGER NOT NULL DEFAULT 15,
+    require_2fa_onboarding INTEGER NOT NULL DEFAULT 1,
     is_active INTEGER NOT NULL DEFAULT 1,
     expires_at TEXT,
     contact_notes TEXT NOT NULL DEFAULT '',
@@ -266,6 +268,8 @@ const PG_SCHEMA_STATEMENTS = [
 
 const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS contact_notes TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS session_ttl_hours INTEGER NOT NULL DEFAULT 15`,
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS require_2fa_onboarding INTEGER NOT NULL DEFAULT 1`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS must_setup_2fa INTEGER NOT NULL DEFAULT 0`,
@@ -629,7 +633,21 @@ export function createPgRepository(pool, encryptionKey) {
       };
     },
 
-    async updateWorkspace(id, { name, planCode, maxChannels, maxAgents, aiEnabled, isActive, expiresAt, extendDays, contactNotes }) {
+    async updateWorkspace(id, {
+      name,
+      planCode,
+      maxChannels,
+      maxAgents,
+      aiEnabled,
+      sessionTtlHours,
+      require2faOnboarding,
+      ownerName,
+      ownerEmail,
+      isActive,
+      expiresAt,
+      extendDays,
+      contactNotes,
+    }) {
       const existing = await this.getWorkspaceById(id);
       if (!existing) return null;
 
@@ -648,6 +666,13 @@ export function createPgRepository(pool, encryptionKey) {
       if (typeof aiEnabled === 'boolean') {
         await pool.query('UPDATE workspaces SET ai_enabled = $1 WHERE id = $2', [aiEnabled ? 1 : 0, id]);
       }
+      if (sessionTtlHours !== undefined && sessionTtlHours !== null && Number.isFinite(Number(sessionTtlHours))) {
+        const clampedHours = Math.max(1, Math.min(72, Math.round(Number(sessionTtlHours))));
+        await pool.query('UPDATE workspaces SET session_ttl_hours = $1 WHERE id = $2', [clampedHours, id]);
+      }
+      if (typeof require2faOnboarding === 'boolean') {
+        await pool.query('UPDATE workspaces SET require_2fa_onboarding = $1 WHERE id = $2', [require2faOnboarding ? 1 : 0, id]);
+      }
       if (typeof isActive === 'boolean') {
         if (id === 'ws_default' && !isActive) {
           const err = new Error('ไม่สามารถระงับองค์กรหลักของระบบได้');
@@ -658,6 +683,34 @@ export function createPgRepository(pool, encryptionKey) {
       }
       if (typeof contactNotes === 'string') {
         await pool.query('UPDATE workspaces SET contact_notes = $1 WHERE id = $2', [contactNotes.trim(), id]);
+      }
+      if ((typeof ownerName === 'string' && ownerName.trim()) || (typeof ownerEmail === 'string' && ownerEmail.trim())) {
+        const ownerRes = await pool.query(
+          `SELECT id, display_name, email
+           FROM agents
+           WHERE workspace_id = $1
+           ORDER BY (role = 'super_admin') DESC, (role = 'owner') DESC, (role = 'supervisor') DESC, id ASC
+           LIMIT 1`,
+          [id]
+        );
+        const owner = ownerRes.rows[0];
+        if (owner) {
+          if (typeof ownerEmail === 'string' && ownerEmail.trim()) {
+            const cleanEmail = ownerEmail.trim().toLowerCase();
+            if (cleanEmail !== String(owner.email || '').toLowerCase()) {
+              const dup = await pool.query('SELECT id FROM agents WHERE LOWER(email) = $1 AND id != $2', [cleanEmail, owner.id]);
+              if (dup.rows.length > 0) {
+                const err = new Error('อีเมลเจ้าของบัญชีนี้ถูกใช้งานโดยบัญชีอื่นแล้ว');
+                err.statusCode = 409;
+                throw err;
+              }
+              await pool.query('UPDATE agents SET email = $1 WHERE id = $2', [cleanEmail, owner.id]);
+            }
+          }
+          if (typeof ownerName === 'string' && ownerName.trim()) {
+            await pool.query('UPDATE agents SET display_name = $1 WHERE id = $2', [ownerName.trim(), owner.id]);
+          }
+        }
       }
       if (extendDays !== undefined && Number(extendDays) > 0) {
         const baseMs = existing.expires_at && Date.parse(existing.expires_at) > Date.now()
@@ -950,15 +1003,18 @@ export function createPgRepository(pool, encryptionKey) {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
+        const wsForPolicy = await this.getWorkspaceById(workspaceId);
+        const require2faFlag = wsForPolicy?.require_2fa_onboarding === false ? 0 : 1;
         await client.query(
           `INSERT INTO agents (id, workspace_id, display_name, email, password_hash, must_change_password, must_setup_2fa, role, role_id, department, job_title, permissions, avatar_color, is_active)
-           VALUES ($1, $2, $3, $4, $5, 1, 1, $6, $7, $8, $9, $10, $11, 1)`,
+           VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, $10, $11, $12, 1)`,
           [
             id,
             workspaceId,
             displayName.trim(),
             cleanEmail,
             pwHash,
+            require2faFlag,
             resolvedLegacyRole,
             resolvedRoleId,
             String(department || '').trim().slice(0, 80),

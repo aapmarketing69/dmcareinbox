@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS workspaces (
   max_channels INTEGER NOT NULL DEFAULT 10,
   max_agents INTEGER NOT NULL DEFAULT 10,
   ai_enabled INTEGER NOT NULL DEFAULT 1,
+  session_ttl_hours INTEGER NOT NULL DEFAULT 15,
+  require_2fa_onboarding INTEGER NOT NULL DEFAULT 1,
   is_active INTEGER NOT NULL DEFAULT 1,
   expires_at TEXT,
   contact_notes TEXT NOT NULL DEFAULT '',
@@ -313,6 +315,12 @@ function ensureWorkspaceSchemaAndSeed(db) {
   const wsCols = db.prepare('PRAGMA table_info(workspaces)').all().map((c) => c.name);
   if (!wsCols.includes('contact_notes')) {
     db.exec("ALTER TABLE workspaces ADD COLUMN contact_notes TEXT NOT NULL DEFAULT ''");
+  }
+  if (!wsCols.includes('session_ttl_hours')) {
+    db.exec('ALTER TABLE workspaces ADD COLUMN session_ttl_hours INTEGER NOT NULL DEFAULT 15');
+  }
+  if (!wsCols.includes('require_2fa_onboarding')) {
+    db.exec('ALTER TABLE workspaces ADD COLUMN require_2fa_onboarding INTEGER NOT NULL DEFAULT 1');
   }
 
   db.prepare(`

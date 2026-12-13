@@ -1354,12 +1354,20 @@
         </div>
       </form>
 
-      <form id="editWorkspaceForm" class="new-camp-box hidden">
-        <strong id="editWsHeading" style="font-size:13px;">แก้ไขแพ็กเกจองค์กร</strong>
+      <form id="editWorkspaceForm" class="new-camp-box ch-edit-card hidden">
+        <strong id="editWsHeading" style="font-size:13.5px;color:#0f172a;">⚙ ตั้งค่าองค์กร</strong>
         <div class="saas-form-grid">
           <label class="field-group">
             <span>ชื่อองค์กร</span>
             <input id="editWsName" type="text" class="text-input" required />
+          </label>
+          <label class="field-group">
+            <span>ชื่อเจ้าของบัญชี (Owner)</span>
+            <input id="editWsOwnerName" type="text" class="text-input" placeholder="ชื่อผู้ดูแลหลักขององค์กร" />
+          </label>
+          <label class="field-group">
+            <span>อีเมล Login ของ Owner</span>
+            <input id="editWsOwnerEmail" type="email" class="text-input" placeholder="owner@company.com" />
           </label>
           <label class="field-group">
             <span>แพ็กเกจ</span>
@@ -1370,8 +1378,12 @@
             </select>
           </label>
           <label class="field-group">
-            <span>วันหมดอายุ (ปล่อยว่าง = ไม่หมดอายุ)</span>
+            <span>วันหมดอายุ (ปล่อยว่าง = ไม่จำกัดวัน)</span>
             <input id="editWsExpires" type="date" class="text-input" />
+          </label>
+          <label class="field-group">
+            <span>⏰ ล็อกเอาต์อัตโนมัติ (ชม.)</span>
+            <input id="editWsSessionHours" type="number" min="1" max="72" value="15" class="text-input" required />
           </label>
           <label class="field-group">
             <span>จำนวนร้านสูงสุด</span>
@@ -1381,21 +1393,25 @@
             <span>จำนวนแอดมินสูงสุด</span>
             <input id="editWsMaxAgents" type="number" min="1" max="500" class="text-input" required />
           </label>
-          <label class="field-group" style="justify-content:center;">
-            <span>ฟีเจอร์ AI Pro</span>
-            <label style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:12.5px;cursor:pointer;margin-top:4px;">
+          <div class="field-group" style="justify-content:center;gap:6px;">
+            <span>ฟีเจอร์ &amp; ความปลอดภัย</span>
+            <label style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:12px;cursor:pointer;">
               <input id="editWsAiEnabled" type="checkbox" />
-              เปิดใช้ AI ตรวจหลักฐาน
+              🤖 เปิดใช้ AI ตรวจหลักฐาน
             </label>
-          </label>
+            <label style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:12px;cursor:pointer;">
+              <input id="editWsRequire2fa" type="checkbox" checked />
+              🛡 บังคับตั้งค่า 2FA ครั้งแรก
+            </label>
+          </div>
         </div>
         <label class="field-group">
           <span>ข้อมูลติดต่อลูกค้า / โน้ตบิล</span>
           <input id="editWsContactNotes" type="text" class="text-input" placeholder="เบอร์โทร / LINE / หมายเหตุรอบบิล..." />
         </label>
-        <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
           <button type="button" id="cancelEditWsBtn" class="btn btn-secondary compact">ยกเลิก</button>
-          <button type="submit" class="btn btn-primary compact">บันทึกแพ็กเกจ</button>
+          <button type="submit" class="btn btn-primary compact">บันทึกการตั้งค่าองค์กร</button>
         </div>
       </form>
 

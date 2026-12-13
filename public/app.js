@@ -404,11 +404,15 @@ const els = {
   editWorkspaceForm: document.getElementById('editWorkspaceForm'),
   editWsHeading: document.getElementById('editWsHeading'),
   editWsName: document.getElementById('editWsName'),
+  editWsOwnerName: document.getElementById('editWsOwnerName'),
+  editWsOwnerEmail: document.getElementById('editWsOwnerEmail'),
   editWsPlan: document.getElementById('editWsPlan'),
   editWsExpires: document.getElementById('editWsExpires'),
+  editWsSessionHours: document.getElementById('editWsSessionHours'),
   editWsMaxChannels: document.getElementById('editWsMaxChannels'),
   editWsMaxAgents: document.getElementById('editWsMaxAgents'),
   editWsAiEnabled: document.getElementById('editWsAiEnabled'),
+  editWsRequire2fa: document.getElementById('editWsRequire2fa'),
   editWsContactNotes: document.getElementById('editWsContactNotes'),
   cancelEditWsBtn: document.getElementById('cancelEditWsBtn'),
   saasCredsBanner: document.getElementById('saasCredsBanner'),
@@ -2645,14 +2649,19 @@ function openWorkspaceEditor(ws) {
   state.editingWorkspaceId = ws.id;
   els.newWorkspaceForm.classList.add('hidden');
   els.editWorkspaceForm.classList.remove('hidden');
-  els.editWsHeading.textContent = `แก้ไขแพ็กเกจ: ${ws.name}`;
+  els.editWsHeading.textContent = `⚙ ตั้งค่าองค์กร: ${ws.name}`;
   els.editWsName.value = ws.name;
+  if (els.editWsOwnerName) els.editWsOwnerName.value = ws.owner_name && ws.owner_name !== '-' ? ws.owner_name : '';
+  if (els.editWsOwnerEmail) els.editWsOwnerEmail.value = ws.owner_email && ws.owner_email !== '-' ? ws.owner_email : '';
   els.editWsPlan.value = ws.plan_code || 'starter';
   els.editWsExpires.value = ws.expires_at ? String(ws.expires_at).slice(0, 10) : '';
+  if (els.editWsSessionHours) els.editWsSessionHours.value = String(ws.session_ttl_hours ?? 15);
   els.editWsMaxChannels.value = String(ws.max_channels ?? 5);
   els.editWsMaxAgents.value = String(ws.max_agents ?? 5);
   els.editWsAiEnabled.checked = Boolean(ws.ai_enabled);
+  if (els.editWsRequire2fa) els.editWsRequire2fa.checked = ws.require_2fa_onboarding !== false;
   els.editWsContactNotes.value = ws.contact_notes || '';
+  els.editWorkspaceForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function renderSaasAdminOverview(data) {
@@ -2689,7 +2698,8 @@ function renderSaasAdminOverview(data) {
     const sub = document.createElement('div');
     sub.className = 'qr-manage-text';
     const expText = ws.expires_at ? ` · หมดอายุ ${String(ws.expires_at).slice(0, 10)}` : ' · ไม่จำกัดวัน';
-    sub.textContent = `Owner: ${ws.owner_name} (${ws.owner_email}) · ร้าน ${ws.channel_count}/${ws.max_channels} · แอดมิน ${ws.agent_count}/${ws.max_agents} · ข้อความเดือนนี้ ${ws.messages_this_month.toLocaleString()}${expText}`;
+    const secText = ` · ⏰ ${ws.session_ttl_hours ?? 15} ชม. · ${ws.require_2fa_onboarding === false ? '2FA อิสระ' : '🛡 บังคับ 2FA'}`;
+    sub.textContent = `Owner: ${ws.owner_name} (${ws.owner_email}) · ร้าน ${ws.channel_count}/${ws.max_channels} · แอดมิน ${ws.agent_count}/${ws.max_agents} · ข้อความเดือนนี้ ${ws.messages_this_month.toLocaleString()}${expText}${secText}`;
 
     info.append(head, sub);
 
@@ -2716,7 +2726,7 @@ function renderSaasAdminOverview(data) {
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
     editBtn.className = 'btn btn-secondary compact';
-    editBtn.textContent = 'แก้แพ็กเกจ';
+    editBtn.textContent = '⚙ ตั้งค่า / แก้ชื่อ';
     editBtn.addEventListener('click', () => openWorkspaceEditor(ws));
 
     actions.append(switchBtn, editBtn);
@@ -5489,10 +5499,14 @@ function bindEvents() {
         method: 'PATCH',
         body: JSON.stringify({
           name: els.editWsName.value.trim(),
+          ownerName: els.editWsOwnerName?.value.trim() || undefined,
+          ownerEmail: els.editWsOwnerEmail?.value.trim() || undefined,
           planCode: els.editWsPlan.value,
           maxChannels: Number(els.editWsMaxChannels.value || 5),
           maxAgents: Number(els.editWsMaxAgents.value || 5),
+          sessionTtlHours: Number(els.editWsSessionHours?.value || 15),
           aiEnabled: els.editWsAiEnabled.checked,
+          require2faOnboarding: els.editWsRequire2fa ? els.editWsRequire2fa.checked : true,
           expiresAt: els.editWsExpires.value ? `${els.editWsExpires.value}T23:59:59.000Z` : null,
           contactNotes: els.editWsContactNotes.value.trim(),
         }),
@@ -5505,10 +5519,10 @@ function bindEvents() {
         const refreshed = state.workspaces.find((w) => w.id === state.workspace?.id);
         if (refreshed) {
           state.workspace = refreshed;
-          renderWorkspaceHeader();
         }
       }
-      showToast('อัปเดตแพ็กเกจองค์กรเรียบร้อยแล้ว');
+      renderWorkspaceHeader();
+      showToast('บันทึกการตั้งค่าองค์กรเรียบร้อยแล้ว');
     } catch (err) {
       showToast(`อัปเดตไม่สำเร็จ: ${err.message}`);
     }

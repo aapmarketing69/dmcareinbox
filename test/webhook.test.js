@@ -1659,14 +1659,25 @@ test('v1.1 Multi-Tenant 3-Tier SaaS Isolation, Quotas, AI Subscription Gate, Sus
   });
   assert.equal(suspendedLogin.status, 403);
 
-  // 9. Super Admin quick-renews (+30d), saves contactNotes, resets Owner password (1-time), and deletes workspace (2-step confirm)
+  // 9. Super Admin quick-renews (+30d), updates org settings (name, ownerName, sessionTtlHours, require2faOnboarding, contactNotes), resets Owner password, and deletes workspace
   const renewRes = await app.inject({
     method: 'PATCH',
     url: `/api/admin/workspaces/${clientWsId}`,
     headers: { 'Content-Type': 'application/json' },
-    body: { extendDays: 30, contactNotes: 'คุณแนน 081-000-0000' },
+    body: {
+      name: 'ร้านแฟชั่นคุณแนน (VIP)',
+      ownerName: 'คุณแนน เจ้าของร้าน',
+      sessionTtlHours: 12,
+      require2faOnboarding: false,
+      extendDays: 30,
+      contactNotes: 'คุณแนน 081-000-0000',
+    },
   });
   assert.equal(renewRes.status, 200);
+  assert.equal(renewRes.json().workspace.name, 'ร้านแฟชั่นคุณแนน (VIP)');
+  assert.equal(renewRes.json().workspace.owner_name, 'คุณแนน เจ้าของร้าน');
+  assert.equal(renewRes.json().workspace.session_ttl_hours, 12);
+  assert.equal(renewRes.json().workspace.require_2fa_onboarding, false);
   assert.equal(renewRes.json().workspace.is_active, true);
   assert.equal(renewRes.json().workspace.contact_notes, 'คุณแนน 081-000-0000');
   assert.ok(renewRes.json().workspace.expires_at);
@@ -1697,8 +1708,9 @@ test('v1.1 Multi-Tenant 3-Tier SaaS Isolation, Quotas, AI Subscription Gate, Sus
   });
   assert.equal(reset2faVerify.status, 200);
   assert.equal(reset2faVerify.json().user.must_change_password, true);
+  assert.ok(String(reset2faVerify.headers['Set-Cookie'] || '').includes('Max-Age=43200'));
 
-  // Delete workspace requires exact confirmName match
+  // Delete workspace requires exact confirmName match (using updated name!)
   const badDel = await app.inject({
     method: 'DELETE',
     url: `/api/admin/workspaces/${clientWsId}`,
@@ -1711,7 +1723,7 @@ test('v1.1 Multi-Tenant 3-Tier SaaS Isolation, Quotas, AI Subscription Gate, Sus
     method: 'DELETE',
     url: `/api/admin/workspaces/${clientWsId}`,
     headers: { 'Content-Type': 'application/json' },
-    body: { confirmName: 'ร้านแฟชั่นคุณแนน' },
+    body: { confirmName: 'ร้านแฟชั่นคุณแนน (VIP)' },
   });
   assert.equal(okDel.status, 200);
   assert.equal(okDel.json().deleted, true);

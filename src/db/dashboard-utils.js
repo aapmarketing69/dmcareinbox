@@ -88,6 +88,8 @@ export function normalizeWorkspace(row) {
     max_channels: Number(row.max_channels ?? 5),
     max_agents: Number(row.max_agents ?? 5),
     ai_enabled: Boolean(row.ai_enabled),
+    session_ttl_hours: Math.max(1, Math.min(72, Number(row.session_ttl_hours ?? 15) || 15)),
+    require_2fa_onboarding: row.require_2fa_onboarding === undefined || row.require_2fa_onboarding === null ? true : Boolean(row.require_2fa_onboarding),
     is_active: isActive,
     is_expired: isExpired,
     expires_at: expiresAt,

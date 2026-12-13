@@ -266,7 +266,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
         await repo.recordAgentLogin(rawAgent.id);
         const updatedUser = await repo.getAgentById(rawAgent.id);
-        const ttlMs = getSessionTtlMs(updatedUser, config);
+        const ttlMs = getSessionTtlMs(updatedUser, config, ws);
         const token = createSessionToken(updatedUser, config, { activeWorkspaceId: updatedUser.workspace_id, ttlMs });
         return sendJson(
           res,
@@ -323,7 +323,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
         await repo.recordAgentLogin(secrets.id);
         const updatedUser = await repo.getAgentById(secrets.id);
-        const ttlMs = getSessionTtlMs(updatedUser, config);
+        const ttlMs = getSessionTtlMs(updatedUser, config, ws);
         const token = createSessionToken(updatedUser, config, { activeWorkspaceId: updatedUser.workspace_id, ttlMs });
         return sendJson(
           res,
@@ -458,7 +458,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       }
 
       // Enforce mandatory 2FA enrollment on first login (and after manager 2FA unlock)
-      if (authUser.must_setup_2fa && !authUser.totp_enabled) {
+      if (authUser.must_setup_2fa && !authUser.totp_enabled && activeWorkspace?.require_2fa_onboarding !== false) {
         return sendJson(res, 403, {
           code: 'MUST_SETUP_2FA',
           error: 'กรุณาตั้งค่า 2FA (Google Authenticator) ก่อนเข้าใช้งานระบบ',
@@ -553,6 +553,10 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           maxChannels: body.maxChannels,
           maxAgents: body.maxAgents,
           aiEnabled: body.aiEnabled,
+          sessionTtlHours: body.sessionTtlHours,
+          require2faOnboarding: body.require2faOnboarding,
+          ownerName: body.ownerName,
+          ownerEmail: body.ownerEmail,
           isActive: body.isActive,
           expiresAt: body.expiresAt,
           extendDays: body.extendDays,
