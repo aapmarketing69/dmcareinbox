@@ -31,6 +31,8 @@ const state = {
   currentUser: null,
   editingAgentId: null,
   editingChannelId: null,
+  manageChFilterPlatform: 'all',
+  manageChSearch: '',
   sseSource: null,
   presence: {}, // { [conversationId]: [{ clientId, agentId, agentName, isTyping }] }
   conversations: [],
@@ -356,6 +358,8 @@ const els = {
   newChColorPalette: document.getElementById('newChColorPalette'),
   cancelEditChannelBtn: document.getElementById('cancelEditChannelBtn'),
   manageChannelsList: document.getElementById('manageChannelsList'),
+  manageAddChannelBtn: document.getElementById('manageAddChannelBtn'),
+  manageChSearchInput: document.getElementById('manageChSearchInput'),
   dashboardDialog: document.getElementById('dashboardDialog'),
   dashHeading: document.getElementById('dashHeading'),
   dashSubheading: document.getElementById('dashSubheading'),
@@ -2163,85 +2167,209 @@ function openChannelEditor(ch) {
   els.editChannelForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
+function createChannelPlatformSvg(platform) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '18');
+  svg.setAttribute('height', '18');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'currentColor');
+  const path = document.createElementNS(ns, 'path');
+  if (platform === 'line') {
+    path.setAttribute('d', 'M12 3C6.48 3 2 6.58 2 11c0 2.55 1.49 4.83 3.84 6.31-.15.56-.96 3.16-.99 3.35 0 0-.02.17.09.24.11.06.24.01.24.01.32-.04 3.7-2.42 4.28-2.83.82.12 1.67.18 2.54.18 5.52 0 10-3.58 10-8s-4.48-7.26-10-7.26z');
+  } else {
+    path.setAttribute('d', 'M12 2C6.48 2 2 6.14 2 11.26c0 2.91 1.45 5.51 3.72 7.21V22l3.4-1.87c.91.25 1.87.39 2.88.39 5.52 0 10-4.14 10-9.26S17.52 2 12 2zm1.07 12.46l-2.55-2.72-4.97 2.72 5.47-5.81 2.61 2.72 4.91-2.72-5.47 5.81z');
+  }
+  svg.appendChild(path);
+  return svg;
+}
+
+function createGhostIconSvg(type) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  if (type === 'copy') {
+    const r = document.createElementNS(ns, 'rect');
+    r.setAttribute('x', '9'); r.setAttribute('y', '9'); r.setAttribute('width', '13'); r.setAttribute('height', '13'); r.setAttribute('rx', '2');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1');
+    svg.append(r, p);
+  } else if (type === 'edit') {
+    const p1 = document.createElementNS(ns, 'path');
+    p1.setAttribute('d', 'M12 20h9');
+    const p2 = document.createElementNS(ns, 'path');
+    p2.setAttribute('d', 'M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z');
+    svg.append(p1, p2);
+  } else if (type === 'trash') {
+    const p1 = document.createElementNS(ns, 'path');
+    p1.setAttribute('d', 'M3 6h18');
+    const p2 = document.createElementNS(ns, 'path');
+    p2.setAttribute('d', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6');
+    const p3 = document.createElementNS(ns, 'path');
+    p3.setAttribute('d', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2');
+    svg.append(p1, p2, p3);
+  }
+  return svg;
+}
+
 function renderManageChannelsList() {
-  const envBadge = state.isProduction ? '🚀 PRODUCTION' : '🧪 DEV';
-  const dbLabel = state.dbEngine === 'postgres' ? '🐘 PostgreSQL' : '💾 SQLite';
-  const storageLabel = state.storageProvider === 'cloudflare-r2' ? '☁️ Cloudflare R2' : '📁 Local Disk';
-  const baseLabel = state.publicBaseUrl
-    ? `URL: ${state.publicBaseUrl}`
-    : 'ยังไม่ได้ตั้ง PUBLIC_BASE_URL';
-  const modeLabel = state.liveDeliveryEnabled ? '🟢 LIVE_DELIVERY=ON' : '⚪ Mock Delivery';
-  const aiLabel = state.workspace?.ai_enabled === false
-    ? '🔒 AI Pro ปิดอยู่'
-    : state.geminiEnabled
-      ? '🟢 Gemini AI Live'
-      : '⚪ Mock AI';
-  els.liveEnvBanner.textContent = `${envBadge} · ${dbLabel} · ${storageLabel} · ${modeLabel} · ${aiLabel} · ${baseLabel}`;
+  const isSuper = Boolean(state.currentUser?.is_super_admin);
+  if (els.liveEnvBanner) {
+    if (isSuper) {
+      const envBadge = state.isProduction ? 'PRODUCTION' : 'DEV';
+      const dbLabel = state.dbEngine === 'postgres' ? 'PostgreSQL' : 'SQLite';
+      const storageLabel = state.storageProvider === 'cloudflare-r2' ? 'R2' : 'Local';
+      const modeLabel = state.liveDeliveryEnabled ? 'Live Delivery' : 'Mock Delivery';
+      els.liveEnvBanner.textContent = `${envBadge} · ${dbLabel} · ${storageLabel} · ${modeLabel}${state.publicBaseUrl ? ` · ${state.publicBaseUrl}` : ''}`;
+      els.liveEnvBanner.classList.remove('hidden');
+    } else {
+      els.liveEnvBanner.classList.add('hidden');
+    }
+  }
   if (els.channelsQuotaPill && state.workspace) {
-    els.channelsQuotaPill.textContent = `ใช้ไป ${state.channels.length} / ${state.workspace.max_channels} ร้าน`;
+    els.channelsQuotaPill.textContent = `${state.channels.length} / ${state.workspace.max_channels} ร้าน`;
   }
 
-  if (state.channels.length === 0) {
+  const platformFilter = state.manageChFilterPlatform || 'all';
+  const q = (state.manageChSearch || '').trim().toLowerCase();
+  const filtered = state.channels.filter((ch) => {
+    if (platformFilter !== 'all' && ch.platform !== platformFilter) return false;
+    if (q) {
+      const hay = `${ch.name} ${ch.shop_code} ${ch.external_channel_id}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
     const empty = document.createElement('div');
-    empty.style.padding = '22px';
-    empty.style.textAlign = 'center';
-    empty.style.color = '#64748b';
-    empty.style.fontSize = '13px';
-    empty.textContent = 'ยังไม่มีร้านค้าในองค์กรนี้ กดปุ่ม "+ เพิ่มร้าน" ด้านซ้ายเพื่อเชื่อม LINE OA หรือ Facebook Page ได้เลย';
+    empty.className = 'ch-empty-state';
+    empty.textContent = state.channels.length === 0
+      ? 'ยังไม่มีร้านค้าในองค์กรนี้ กดปุ่ม "+ เพิ่มร้านค้า" มุมขวาบนเพื่อเชื่อมต่อ LINE OA หรือ Facebook Page'
+      : 'ไม่พบร้านค้าที่ตรงกับตัวกรองหรือคำค้นหา';
     els.manageChannelsList.replaceChildren(empty);
     return;
   }
 
-  const nodes = state.channels.map((ch) => {
+  const nodes = filtered.map((ch) => {
     const row = document.createElement('div');
-    row.className = 'qr-manage-item';
+    row.className = `ch-row${ch.is_active ? '' : ' is-paused'}`;
+
+    // Left: Identity (Color Avatar + Name + Code Chip + Clean Metadata)
+    const identity = document.createElement('div');
+    identity.className = 'ch-identity';
+
+    const avatar = document.createElement('div');
+    avatar.className = 'ch-avatar';
+    const defaultBg = ch.platform === 'line' ? '#06c755' : '#1877f2';
+    avatar.style.background = ch.theme_color || defaultBg;
+    avatar.title = ch.theme_color ? `สีธีมร้าน: ${ch.theme_color}` : (ch.platform === 'line' ? 'LINE OA' : 'Facebook Page');
+    avatar.appendChild(createChannelPlatformSvg(ch.platform));
 
     const info = document.createElement('div');
-    info.className = 'qr-manage-info';
+    info.className = 'ch-info';
 
-    const head = document.createElement('div');
-    head.className = 'qr-manage-head';
+    const titleLine = document.createElement('div');
+    titleLine.className = 'ch-title-line';
 
-    const pill = document.createElement('span');
-    pill.className = `channel-pill ${ch.platform}`;
-    pill.textContent = `${ch.platform === 'line' ? 'LINE' : 'FB'} ${ch.shop_code}`;
-    if (ch.theme_color) {
-      applyShopPillTheme(pill, ch.theme_color);
-      row.style.borderLeft = `4px solid ${ch.theme_color}`;
-    }
+    const nameEl = document.createElement('span');
+    nameEl.className = 'ch-name';
+    nameEl.textContent = ch.name;
 
-    const title = document.createElement('strong');
-    title.textContent = ch.name;
+    const codeChip = document.createElement('span');
+    codeChip.className = 'ch-code-chip mono';
+    codeChip.textContent = `${ch.platform === 'line' ? 'LINE' : 'FB'} · ${ch.shop_code}`;
 
-    const tokBadge = document.createElement('span');
-    tokBadge.className = `vch-status ${ch.has_real_token ? 'available' : 'claimed'}`;
-    tokBadge.textContent = ch.has_real_token ? '🟢 Token จริง' : '⚪ Mock Token';
+    titleLine.append(nameEl, codeChip);
 
-    const activeBadge = document.createElement('span');
-    activeBadge.className = `vch-status ${ch.is_active ? 'available' : 'claimed'}`;
-    activeBadge.textContent = ch.is_active ? 'เปิดใช้งาน' : '⏸ พักชั่วคราว';
+    const metaLine = document.createElement('div');
+    metaLine.className = 'ch-meta-line';
 
-    head.append(pill, title, tokBadge, activeBadge);
+    const connStatus = document.createElement('span');
+    connStatus.className = `ch-meta-dot${ch.has_real_token ? ' connected' : ''}`;
+    connStatus.textContent = ch.has_real_token ? 'เชื่อมต่อ Token จริง' : 'Mock Token';
+
+    const idSpan = document.createElement('span');
+    idSpan.className = 'mono';
+    idSpan.textContent = `· ID ${ch.external_channel_id}`;
+
+    metaLine.append(connStatus, idSpan);
+    info.append(titleLine, metaLine);
+    identity.append(avatar, info);
+
+    // Right: Toggle Switch + Clean Ghost Action Buttons
+    const controls = document.createElement('div');
+    controls.className = 'ch-controls';
+
+    const toggleWrap = document.createElement('label');
+    toggleWrap.className = `ch-toggle-wrap${ch.is_active ? ' is-on' : ''}`;
+    toggleWrap.title = ch.is_active ? 'เลื่อนปิดเพื่อพักร้านชั่วคราว (ไม่รับข้อความเข้าและไม่ส่งออก)' : 'เลื่อนเปิดเพื่อเริ่มรับ-ส่งแชทร้านนี้';
+
+    const toggleLabel = document.createElement('span');
+    toggleLabel.className = 'ch-toggle-label';
+    toggleLabel.textContent = ch.is_active ? 'เปิดใช้งาน' : 'พักชั่วคราว';
+
+    const switchEl = document.createElement('span');
+    switchEl.className = 'ch-switch';
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = Boolean(ch.is_active);
+    checkbox.setAttribute('aria-label', `${ch.is_active ? 'พักร้าน' : 'เปิดใช้งานร้าน'} ${ch.name}`);
+    checkbox.addEventListener('change', async () => {
+      const targetActive = checkbox.checked;
+      checkbox.disabled = true;
+      try {
+        await api(`/api/channels/${ch.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ isActive: targetActive }),
+        });
+        const refreshed = await api('/api/channels');
+        state.channels = refreshed.channels;
+        renderChannels();
+        renderManageChannelsList();
+        showToast(targetActive ? `เปิดใช้งานร้าน ${ch.name} แล้ว` : `พักร้าน ${ch.name} ชั่วคราวแล้ว`);
+      } catch (err) {
+        checkbox.checked = !targetActive;
+        checkbox.disabled = false;
+        showToast(`อัปเดตไม่สำเร็จ: ${err.message}`);
+      }
+    });
+
+    const track = document.createElement('span');
+    track.className = 'ch-switch-track';
+    switchEl.append(checkbox, track);
+    toggleWrap.append(toggleLabel, switchEl);
+
+    const actionGroup = document.createElement('div');
+    actionGroup.className = 'ch-action-group';
 
     const fullUrl = getFullWebhookUrl(ch.webhook_url);
-    const urlLine = document.createElement('div');
-    urlLine.className = 'qr-manage-text mono';
-    urlLine.textContent = `ID: ${ch.external_channel_id} · Webhook: ${fullUrl}`;
-
-    info.append(head, urlLine);
-
-    const actions = document.createElement('div');
-    actions.className = 'qr-manage-actions';
-
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
-    copyBtn.className = 'btn btn-secondary compact';
-    copyBtn.textContent = '📋 URL';
-    copyBtn.title = 'คัดลอก Webhook URL';
+    copyBtn.className = 'ch-ghost-btn';
+    copyBtn.title = `คัดลอก Webhook URL: ${fullUrl}`;
+    const copyText = document.createElement('span');
+    copyText.textContent = 'Webhook';
+    copyBtn.append(createGhostIconSvg('copy'), copyText);
     copyBtn.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(fullUrl);
+        copyBtn.classList.add('copied');
+        copyText.textContent = 'คัดลอกแล้ว ✓';
         showToast(`คัดลอก Webhook URL แล้ว: ${fullUrl}`);
+        setTimeout(() => {
+          copyBtn.classList.remove('copied');
+          copyText.textContent = 'Webhook';
+        }, 1600);
       } catch {
         showToast(fullUrl);
       }
@@ -2249,36 +2377,19 @@ function renderManageChannelsList() {
 
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
-    editBtn.className = 'btn btn-primary compact';
-    editBtn.textContent = '🎨 แก้ไข / สี';
+    editBtn.className = 'ch-ghost-btn edit';
+    editBtn.title = 'แก้ไขชื่อ, Token หรือสีธีมของร้านนี้';
+    const editText = document.createElement('span');
+    editText.textContent = 'แก้ไข / สี';
+    editBtn.append(createGhostIconSvg('edit'), editText);
     editBtn.addEventListener('click', () => openChannelEditor(ch));
-
-    const toggleBtn = document.createElement('button');
-    toggleBtn.type = 'button';
-    toggleBtn.className = 'btn btn-secondary compact';
-    toggleBtn.textContent = ch.is_active ? '⏸ พัก' : '▶ เปิด';
-    toggleBtn.title = ch.is_active ? 'พักการใช้งานร้านชั่วคราว (ไม่ลบแชท)' : 'เปิดใช้งานร้านอีกครั้ง';
-    toggleBtn.addEventListener('click', async () => {
-      try {
-        await api(`/api/channels/${ch.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ isActive: !ch.is_active }),
-        });
-        const refreshed = await api('/api/channels');
-        state.channels = refreshed.channels;
-        renderChannels();
-        renderManageChannelsList();
-        showToast(ch.is_active ? `พักร้าน ${ch.name} ชั่วคราวแล้ว` : `เปิดใช้งานร้าน ${ch.name} แล้ว`);
-      } catch (err) {
-        showToast(`อัปเดตไม่สำเร็จ: ${err.message}`);
-      }
-    });
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.className = 'btn btn-danger compact';
-    delBtn.textContent = '🗑 ลบ';
+    delBtn.className = 'ch-ghost-btn danger';
     delBtn.title = 'ลบร้านค้านี้ออกจากระบบ';
+    delBtn.setAttribute('aria-label', `ลบร้าน ${ch.name}`);
+    delBtn.appendChild(createGhostIconSvg('trash'));
     delBtn.addEventListener('click', async () => {
       const convNote = ch.total_conversations > 0
         ? `\n⚠️ ร้านนี้มีประวัติแชททั้งหมด ${ch.total_conversations} ห้องที่จะถูกลบไปด้วย!`
@@ -2305,8 +2416,9 @@ function renderManageChannelsList() {
       }
     });
 
-    actions.append(copyBtn, editBtn, toggleBtn, delBtn);
-    row.append(info, actions);
+    actionGroup.append(copyBtn, editBtn, delBtn);
+    controls.append(toggleWrap, actionGroup);
+    row.append(identity, controls);
     return row;
   });
 
@@ -4974,8 +5086,34 @@ function bindEvents() {
   els.openManageChannelsBtn.addEventListener('click', () => {
     els.editChannelForm.classList.add('hidden');
     state.editingChannelId = null;
+    state.manageChFilterPlatform = 'all';
+    state.manageChSearch = '';
+    if (els.manageChSearchInput) els.manageChSearchInput.value = '';
+    document.querySelectorAll('#manageChFilterPills .ch-filter-pill').forEach((b) => {
+      b.classList.toggle('active', b.dataset.chPlatform === 'all');
+    });
     renderManageChannelsList();
     els.manageChannelsDialog.showModal();
+  });
+
+  els.manageAddChannelBtn?.addEventListener('click', () => {
+    els.manageChannelsDialog.close();
+    els.openAddChannelBtn?.click();
+  });
+
+  document.querySelectorAll('#manageChFilterPills .ch-filter-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.manageChFilterPlatform = btn.dataset.chPlatform || 'all';
+      document.querySelectorAll('#manageChFilterPills .ch-filter-pill').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      renderManageChannelsList();
+    });
+  });
+
+  els.manageChSearchInput?.addEventListener('input', () => {
+    state.manageChSearch = els.manageChSearchInput.value;
+    renderManageChannelsList();
   });
 
   // Team Board (Shift To-Do List & Announcements)

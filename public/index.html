@@ -1069,18 +1069,34 @@
 
   <!-- Modal 8: Manage Channels & Live Webhook/Tokens (Supervisor / Admin) -->
   <dialog id="manageChannelsDialog" class="modal modal-xl">
-    <div class="modal-body">
-      <div class="modal-header">
-        <h3>⚙ ตั้งค่าร้านค้า &amp; คัดลอก Webhook URL (เพิ่ม / แก้ไข / ลบร้าน)</h3>
-        <button type="button" class="icon-btn" data-close-dialog="manageChannelsDialog" aria-label="ปิด">&times;</button>
-      </div>
-      <div class="camp-top-bar">
-        <div id="liveEnvBanner" class="modal-desc" style="flex:1;margin:0;"></div>
-        <span id="channelsQuotaPill" class="quota-summary-pill">0 / 0 ร้าน</span>
+    <div class="modal-body ch-manage-modal">
+      <div class="modal-header ch-manage-header">
+        <div class="ch-manage-title-wrap">
+          <h3>ตั้งค่าร้านค้า</h3>
+          <span id="channelsQuotaPill" class="ch-quota-pill">0 / 0 ร้าน</span>
+        </div>
+        <div class="ch-manage-header-right">
+          <button type="button" id="manageAddChannelBtn" class="btn btn-primary compact">+ เพิ่มร้านค้า</button>
+          <button type="button" class="icon-btn" data-close-dialog="manageChannelsDialog" aria-label="ปิด">&times;</button>
+        </div>
       </div>
 
-      <form id="editChannelForm" class="new-camp-box hidden">
-        <strong id="editChannelHeading" style="font-size:13px;">แก้ไขตั้งค่าร้านค้า</strong>
+      <div class="ch-toolbar">
+        <div class="ch-filter-pills" id="manageChFilterPills">
+          <button type="button" class="ch-filter-pill active" data-ch-platform="all">ทั้งหมด</button>
+          <button type="button" class="ch-filter-pill" data-ch-platform="line">LINE OA</button>
+          <button type="button" class="ch-filter-pill" data-ch-platform="facebook">Facebook</button>
+        </div>
+        <div class="ch-search-wrap">
+          <svg class="ch-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+          </svg>
+          <input id="manageChSearchInput" type="search" class="ch-search-input" placeholder="ค้นหาชื่อร้าน หรือรหัสร้าน..." />
+        </div>
+      </div>
+
+      <form id="editChannelForm" class="new-camp-box ch-edit-card hidden">
+        <strong id="editChannelHeading" style="font-size:13.5px;color:#0f172a;">แก้ไขตั้งค่าร้านค้า</strong>
         <div class="agent-form-grid">
           <label class="field-group">
             <span>ชื่อร้านที่แสดง</span>
@@ -1104,15 +1120,16 @@
           <input id="editChThemeColor" type="hidden" value="" />
           <div id="editChColorPalette" class="shop-color-picker"></div>
         </div>
-        <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
           <button type="button" id="cancelEditChannelBtn" class="btn btn-secondary compact">ยกเลิก</button>
-          <button type="submit" class="btn btn-primary compact">บันทึกการตั้งค่า (เข้ารหัส AES-256)</button>
+          <button type="submit" class="btn btn-primary compact">บันทึกการตั้งค่า</button>
         </div>
       </form>
 
-      <div id="manageChannelsList" class="qr-manage-list"></div>
+      <div id="manageChannelsList" class="ch-table-card"></div>
 
-      <div class="modal-footer">
+      <div class="modal-footer ch-manage-footer">
+        <div id="liveEnvBanner" class="ch-env-footnote hidden"></div>
         <button type="button" class="btn btn-secondary" data-close-dialog="manageChannelsDialog">ปิดหน้าต่าง</button>
       </div>
     </div>
