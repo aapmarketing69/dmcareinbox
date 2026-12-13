@@ -19,6 +19,8 @@ import {
   buildSessionCookieHeader,
   createSessionToken,
   createSignedActionToken,
+  deriveLegacyRoleFromPermissions,
+  getAgentRank,
   getSessionTtlMs,
   parseCookies,
   verifyPassword,
@@ -692,6 +694,23 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       if (method === 'POST' && pathname === '/api/agents') {
         assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและฝ่าย');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const actorRank = getAgentRank(authUser);
+        if (body.role === 'super_admin' && !authUser.is_super_admin) {
+          return sendJson(res, 403, { error: 'ไม่สามารถสร้างบัญชีผู้ดูแลสูงสุด (Tier 1 Super Admin) ได้' });
+        }
+        if (actorRank < 3) {
+          let targetLegacyRole = body.role || 'agent';
+          if (body.roleId) {
+            const wsRoles = await repo.listRoles(workspaceId);
+            const matchedRole = wsRoles.find((r) => r.id === body.roleId);
+            if (matchedRole) {
+              targetLegacyRole = deriveLegacyRoleFromPermissions(matchedRole.permissions || {});
+            }
+          }
+          if (targetLegacyRole === 'owner') {
+            return sendJson(res, 403, { error: 'ไม่สามารถสร้างบัญชีที่มีระดับสิทธิ์สูงกว่าคุณ (เจ้าขององค์กร) ได้' });
+          }
+        }
         const created = await repo.createAgent({
           workspaceId,
           displayName: body.displayName,
@@ -712,8 +731,41 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       if (method === 'PATCH' && agentItemMatch) {
         assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและฝ่าย');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
-        if (agentItemMatch[1] === authUser.id && body.isActive === false) {
-          return sendJson(res, 400, { error: 'ไม่สามารถระงับบัญชีของตัวเองได้' });
+        const targetAgent = await repo.getAgentById(agentItemMatch[1]);
+        if (!targetAgent) return sendJson(res, 404, { error: 'ไม่พบบัญชีแอดมินนี้' });
+        if (targetAgent.workspace_id !== workspaceId) {
+          return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์แก้ไขบัญชีแอดมินนอกองค์กร' });
+        }
+        const actorRank = getAgentRank(authUser);
+        const targetRank = getAgentRank(targetAgent);
+        if (targetAgent.is_super_admin && !authUser.is_super_admin) {
+          return sendJson(res, 403, {
+            error: 'ไม่สามารถแก้ไข ระงับ หรือเตะออกบัญชีผู้ดูแลสูงสุด (Tier 1 Super Admin) ได้',
+          });
+        }
+        if (targetRank > actorRank) {
+          return sendJson(res, 403, {
+            error: 'ไม่สามารถแก้ไข ระงับ หรือเตะออกบัญชีที่มีระดับสิทธิ์สูงกว่าคุณได้',
+          });
+        }
+        if (agentItemMatch[1] === authUser.id && (body.isActive === false || body.forceLogout === true)) {
+          return sendJson(res, 400, { error: 'ไม่สามารถระงับหรือเตะออกบัญชีของตัวเองได้' });
+        }
+        if (body.role === 'super_admin' && !authUser.is_super_admin) {
+          return sendJson(res, 403, { error: 'ไม่สามารถเลื่อนสิทธิ์เป็น Tier 1 Super Admin ได้' });
+        }
+        if (actorRank < 3) {
+          let nextLegacyRole = body.role || null;
+          if (body.roleId) {
+            const wsRoles = await repo.listRoles(workspaceId);
+            const matchedRole = wsRoles.find((r) => r.id === body.roleId);
+            if (matchedRole) {
+              nextLegacyRole = deriveLegacyRoleFromPermissions(matchedRole.permissions || {});
+            }
+          }
+          if (nextLegacyRole === 'owner') {
+            return sendJson(res, 403, { error: 'ไม่สามารถมอบ Role ระดับเจ้าขององค์กรที่สูงกว่าสิทธิ์ของคุณได้' });
+          }
         }
         const updated = await repo.updateAgent(
           agentItemMatch[1],

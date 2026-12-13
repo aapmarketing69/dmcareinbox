@@ -236,3 +236,18 @@ export function deriveLegacyRoleFromPermissions(perms = {}) {
   if (p.can_manage_agents || p.can_manage_channels || p.can_view_dashboard || p.can_manage_team_board) return 'supervisor';
   return 'agent';
 }
+
+/**
+ * Strict privilege hierarchy rank:
+ *   4 = Tier 1 Platform Super Admin (cannot be edited/suspended/kicked by any non-super-admin)
+ *   3 = Tier 2 Organization Owner (cannot be edited/suspended/kicked by Supervisor/Agent)
+ *   2 = Tier 2 Team Manager / Supervisor (can manage Staff / same-level only)
+ *   1 = Tier 3 Staff / Agent
+ */
+export function getAgentRank(user) {
+  if (!user) return 0;
+  if (user.is_super_admin || user.role === 'super_admin') return 4;
+  if (user.role === 'owner') return 3;
+  if (user.role === 'admin' || user.role === 'supervisor' || user.permissions?.can_manage_agents) return 2;
+  return 1;
+}

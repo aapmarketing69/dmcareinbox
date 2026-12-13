@@ -2320,3 +2320,93 @@ test('v1.2 Custom Workspace Roles: default Thai roles (เจ้าของ/ห
   const delOk = await app.inject({ method: 'DELETE', url: `/api/roles/${customRoleId}` });
   assert.equal(delOk.status, 200);
 });
+
+test('Security Hierarchy: Tier 2 (Owner & Team Lead) cannot suspend/kick/edit Tier 1 Super Admin, and Team Lead cannot touch Owner', async () => {
+  // 1. Create a Tier 2 Owner and a Tier 2 Supervisor (Team Lead with can_manage_agents) in default workspace
+  const ownerRes = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'Tier2 Owner',
+      email: 't2owner@shop.local',
+      password: 'password123',
+      role: 'owner',
+    },
+  });
+  assert.equal(ownerRes.status, 201);
+  const ownerId = ownerRes.json().agent.id;
+
+  const leadRes = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'Tier2 Team Lead',
+      email: 't2lead@shop.local',
+      password: 'password123',
+      role: 'supervisor',
+      permissions: { can_manage_agents: true },
+    },
+  });
+  assert.equal(leadRes.status, 201);
+  const leadId = leadRes.json().agent.id;
+
+  // 2. Tier 2 Owner attempts to suspend / forceLogout / resetTotp / edit Tier 1 Super Admin (agent_1) -> MUST BE 403!
+  const { cookie: ownerCookie } = await loginAs('t2owner@shop.local', 'password123');
+  for (const payload of [
+    { isActive: false },
+    { forceLogout: true },
+    { resetTotp: true },
+    { displayName: 'Hacked T1' },
+  ]) {
+    const blocked = await app.inject({
+      method: 'PATCH',
+      url: '/api/agents/agent_1',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: payload,
+    });
+    assert.equal(blocked.status, 403, `Owner must be blocked (403) from patching Tier 1 with ${JSON.stringify(payload)}`);
+  }
+
+  // 3. Tier 2 Team Lead (rank 2) attempts to suspend Tier 1 (rank 4) OR Owner (rank 3), or elevate someone to Owner -> MUST BE 403!
+  const { cookie: leadCookie } = await loginAs('t2lead@shop.local', 'password123');
+  const leadVsT1 = await app.inject({
+    method: 'PATCH',
+    url: '/api/agents/agent_1',
+    headers: { 'Content-Type': 'application/json', Cookie: leadCookie },
+    body: { isActive: false },
+  });
+  assert.equal(leadVsT1.status, 403);
+
+  const leadVsOwner = await app.inject({
+    method: 'PATCH',
+    url: `/api/agents/${ownerId}`,
+    headers: { 'Content-Type': 'application/json', Cookie: leadCookie },
+    body: { isActive: false },
+  });
+  assert.equal(leadVsOwner.status, 403);
+
+  const leadEscalate = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json', Cookie: leadCookie },
+    body: { displayName: 'Fake Owner', email: 'fakeowner@shop.local', password: 'password123', role: 'owner' },
+  });
+  assert.equal(leadEscalate.status, 403);
+
+  // 4. Tier 2 Owner CAN still suspend Tier 2 Team Lead (rank 2 <= rank 3)
+  const ownerSuspendsLead = await app.inject({
+    method: 'PATCH',
+    url: `/api/agents/${leadId}`,
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: { isActive: false },
+  });
+  assert.equal(ownerSuspendsLead.status, 200);
+  assert.equal(ownerSuspendsLead.json().agent.is_active, false);
+
+  // 5. Verify Tier 1 Super Admin is still active and untouched
+  const t1Me = (await app.inject({ method: 'GET', url: '/api/auth/me' })).json();
+  assert.equal(t1Me.user.id, 'agent_1');
+  assert.equal(t1Me.user.is_active, true);
+});

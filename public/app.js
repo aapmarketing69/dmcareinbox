@@ -1905,6 +1905,14 @@ function renderDepartmentsList() {
   els.departmentsListContainer.replaceChildren(...nodes);
 }
 
+function getClientAgentRank(u) {
+  if (!u) return 0;
+  if (u.is_super_admin || u.role === 'super_admin') return 4;
+  if (u.role === 'owner') return 3;
+  if (u.role === 'admin' || u.role === 'supervisor' || u.permissions?.can_manage_agents) return 2;
+  return 1;
+}
+
 async function loadAgentsManagementList() {
   const data = await api('/api/agents');
   state.agents = data.agents || [];
@@ -1998,72 +2006,88 @@ async function loadAgentsManagementList() {
     const actions = document.createElement('div');
     actions.className = 'qr-manage-actions';
 
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'btn btn-secondary compact';
-    editBtn.textContent = 'แก้ไขสิทธิ์';
-    editBtn.addEventListener('click', () => openAgentEditor(ag));
-    actions.append(editBtn);
+    const actorRank = getClientAgentRank(state.currentUser);
+    const targetRank = getClientAgentRank(ag);
+    const isProtectedHigher =
+      (Boolean(ag.is_super_admin) && !state.currentUser?.is_super_admin)
+      || targetRank > actorRank;
 
-    if (ag.totp_enabled && ag.id !== state.currentUser?.id) {
-      const reset2faBtn = document.createElement('button');
-      reset2faBtn.type = 'button';
-      reset2faBtn.className = 'btn btn-secondary compact';
-      reset2faBtn.textContent = 'ปลดล็อก 2FA';
-      reset2faBtn.title = 'รีเซ็ต 2FA กรณีแอดมินทำมือถือหาย';
-      reset2faBtn.addEventListener('click', async () => {
-        if (!window.confirm(`ยืนยันปลดล็อก 2FA ให้ ${ag.display_name} ใช่หรือไม่?`)) return;
-        try {
-          await api(`/api/agents/${ag.id}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ resetTotp: true }),
-          });
-          await loadAgentsManagementList();
-          showToast(`ปลดล็อก 2FA ให้ ${ag.display_name} เรียบร้อยแล้ว`);
-        } catch (err) {
-          showToast(`ปลดล็อก 2FA ไม่สำเร็จ: ${err.message}`);
-        }
-      });
-      actions.append(reset2faBtn);
-    }
+    if (isProtectedHigher) {
+      const lockBadge = document.createElement('span');
+      lockBadge.className = 'perm-pill';
+      lockBadge.textContent = ag.is_super_admin
+        ? '🔒 Tier 1 ผู้ดูแลสูงสุด'
+        : '🔒 บัญชีระดับสูงกว่า';
+      lockBadge.title = 'บัญชีที่มีระดับสิทธิ์สูงกว่าไม่สามารถถูกแก้ไข เตะออก หรือระงับได้';
+      actions.append(lockBadge);
+    } else {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn-secondary compact';
+      editBtn.textContent = 'แก้ไขสิทธิ์';
+      editBtn.addEventListener('click', () => openAgentEditor(ag));
+      actions.append(editBtn);
 
-    if (ag.id !== state.currentUser?.id) {
-      const kickBtn = document.createElement('button');
-      kickBtn.type = 'button';
-      kickBtn.className = 'btn btn-secondary compact';
-      kickBtn.textContent = '🚪 เตะออก';
-      kickBtn.title = 'บังคับออกจากระบบทุกเครื่องทันที';
-      kickBtn.addEventListener('click', async () => {
-        if (!window.confirm(`บังคับออกจากระบบบัญชี "${ag.display_name}" ทุกเครื่องทันทีใช่หรือไม่?`)) return;
-        try {
-          await api(`/api/agents/${ag.id}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ forceLogout: true }),
-          });
-          showToast(`บังคับออกจากระบบบัญชี ${ag.display_name} เรียบร้อยแล้ว`);
-        } catch (err) {
-          showToast(`ทำรายการไม่สำเร็จ: ${err.message}`);
-        }
-      });
-      actions.append(kickBtn);
+      if (ag.totp_enabled && ag.id !== state.currentUser?.id) {
+        const reset2faBtn = document.createElement('button');
+        reset2faBtn.type = 'button';
+        reset2faBtn.className = 'btn btn-secondary compact';
+        reset2faBtn.textContent = 'ปลดล็อก 2FA';
+        reset2faBtn.title = 'รีเซ็ต 2FA กรณีแอดมินทำมือถือหาย';
+        reset2faBtn.addEventListener('click', async () => {
+          if (!window.confirm(`ยืนยันปลดล็อก 2FA ให้ ${ag.display_name} ใช่หรือไม่?`)) return;
+          try {
+            await api(`/api/agents/${ag.id}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ resetTotp: true }),
+            });
+            await loadAgentsManagementList();
+            showToast(`ปลดล็อก 2FA ให้ ${ag.display_name} เรียบร้อยแล้ว`);
+          } catch (err) {
+            showToast(`ปลดล็อก 2FA ไม่สำเร็จ: ${err.message}`);
+          }
+        });
+        actions.append(reset2faBtn);
+      }
 
-      const toggleBtn = document.createElement('button');
-      toggleBtn.type = 'button';
-      toggleBtn.className = ag.is_active ? 'btn btn-danger compact' : 'btn btn-voucher compact';
-      toggleBtn.textContent = ag.is_active ? 'ระงับ' : 'เปิดใช้';
-      toggleBtn.addEventListener('click', async () => {
-        try {
-          await api(`/api/agents/${ag.id}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ isActive: !ag.is_active }),
-          });
-          await loadAgentsManagementList();
-          showToast(ag.is_active ? `ระงับบัญชี ${ag.display_name} แล้ว` : `เปิดใช้งาน ${ag.display_name} แล้ว`);
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-      actions.append(toggleBtn);
+      if (ag.id !== state.currentUser?.id) {
+        const kickBtn = document.createElement('button');
+        kickBtn.type = 'button';
+        kickBtn.className = 'btn btn-secondary compact';
+        kickBtn.textContent = '🚪 เตะออก';
+        kickBtn.title = 'บังคับออกจากระบบทุกเครื่องทันที';
+        kickBtn.addEventListener('click', async () => {
+          if (!window.confirm(`บังคับออกจากระบบบัญชี "${ag.display_name}" ทุกเครื่องทันทีใช่หรือไม่?`)) return;
+          try {
+            await api(`/api/agents/${ag.id}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ forceLogout: true }),
+            });
+            showToast(`บังคับออกจากระบบบัญชี ${ag.display_name} เรียบร้อยแล้ว`);
+          } catch (err) {
+            showToast(`ทำรายการไม่สำเร็จ: ${err.message}`);
+          }
+        });
+        actions.append(kickBtn);
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = ag.is_active ? 'btn btn-danger compact' : 'btn btn-voucher compact';
+        toggleBtn.textContent = ag.is_active ? 'ระงับ' : 'เปิดใช้';
+        toggleBtn.addEventListener('click', async () => {
+          try {
+            await api(`/api/agents/${ag.id}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ isActive: !ag.is_active }),
+            });
+            await loadAgentsManagementList();
+            showToast(ag.is_active ? `ระงับบัญชี ${ag.display_name} แล้ว` : `เปิดใช้งาน ${ag.display_name} แล้ว`);
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+        actions.append(toggleBtn);
+      }
     }
 
     row.append(av, info, actions);
