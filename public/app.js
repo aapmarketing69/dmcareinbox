@@ -131,6 +131,7 @@ const els = {
   openTeamBoardBtn: document.getElementById('openTeamBoardBtn'),
   teamBoardBadge: document.getElementById('teamBoardBadge'),
   miniDashboardBtn: document.getElementById('miniDashboardBtn'),
+  miniAgentsBtn: document.getElementById('miniAgentsBtn'),
   miniSaasBtn: document.getElementById('miniSaasBtn'),
   miniCampaignsBtn: document.getElementById('miniCampaignsBtn'),
   miniManageChannelsBtn: document.getElementById('miniManageChannelsBtn'),
@@ -1441,6 +1442,7 @@ function renderCurrentUserCard() {
   els.openDashboardBtn.classList.toggle('hidden', !canDash);
   els.openSaasAdminBtn.classList.toggle('hidden', !isSuper);
   if (els.miniDashboardBtn) els.miniDashboardBtn.classList.toggle('hidden', !canDash);
+  if (els.miniAgentsBtn) els.miniAgentsBtn.classList.toggle('hidden', !canAg);
   if (els.miniSaasBtn) els.miniSaasBtn.classList.toggle('hidden', !isSuper);
   if (els.miniManageChannelsBtn) els.miniManageChannelsBtn.classList.toggle('hidden', !canCh);
   if (els.toggleNewTaskBtn) els.toggleNewTaskBtn.classList.toggle('hidden', !canBoard);
@@ -4317,6 +4319,7 @@ function bindEvents() {
   });
   if (els.miniTeamBoardBtn) els.miniTeamBoardBtn.addEventListener('click', () => openTeamBoard());
   if (els.miniDashboardBtn) els.miniDashboardBtn.addEventListener('click', () => els.openDashboardBtn.click());
+  if (els.miniAgentsBtn) els.miniAgentsBtn.addEventListener('click', () => els.openAgentsBtn.click());
   if (els.miniSaasBtn) els.miniSaasBtn.addEventListener('click', () => els.openSaasAdminBtn.click());
   if (els.miniCampaignsBtn) els.miniCampaignsBtn.addEventListener('click', () => els.openCampaignsBtn.click());
   if (els.miniManageChannelsBtn) els.miniManageChannelsBtn.addEventListener('click', () => els.openManageChannelsBtn.click());
