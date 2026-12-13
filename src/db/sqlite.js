@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS agents (
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT,
   must_change_password INTEGER NOT NULL DEFAULT 0,
+  must_setup_2fa INTEGER NOT NULL DEFAULT 0,
   totp_enabled INTEGER NOT NULL DEFAULT 0,
   totp_secret_encrypted TEXT,
   totp_recovery_hashes TEXT NOT NULL DEFAULT '[]',
@@ -339,6 +340,9 @@ function ensureAgentAuthColumns(db) {
   }
   if (!cols.includes('must_change_password')) {
     db.exec('ALTER TABLE agents ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!cols.includes('must_setup_2fa')) {
+    db.exec('ALTER TABLE agents ADD COLUMN must_setup_2fa INTEGER NOT NULL DEFAULT 0');
   }
   if (!cols.includes('is_active')) {
     db.exec('ALTER TABLE agents ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');

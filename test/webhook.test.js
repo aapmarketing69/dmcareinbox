@@ -25,6 +25,35 @@ async function loginAs(email, password) {
   return { res, cookie: cookiePair };
 }
 
+async function completeOnboarding(cookie, currentPassword, newPassword) {
+  const injectFn = app.rawInject || app.inject;
+  if (newPassword) {
+    const pwRes = await injectFn({
+      method: 'POST',
+      url: '/api/auth/change-password',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: { currentPassword, newPassword },
+    });
+    assert.equal(pwRes.status, 200);
+  }
+  const setupRes = await injectFn({
+    method: 'POST',
+    url: '/api/auth/2fa/setup',
+    headers: { Cookie: cookie },
+  });
+  assert.equal(setupRes.status, 200);
+  const { setupToken, secret } = setupRes.json();
+  const code = generateTotpCode(secret);
+  const enableRes = await injectFn({
+    method: 'POST',
+    url: '/api/auth/2fa/enable',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: { setupToken, code },
+  });
+  assert.equal(enableRes.status, 200);
+  return { secret, recoveryCodes: enableRes.json().recoveryCodes, user: enableRes.json().user };
+}
+
 test.before(async () => {
   tmpUploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dmcare-uploads-'));
   app = await createApp({
@@ -135,7 +164,42 @@ test('Auth & Per-Shop RBAC enforce login, HttpOnly cookies, channel isolation, a
     body: { email: 'newbie@shop.local', password: 'initpassword' },
   });
   assert.equal(newbieLogin.status, 200);
+  assert.equal(newbieLogin.json().user.must_change_password, true);
+  assert.equal(newbieLogin.json().user.must_setup_2fa, true);
   const newbieCookie = String(newbieLogin.headers['Set-Cookie']).split(';')[0];
+
+  // Blocked from /api/channels until Step 1 (password) + Step 2 (2FA) are completed
+  const blockedStep1 = await app.rawInject({
+    method: 'GET',
+    url: '/api/channels',
+    headers: { Cookie: newbieCookie },
+  });
+  assert.equal(blockedStep1.status, 403);
+  assert.equal(blockedStep1.json().code, 'MUST_CHANGE_PASSWORD');
+
+  // Step 1: Change own password -> still blocked until Step 2 (2FA)
+  const pwChange = await app.rawInject({
+    method: 'POST',
+    url: '/api/auth/change-password',
+    headers: { 'Content-Type': 'application/json', Cookie: newbieCookie },
+    body: { currentPassword: 'initpassword', newPassword: 'newpassword99' },
+  });
+  assert.equal(pwChange.status, 200);
+  assert.equal(pwChange.json().user.must_change_password, false);
+  assert.equal(pwChange.json().user.must_setup_2fa, true);
+
+  const blockedStep2 = await app.rawInject({
+    method: 'GET',
+    url: '/api/channels',
+    headers: { Cookie: newbieCookie },
+  });
+  assert.equal(blockedStep2.status, 403);
+  assert.equal(blockedStep2.json().code, 'MUST_SETUP_2FA');
+
+  // Step 2: Mandatory 2FA enrollment -> unlocks workspace!
+  const onboard2fa = await completeOnboarding(newbieCookie, null, null);
+  assert.equal(onboard2fa.user.totp_enabled, true);
+  assert.equal(onboard2fa.user.must_setup_2fa, false);
 
   const newbieChannels = (await app.rawInject({
     method: 'GET',
@@ -144,15 +208,7 @@ test('Auth & Per-Shop RBAC enforce login, HttpOnly cookies, channel isolation, a
   })).json();
   assert.deepEqual(newbieChannels.channels.map((c) => c.shop_code), ['b5']);
 
-  // Change own password
-  const pwChange = await app.rawInject({
-    method: 'POST',
-    url: '/api/auth/change-password',
-    headers: { 'Content-Type': 'application/json', Cookie: newbieCookie },
-    body: { currentPassword: 'initpassword', newPassword: 'newpassword99' },
-  });
-  assert.equal(pwChange.status, 200);
-
+  // Next login with new password prompts for 2FA (requiresTotp: true)
   const reloginNewPw = await app.rawInject({
     method: 'POST',
     url: '/api/auth/login',
@@ -160,6 +216,7 @@ test('Auth & Per-Shop RBAC enforce login, HttpOnly cookies, channel isolation, a
     body: { email: 'newbie@shop.local', password: 'newpassword99' },
   });
   assert.equal(reloginNewPw.status, 200);
+  assert.equal(reloginNewPw.json().requiresTotp, true);
 });
 
 test('GET /api/channels returns all 10 seeded shops (LINE a1-a5 & FB b1-b5)', async () => {
@@ -1370,7 +1427,7 @@ test('v1.1 Multi-Tenant 3-Tier SaaS Isolation, Quotas, AI Subscription Gate, Sus
   assert.equal(blockedBeforeChange.status, 403);
   assert.equal(blockedBeforeChange.json().code, 'MUST_CHANGE_PASSWORD');
 
-  // Owner changes password to their private password -> unlocks workspace!
+  // Owner changes password (Step 1) -> still blocked until 2FA setup (Step 2) -> then unlocks workspace!
   const firstPwChange = await app.rawInject({
     method: 'POST',
     url: '/api/auth/change-password',
@@ -1379,6 +1436,17 @@ test('v1.1 Multi-Tenant 3-Tier SaaS Isolation, Quotas, AI Subscription Gate, Sus
   });
   assert.equal(firstPwChange.status, 200);
   assert.equal(firstPwChange.json().user.must_change_password, false);
+  assert.equal(firstPwChange.json().user.must_setup_2fa, true);
+
+  const blockedBefore2fa = await app.rawInject({
+    method: 'GET',
+    url: '/api/channels',
+    headers: { Cookie: ownerCookie },
+  });
+  assert.equal(blockedBefore2fa.status, 403);
+  assert.equal(blockedBefore2fa.json().code, 'MUST_SETUP_2FA');
+
+  const ownerOnboard = await completeOnboarding(ownerCookie, null, null);
 
   const ownerChannels0 = (await app.rawInject({
     method: 'GET',
@@ -1475,6 +1543,7 @@ test('v1.1 Multi-Tenant 3-Tier SaaS Isolation, Quotas, AI Subscription Gate, Sus
   });
   assert.equal(staffLogin.status, 200);
   const staffCookie = String(staffLogin.headers['Set-Cookie']).split(';')[0];
+  await completeOnboarding(staffCookie, 'staffpassword123', 'StaffPrivatePass99!');
 
   const staffChs = (await app.rawInject({
     method: 'GET',
@@ -1619,7 +1688,15 @@ test('v1.1 Multi-Tenant 3-Tier SaaS Isolation, Quotas, AI Subscription Gate, Sus
     body: { email: 'nan@client-a.local', password: tempPw },
   });
   assert.equal(resetLogin.status, 200);
-  assert.equal(resetLogin.json().user.must_change_password, true);
+  assert.equal(resetLogin.json().requiresTotp, true);
+  const reset2faVerify = await app.rawInject({
+    method: 'POST',
+    url: '/api/auth/verify-2fa',
+    headers: { 'Content-Type': 'application/json' },
+    body: { challengeToken: resetLogin.json().challengeToken, code: generateTotpCode(ownerOnboard.secret) },
+  });
+  assert.equal(reset2faVerify.status, 200);
+  assert.equal(reset2faVerify.json().user.must_change_password, true);
 
   // Delete workspace requires exact confirmName match
   const badDel = await app.inject({
@@ -1945,7 +2022,7 @@ test('v1.1 TOTP 2FA (RFC 6238, offline QR SVG, 2-step login, 1-time recovery cod
   });
   assert.equal(recLoginReplay.status, 401);
 
-  // 6. Manager can unlock (reset) a team member's 2FA via PATCH /api/agents/:id
+  // 6. Manager can unlock (reset) a team member's 2FA via PATCH /api/agents/:id (requires re-enrolling 2FA)
   const unlockRes = await app.inject({
     method: 'PATCH',
     url: '/api/agents/agent_2',
@@ -1954,6 +2031,24 @@ test('v1.1 TOTP 2FA (RFC 6238, offline QR SVG, 2-step login, 1-time recovery cod
   });
   assert.equal(unlockRes.status, 200);
   assert.equal(unlockRes.json().agent.totp_enabled, false);
+  assert.equal(unlockRes.json().agent.must_setup_2fa, true);
+
+  // Ton logs in after manager unlock -> forced to re-setup 2FA (then disables voluntarily so subsequent tests can log in with password)
+  const { cookie: tonReEnrollCookie } = await loginAs('ton@shop.local', 'agent1234');
+  const tonBlocked2fa = await app.rawInject({
+    method: 'GET',
+    url: '/api/channels',
+    headers: { Cookie: tonReEnrollCookie },
+  });
+  assert.equal(tonBlocked2fa.status, 403);
+  assert.equal(tonBlocked2fa.json().code, 'MUST_SETUP_2FA');
+  const tonReEnrolled = await completeOnboarding(tonReEnrollCookie, null, null);
+  await app.rawInject({
+    method: 'POST',
+    url: '/api/auth/2fa/disable',
+    headers: { 'Content-Type': 'application/json', Cookie: tonReEnrollCookie },
+    body: { currentPassword: 'agent1234', code: generateTotpCode(tonReEnrolled.secret) },
+  });
 
   // 7. Customer inline rename persists via PATCH /api/conversations/:id
   const convList = (await app.inject({ method: 'GET', url: '/api/conversations?box=all' })).json().conversations;
@@ -2352,8 +2447,9 @@ test('Security Hierarchy: Tier 2 (Owner & Team Lead) cannot suspend/kick/edit Ti
   assert.equal(leadRes.status, 201);
   const leadId = leadRes.json().agent.id;
 
-  // 2. Tier 2 Owner attempts to suspend / forceLogout / resetTotp / edit Tier 1 Super Admin (agent_1) -> MUST BE 403!
+  // 2. Tier 2 Owner completes first-login onboarding, then attempts to suspend / forceLogout / resetTotp / edit Tier 1 Super Admin (agent_1) -> MUST BE 403!
   const { cookie: ownerCookie } = await loginAs('t2owner@shop.local', 'password123');
+  await completeOnboarding(ownerCookie, 'password123', 'OwnerPrivate99!');
   for (const payload of [
     { isActive: false },
     { forceLogout: true },
@@ -2369,8 +2465,9 @@ test('Security Hierarchy: Tier 2 (Owner & Team Lead) cannot suspend/kick/edit Ti
     assert.equal(blocked.status, 403, `Owner must be blocked (403) from patching Tier 1 with ${JSON.stringify(payload)}`);
   }
 
-  // 3. Tier 2 Team Lead (rank 2) attempts to suspend Tier 1 (rank 4) OR Owner (rank 3), or elevate someone to Owner -> MUST BE 403!
+  // 3. Tier 2 Team Lead (rank 2) completes onboarding, then attempts to suspend Tier 1 (rank 4) OR Owner (rank 3), or elevate someone to Owner -> MUST BE 403!
   const { cookie: leadCookie } = await loginAs('t2lead@shop.local', 'password123');
+  await completeOnboarding(leadCookie, 'password123', 'LeadPrivate99!');
   const leadVsT1 = await app.inject({
     method: 'PATCH',
     url: '/api/agents/agent_1',

@@ -91,6 +91,7 @@ const els = {
   loginTotpBackBtn: document.getElementById('loginTotpBackBtn'),
   loginDemoBox: document.getElementById('loginDemoBox'),
   forcePwScreen: document.getElementById('forcePwScreen'),
+  forcePwSteps: document.getElementById('forcePwSteps'),
   forcePwSubtitle: document.getElementById('forcePwSubtitle'),
   forcePwForm: document.getElementById('forcePwForm'),
   forceCurPw: document.getElementById('forceCurPw'),
@@ -99,6 +100,22 @@ const els = {
   forcePwErrorBox: document.getElementById('forcePwErrorBox'),
   forcePwSubmitBtn: document.getElementById('forcePwSubmitBtn'),
   forcePwLogoutBtn: document.getElementById('forcePwLogoutBtn'),
+  force2faScreen: document.getElementById('force2faScreen'),
+  force2faSubtitle: document.getElementById('force2faSubtitle'),
+  force2faSetupStage: document.getElementById('force2faSetupStage'),
+  force2faRecoveryStage: document.getElementById('force2faRecoveryStage'),
+  force2faQrWrap: document.getElementById('force2faQrWrap'),
+  force2faSecretText: document.getElementById('force2faSecretText'),
+  force2faCopySecretBtn: document.getElementById('force2faCopySecretBtn'),
+  force2faRefreshQrBtn: document.getElementById('force2faRefreshQrBtn'),
+  force2faForm: document.getElementById('force2faForm'),
+  force2faCodeInput: document.getElementById('force2faCodeInput'),
+  force2faErrorBox: document.getElementById('force2faErrorBox'),
+  force2faSubmitBtn: document.getElementById('force2faSubmitBtn'),
+  force2faLogoutBtn: document.getElementById('force2faLogoutBtn'),
+  force2faRecoveryGrid: document.getElementById('force2faRecoveryGrid'),
+  force2faCopyRecoveryBtn: document.getElementById('force2faCopyRecoveryBtn'),
+  force2faFinishBtn: document.getElementById('force2faFinishBtn'),
   supportModeBanner: document.getElementById('supportModeBanner'),
   supportModeText: document.getElementById('supportModeText'),
   exitSupportModeBtn: document.getElementById('exitSupportModeBtn'),
@@ -5339,14 +5356,92 @@ function bindEvents() {
       });
       els.forcePwForm.reset();
       els.forcePwScreen.classList.add('hidden');
-      showToast('ตั้งรหัสผ่านส่วนตัวใหม่เรียบร้อยแล้ว ยินดีต้อนรับสู่ DmCare!');
-      await startAuthenticatedSession(res.user || { ...state.currentUser, must_change_password: false });
+      const nextUser = res.user || { ...state.currentUser, must_change_password: false };
+      if (nextUser.must_setup_2fa && !nextUser.totp_enabled) {
+        showToast('ตั้งรหัสผ่านใหม่แล้ว — ขั้นตอนสุดท้าย: ตั้งค่า 2FA');
+      } else {
+        showToast('ตั้งรหัสผ่านส่วนตัวใหม่เรียบร้อยแล้ว ยินดีต้อนรับสู่ DmCare!');
+      }
+      await startAuthenticatedSession(nextUser);
     } catch (err) {
       els.forcePwErrorBox.textContent = err.message;
       els.forcePwErrorBox.classList.remove('hidden');
     } finally {
       els.forcePwSubmitBtn.disabled = false;
     }
+  });
+
+  // Mandatory First-Login 2FA Enrollment Form (Step 2 of 2)
+  els.force2faLogoutBtn?.addEventListener('click', async () => {
+    try {
+      await api('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    showLoginScreen();
+  });
+  els.force2faRefreshQrBtn?.addEventListener('click', () => loadForce2faQr());
+  els.force2faCopySecretBtn?.addEventListener('click', async () => {
+    const raw = (els.force2faSecretText?.dataset.rawSecret || els.force2faSecretText?.textContent || '').trim();
+    if (!raw || raw === '-') return;
+    try {
+      await navigator.clipboard.writeText(raw);
+      showToast('คัดลอกคีย์ 2FA เรียบร้อยแล้ว');
+    } catch {
+      showToast('กรุณาเลือกคีย์เพื่อคัดลอก');
+    }
+  });
+  els.force2faForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    els.force2faErrorBox.classList.add('hidden');
+    const code = String(els.force2faCodeInput.value || '').trim();
+    if (!code) return;
+    els.force2faSubmitBtn.disabled = true;
+    try {
+      const res = await api('/api/auth/2fa/enable', {
+        method: 'POST',
+        body: JSON.stringify({
+          setupToken: state.force2faSetupToken,
+          code,
+        }),
+      });
+      state.force2faCompletedUser = res.user || { ...state.currentUser, totp_enabled: true, must_setup_2fa: false };
+      state.force2faRecoveryCodes = Array.isArray(res.recoveryCodes) ? res.recoveryCodes : [];
+      els.force2faSetupStage.classList.add('hidden');
+      els.force2faRecoveryGrid.replaceChildren(
+        ...state.force2faRecoveryCodes.map((c) => {
+          const item = document.createElement('code');
+          item.className = 'totp-recovery-code mono';
+          item.textContent = c;
+          return item;
+        })
+      );
+      els.force2faRecoveryStage.classList.remove('hidden');
+      showToast('เปิดใช้งาน 2FA สำเร็จ! กรุณาบันทึกรหัสสำรองฉุกเฉินไว้ก่อนเข้าใช้งาน');
+    } catch (err) {
+      els.force2faErrorBox.textContent = err.message;
+      els.force2faErrorBox.classList.remove('hidden');
+    } finally {
+      els.force2faSubmitBtn.disabled = false;
+    }
+  });
+  els.force2faCopyRecoveryBtn?.addEventListener('click', async () => {
+    const list = state.force2faRecoveryCodes || [];
+    if (!list.length) return;
+    try {
+      await navigator.clipboard.writeText(list.join('\n'));
+      showToast('คัดลอกรหัสสำรอง 8 ชุดเรียบร้อยแล้ว');
+    } catch {
+      showToast('กรุณาเลือกข้อความเพื่อคัดลอก');
+    }
+  });
+  els.force2faFinishBtn?.addEventListener('click', async () => {
+    const finalUser = state.force2faCompletedUser || { ...state.currentUser, totp_enabled: true, must_setup_2fa: false };
+    state.force2faCompletedUser = null;
+    state.force2faRecoveryCodes = [];
+    state.force2faSetupToken = null;
+    els.force2faScreen?.classList.add('hidden');
+    await startAuthenticatedSession(finalUser);
   });
 
   els.newWorkspaceForm.addEventListener('submit', async (e) => {
@@ -5837,6 +5932,7 @@ function showLoginScreen(errorMsg = '') {
   state.conversations = [];
   els.appShell.classList.add('hidden');
   els.forcePwScreen.classList.add('hidden');
+  els.force2faScreen?.classList.add('hidden');
   els.loginScreen.classList.remove('hidden');
   document.title = BASE_TITLE;
   if (errorMsg) {
@@ -5851,16 +5947,69 @@ function showForcePasswordScreen(user) {
   disconnectSse();
   state.currentUser = user;
   els.loginScreen.classList.add('hidden');
+  els.force2faScreen?.classList.add('hidden');
   els.appShell.classList.add('hidden');
   els.forcePwErrorBox.classList.add('hidden');
   els.forcePwForm.reset();
-  els.forcePwSubtitle.textContent = `บัญชี ${user.email} ใช้รหัสผ่านชั่วคราวแบบใช้ครั้งเดียว กรุณาตั้งรหัสผ่านส่วนตัวใหม่ก่อนเข้าใช้งาน`;
+  const needs2faNext = Boolean(user?.must_setup_2fa && !user?.totp_enabled);
+  els.forcePwSteps?.classList.toggle('hidden', !needs2faNext);
+  els.forcePwSubmitBtn.textContent = needs2faNext
+    ? 'บันทึกรหัสผ่าน & ไปตั้งค่า 2FA →'
+    : 'บันทึกรหัสผ่านใหม่ & เข้าสู่ระบบ';
+  els.forcePwSubtitle.textContent = needs2faNext
+    ? `บัญชี ${user.email} เข้าใช้งานครั้งแรก กรุณาตั้งรหัสผ่านส่วนตัวใหม่ก่อน และตั้งค่า 2FA ในขั้นตอนถัดไป`
+    : `บัญชี ${user.email} ใช้รหัสผ่านชั่วคราวแบบใช้ครั้งเดียว กรุณาตั้งรหัสผ่านส่วนตัวใหม่ก่อนเข้าใช้งาน`;
   els.forcePwScreen.classList.remove('hidden');
+}
+
+async function loadForce2faQr() {
+  if (!els.force2faQrWrap) return;
+  els.force2faQrWrap.textContent = 'กำลังสร้าง QR Code...';
+  els.force2faErrorBox?.classList.add('hidden');
+  try {
+    const res = await api('/api/auth/2fa/setup', { method: 'POST' });
+    state.force2faSetupToken = res.setupToken;
+    els.force2faQrWrap.innerHTML = res.qrSvg || '';
+    if (els.force2faSecretText) {
+      els.force2faSecretText.textContent = res.formattedSecret || res.secret || '-';
+      els.force2faSecretText.dataset.rawSecret = res.secret || '';
+    }
+  } catch (err) {
+    els.force2faQrWrap.textContent = 'สร้าง QR ไม่สำเร็จ';
+    if (els.force2faErrorBox) {
+      els.force2faErrorBox.textContent = err.message;
+      els.force2faErrorBox.classList.remove('hidden');
+    }
+  }
+}
+
+function showForce2faScreen(user) {
+  disconnectSse();
+  state.currentUser = user;
+  state.force2faSetupToken = null;
+  state.force2faCompletedUser = null;
+  state.force2faRecoveryCodes = [];
+  els.loginScreen.classList.add('hidden');
+  els.forcePwScreen.classList.add('hidden');
+  els.appShell.classList.add('hidden');
+  els.force2faErrorBox?.classList.add('hidden');
+  els.force2faForm?.reset();
+  els.force2faSetupStage?.classList.remove('hidden');
+  els.force2faRecoveryStage?.classList.add('hidden');
+  if (els.force2faSubtitle) {
+    els.force2faSubtitle.textContent = `บัญชี ${user.email} ต้องเปิดใช้งาน 2FA ด้วย Google Authenticator หรือ Authy ก่อนเข้าใช้งานระบบ`;
+  }
+  els.force2faScreen?.classList.remove('hidden');
+  loadForce2faQr();
 }
 
 async function startAuthenticatedSession(user) {
   if (user?.must_change_password) {
     showForcePasswordScreen(user);
+    return;
+  }
+  if (user?.must_setup_2fa && !user?.totp_enabled) {
+    showForce2faScreen(user);
     return;
   }
   state.currentUser = user;
@@ -5874,6 +6023,7 @@ async function startAuthenticatedSession(user) {
 
   els.loginScreen.classList.add('hidden');
   els.forcePwScreen.classList.add('hidden');
+  els.force2faScreen?.classList.add('hidden');
   els.appShell.classList.remove('hidden');
 
   const boot = await api('/api/bootstrap');

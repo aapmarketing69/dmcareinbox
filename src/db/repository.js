@@ -160,9 +160,9 @@ export function createRepository(db, encryptionKey) {
         );
 
         db.prepare(`
-          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, must_change_password, role, avatar_color, is_active)
-          VALUES (?, ?, ?, ?, ?, ?, 'owner', '#2563eb', 1)
-        `).run(ownerId, wsId, String(ownerName).trim(), cleanEmail, pwHash, mustChangePassword ? 1 : 0);
+          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, must_change_password, must_setup_2fa, role, avatar_color, is_active)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'owner', '#2563eb', 1)
+        `).run(ownerId, wsId, String(ownerName).trim(), cleanEmail, pwHash, mustChangePassword ? 1 : 0, mustChangePassword ? 1 : 0);
 
         // Clean starter workspace: 2 helpful global quick replies + 1 empty starter campaign (ZERO dummy channels!)
         db.prepare(`
@@ -279,8 +279,8 @@ export function createRepository(db, encryptionKey) {
     listAgents(workspaceId = null) {
       if (workspaceId) ensureWorkspaceDefaultRoles(workspaceId);
       const sql = workspaceId
-        ? 'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
-        : 'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
+        ? 'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
+        : 'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
       const rows = workspaceId ? db.prepare(sql).all(workspaceId) : db.prepare(sql).all();
       const deptRows = workspaceId
         ? db.prepare('SELECT workspace_id, name, color, permissions FROM workspace_departments WHERE workspace_id = ?').all(workspaceId)
@@ -315,6 +315,7 @@ export function createRepository(db, encryptionKey) {
           permissions: effectivePerms,
           is_active: Boolean(a.is_active),
           must_change_password: Boolean(a.must_change_password),
+          must_setup_2fa: Boolean(a.must_setup_2fa),
           totp_enabled: Boolean(a.totp_enabled),
           session_version: Number(a.session_version || 1),
           is_super_admin: isSuper,
@@ -326,12 +327,12 @@ export function createRepository(db, encryptionKey) {
 
     getAgentById(id) {
       const a = db
-        .prepare('SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
+        .prepare('SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
         .get(id);
       if (!a) return null;
       ensureWorkspaceDefaultRoles(a.workspace_id || 'ws_default');
       const fresh = db
-        .prepare('SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
+        .prepare('SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
         .get(id);
       const ownPerms = sanitizePermissions(safeJsonParse(fresh.permissions, {}));
       const deptEntry = fresh.department
@@ -358,6 +359,7 @@ export function createRepository(db, encryptionKey) {
         permissions: effectivePerms,
         is_active: Boolean(fresh.is_active),
         must_change_password: Boolean(fresh.must_change_password),
+        must_setup_2fa: Boolean(fresh.must_setup_2fa),
         totp_enabled: Boolean(fresh.totp_enabled),
         session_version: Number(fresh.session_version || 1),
         is_super_admin: isSuper,
@@ -382,7 +384,7 @@ export function createRepository(db, encryptionKey) {
     enableAgentTotp(agentId, { secretEncrypted, recoveryHashes = [] }) {
       db.prepare(`
         UPDATE agents
-        SET totp_enabled = 1, totp_secret_encrypted = ?, totp_recovery_hashes = ?
+        SET totp_enabled = 1, must_setup_2fa = 0, totp_secret_encrypted = ?, totp_recovery_hashes = ?
         WHERE id = ?
       `).run(secretEncrypted, JSON.stringify(recoveryHashes), agentId);
       return this.getAgentById(agentId);
@@ -486,8 +488,8 @@ export function createRepository(db, encryptionKey) {
       try {
         const cleanPerms = JSON.stringify(sanitizePermissions(permissions));
         db.prepare(`
-          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, role, role_id, department, job_title, permissions, avatar_color, is_active)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, must_change_password, must_setup_2fa, role, role_id, department, job_title, permissions, avatar_color, is_active)
+          VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, 1)
         `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, resolvedLegacyRole, resolvedRoleId, String(department || '').trim().slice(0, 80), String(jobTitle || '').trim().slice(0, 80), cleanPerms, avatarColor || '#2563eb');
 
         if (Array.isArray(channelIds) && channelIds.length > 0) {
@@ -553,10 +555,10 @@ export function createRepository(db, encryptionKey) {
         }
         if (typeof password === 'string' && password.length > 0) {
           const pwHash = hashPassword(password);
-          db.prepare('UPDATE agents SET password_hash = ?, session_version = COALESCE(session_version, 1) + 1 WHERE id = ?').run(pwHash, agentId);
+          db.prepare('UPDATE agents SET password_hash = ?, must_change_password = 1, session_version = COALESCE(session_version, 1) + 1 WHERE id = ?').run(pwHash, agentId);
         }
         if (resetTotp === true) {
-          db.prepare("UPDATE agents SET totp_enabled = 0, totp_secret_encrypted = NULL, totp_recovery_hashes = '[]' WHERE id = ?").run(agentId);
+          db.prepare("UPDATE agents SET totp_enabled = 0, must_setup_2fa = 1, totp_secret_encrypted = NULL, totp_recovery_hashes = '[]' WHERE id = ?").run(agentId);
         }
         if (forceLogout === true || isActive === false) {
           db.prepare('UPDATE agents SET session_version = COALESCE(session_version, 1) + 1 WHERE id = ?').run(agentId);

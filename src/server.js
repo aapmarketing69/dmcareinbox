@@ -412,9 +412,12 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         if (!setupPayload || setupPayload.sub !== authUser.id || !setupPayload.sec) {
           return sendJson(res, 400, { error: 'QR Code ตั้งค่า 2FA หมดเวลาแล้ว กรุณากดสร้าง QR ใหม่' });
         }
-        const rawAgent = await repo.getAgentByEmailWithHash(authUser.email);
-        if (!verifyPassword(body.currentPassword || '', rawAgent.password_hash)) {
-          return sendJson(res, 400, { error: 'รหัสผ่านปัจจุบันไม่ถูกต้อง' });
+        const isMandatoryOnboarding = Boolean(authUser.must_setup_2fa && !authUser.totp_enabled);
+        if (!isMandatoryOnboarding || (typeof body.currentPassword === 'string' && body.currentPassword.length > 0)) {
+          const rawAgent = await repo.getAgentByEmailWithHash(authUser.email);
+          if (!verifyPassword(body.currentPassword || '', rawAgent.password_hash)) {
+            return sendJson(res, 400, { error: 'รหัสผ่านปัจจุบันไม่ถูกต้อง' });
+          }
         }
         const plainSecret = decryptSecret(setupPayload.sec, config.encryptionKey);
         if (!verifyTotpCode(plainSecret, body.code)) {
@@ -452,6 +455,14 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         }
         const updatedUser = await repo.disableAgentTotp(authUser.id);
         return sendJson(res, 200, { ok: true, user: updatedUser });
+      }
+
+      // Enforce mandatory 2FA enrollment on first login (and after manager 2FA unlock)
+      if (authUser.must_setup_2fa && !authUser.totp_enabled) {
+        return sendJson(res, 403, {
+          code: 'MUST_SETUP_2FA',
+          error: 'กรุณาตั้งค่า 2FA (Google Authenticator) ก่อนเข้าใช้งานระบบ',
+        });
       }
 
       const workspaceId = activeWorkspaceId || 'ws_default';

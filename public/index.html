@@ -73,9 +73,14 @@
     </div>
   </section>
 
-  <!-- Mandatory First-Login 1-Time Password Change Screen -->
+  <!-- Mandatory First-Login 1-Time Password Change Screen (Step 1 of 2) -->
   <section id="forcePwScreen" class="login-screen hidden" aria-label="ตั้งรหัสผ่านใหม่ครั้งแรก">
     <div class="login-card">
+      <div id="forcePwSteps" class="onboard-steps hidden">
+        <span class="onboard-step active">1. เปลี่ยนรหัสผ่าน</span>
+        <span class="onboard-step-arrow">→</span>
+        <span class="onboard-step">2. ตั้งค่า 2FA</span>
+      </div>
       <div class="login-brand">
         <span class="brand-logo login-logo" aria-hidden="true">🔑</span>
         <div>
@@ -101,6 +106,73 @@
         <button type="submit" id="forcePwSubmitBtn" class="btn btn-primary full-width">บันทึกรหัสผ่านใหม่ &amp; เข้าสู่ระบบ</button>
         <button type="button" id="forcePwLogoutBtn" class="btn btn-secondary full-width">ออกจากระบบ</button>
       </form>
+    </div>
+  </section>
+
+  <!-- Mandatory First-Login 2FA Enrollment Screen (Step 2 of 2) -->
+  <section id="force2faScreen" class="login-screen hidden" aria-label="ตั้งค่า 2FA ก่อนเข้าใช้งาน">
+    <div class="login-card onboard-2fa-card">
+      <div class="onboard-steps">
+        <span class="onboard-step done">✓ 1. เปลี่ยนรหัสผ่านแล้ว</span>
+        <span class="onboard-step-arrow">→</span>
+        <span class="onboard-step active">2. ตั้งค่า 2FA</span>
+      </div>
+      <div class="login-brand">
+        <span class="brand-logo login-logo" aria-hidden="true">🛡</span>
+        <div>
+          <h1>เปิดใช้งาน 2FA (บังคับครั้งแรก)</h1>
+          <p id="force2faSubtitle">สแกน QR ด้วยแอป Google Authenticator หรือ Authy แล้วกรอกรหัส 6 หลักเพื่อยืนยัน</p>
+        </div>
+      </div>
+
+      <div id="force2faSetupStage">
+        <div class="onboard-qr-box">
+          <div id="force2faQrWrap" class="totp-qr-wrap">กำลังสร้าง QR Code...</div>
+          <div class="onboard-secret-row">
+            <span style="font-size:11.5px;color:#64748b;">หรือกรอกคีย์ด้วยตนเอง:</span>
+            <div style="display:flex;align-items:center;gap:6px;justify-content:center;flex-wrap:wrap;">
+              <code id="force2faSecretText" class="mono" style="font-size:12px;background:#f1f5f9;padding:4px 8px;border-radius:6px;user-select:all;">-</code>
+              <button type="button" id="force2faCopySecretBtn" class="btn btn-secondary compact">คัดลอกคีย์</button>
+              <button type="button" id="force2faRefreshQrBtn" class="btn btn-secondary compact">สร้าง QR ใหม่</button>
+            </div>
+          </div>
+        </div>
+
+        <form id="force2faForm" class="login-form" style="margin-top:12px;">
+          <label class="field-group">
+            <span>กรอกรหัส 6 หลักจากแอป Authenticator</span>
+            <input
+              id="force2faCodeInput"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength="12"
+              class="text-input mono totp-code-input"
+              placeholder="000000"
+              required
+            />
+          </label>
+          <div id="force2faErrorBox" class="login-error hidden" role="alert"></div>
+          <button type="submit" id="force2faSubmitBtn" class="btn btn-primary full-width">ยืนยัน &amp; เปิดใช้งาน 2FA</button>
+          <button type="button" id="force2faLogoutBtn" class="btn btn-secondary full-width">ออกจากระบบ</button>
+        </form>
+      </div>
+
+      <div id="force2faRecoveryStage" class="hidden">
+        <div class="totp-recovery-box" style="margin-top:4px;">
+          <strong style="font-size:13px;color:#065f46;">✅ เปิดใช้งาน 2FA สำเร็จแล้ว!</strong>
+          <p style="margin:6px 0 10px;font-size:12px;color:#475569;">
+            เก็บรหัสสำรองฉุกเฉิน 8 ชุดนี้ไว้ในที่ปลอดภัย (แต่ละรหัสใช้ได้ 1 ครั้งกรณีทำมือถือหาย):
+          </p>
+          <div id="force2faRecoveryGrid" class="totp-recovery-grid"></div>
+          <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+            <button type="button" id="force2faCopyRecoveryBtn" class="btn btn-secondary compact" style="flex:1;">📋 คัดลอกรหัสสำรองทั้งหมด</button>
+          </div>
+        </div>
+        <button type="button" id="force2faFinishBtn" class="btn btn-primary full-width" style="margin-top:12px;">
+          ✓ บันทึกรหัสสำรองแล้ว — เข้าสู่ระบบ DmCare
+        </button>
+      </div>
     </div>
   </section>
 
@@ -163,7 +235,7 @@
         </button>
         <button type="button" id="miniDashboardBtn" class="mini-rail-btn hidden" title="Dashboard">📊</button>
         <button type="button" id="miniAgentsBtn" class="mini-rail-btn hidden" title="ทีม &amp; สิทธิ์">👥</button>
-        <button type="button" id="miniSaasBtn" class="mini-rail-btn hidden" title="ลูกค้า SaaS">🏢</button>
+        <button type="button" id="miniSaasBtn" class="mini-rail-btn hidden" title="องค์กร">🏢</button>
         <button type="button" id="miniCampaignsBtn" class="mini-rail-btn" title="กิจกรรม &amp; โค้ด (.xls)">🎁</button>
         <button type="button" id="miniManageChannelsBtn" class="mini-rail-btn hidden" title="ตั้งค่าร้าน">⚙</button>
       </div>
@@ -194,7 +266,7 @@
           <button type="button" id="openSaasAdminBtn" class="sidebar-menu-item hidden">
             <span class="menu-item-left">
               <span class="menu-icon" aria-hidden="true">🏢</span>
-              <span class="menu-label">ลูกค้า SaaS</span>
+              <span class="menu-label">องค์กร</span>
             </span>
           </button>
           <button type="button" id="openCampaignsBtn" class="sidebar-menu-item">
@@ -1214,7 +1286,7 @@
   <dialog id="saasAdminDialog" class="modal modal-2xl">
     <div class="modal-body">
       <div class="modal-header">
-        <h3>🏢 แผงควบคุมลูกค้า SaaS &amp; แพ็กเกจ (Super Admin)</h3>
+        <h3>🏢 จัดการองค์กร &amp; แพ็กเกจ (Super Admin)</h3>
         <button type="button" class="icon-btn" data-close-dialog="saasAdminDialog" aria-label="ปิด">&times;</button>
       </div>
 
