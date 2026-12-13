@@ -57,15 +57,15 @@
         <div class="login-demo-title">บัญชีเริ่มต้นสำหรับทดสอบ (คลิกเพื่อกรอกอัตโนมัติ):</div>
         <div class="login-demo-grid">
           <button type="button" class="demo-cred-btn" data-demo-email="may@shop.local" data-demo-pass="admin1234">
-            <strong>แอดมินเมย์ (Super Admin)</strong>
-            <span>เจ้าของระบบ DmCare · may@shop.local</span>
+            <strong>แอดมินเมย์ (Tier 0 เจ้าของระบบ)</strong>
+            <span>Super Admin DmCare · may@shop.local</span>
           </button>
           <button type="button" class="demo-cred-btn" data-demo-email="ton@shop.local" data-demo-pass="agent1234">
-            <strong>แอดมินต้น (Agent)</strong>
+            <strong>แอดมินต้น (Tier 3 แอดมิน)</strong>
             <span>สิทธิ์เฉพาะ a1–a3, b1–b3 · ton@shop.local</span>
           </button>
           <button type="button" class="demo-cred-btn" data-demo-email="fah@shop.local" data-demo-pass="agent1234">
-            <strong>แอดมินฟ้า (Agent)</strong>
+            <strong>แอดมินฟ้า (Tier 3 แอดมิน)</strong>
             <span>สิทธิ์เฉพาะ a4–a5, b4–b5 · fah@shop.local</span>
           </button>
         </div>
@@ -233,7 +233,9 @@
         <button type="button" id="miniTeamBoardBtn" class="mini-rail-btn" title="งาน (To-Do) &amp; ประกาศทีม">
           📋<span id="miniTeamBoardDot" class="mini-badge hidden"></span>
         </button>
+        <button type="button" id="miniCrmBtn" class="mini-rail-btn" title="ลูกค้า CRM">📇</button>
         <button type="button" id="miniDashboardBtn" class="mini-rail-btn hidden" title="Dashboard">📊</button>
+        <button type="button" id="miniAuditLogBtn" class="mini-rail-btn hidden" title="ประวัติงาน (Audit Log)">📜</button>
         <button type="button" id="miniAgentsBtn" class="mini-rail-btn hidden" title="ทีม &amp; สิทธิ์">👥</button>
         <button type="button" id="miniSaasBtn" class="mini-rail-btn hidden" title="องค์กร">🏢</button>
         <button type="button" id="miniCampaignsBtn" class="mini-rail-btn" title="กิจกรรม &amp; โค้ด (.xls)">🎁</button>
@@ -255,6 +257,18 @@
             </span>
             <span class="menu-item-right">
               <span id="teamBoardBadge" class="badge hidden">0</span>
+            </span>
+          </button>
+          <button type="button" id="openCrmBtn" class="sidebar-menu-item" title="ค้นหาประวัติลูกค้า ยูสเซอร์ เบอร์โทร เลขบัญชี ข้ามทุกร้าน">
+            <span class="menu-item-left">
+              <span class="menu-icon" aria-hidden="true">📇</span>
+              <span class="menu-label">ลูกค้า CRM</span>
+            </span>
+          </button>
+          <button type="button" id="openAuditLogBtn" class="sidebar-menu-item hidden" title="ประวัติการทำงานในองค์กร (Audit Log)">
+            <span class="menu-item-left">
+              <span class="menu-icon" aria-hidden="true">📜</span>
+              <span class="menu-label">ประวัติงาน</span>
             </span>
           </button>
           <button type="button" id="openAgentsBtn" class="sidebar-menu-item hidden" title="จัดการทีมแอดมิน Role ฝ่าย และสิทธิ์แยกร้านค้า">
@@ -395,7 +409,7 @@
           id="searchInput"
           type="search"
           class="text-input"
-          placeholder="ค้นหาชื่อลูกค้า, ข้อความ, รหัสร้าน..."
+          placeholder="ค้นหาชื่อ, ยูสเซอร์, เบอร์, บัญชี, ข้อความ..."
           aria-label="ค้นหาแชท"
         />
         <div class="status-tabs" role="tablist">
@@ -561,7 +575,7 @@
     <!-- Column 4: Customer & Webhook Details -->
     <aside id="infoPanel" class="info-panel hidden" aria-label="ข้อมูลลูกค้าและช่องทาง">
       <div class="info-section">
-        <h3>ข้อมูลลูกค้า</h3>
+        <h3>ข้อมูลลูกค้า (CRM)</h3>
         <dl class="meta-list">
           <dt>ชื่อที่แสดง</dt>
           <dd class="customer-name-dd">
@@ -580,6 +594,40 @@
           <dt>ร้านค้า / ช่องทาง</dt>
           <dd id="infoChannelName">-</dd>
         </dl>
+
+        <form id="crmProfileForm" class="crm-inline-form">
+          <label class="crm-field">
+            <span>ระดับลูกค้า</span>
+            <select id="crmTierSelect" class="select-input compact">
+              <option value="normal">ทั่วไป</option>
+              <option value="vip">⭐ VIP</option>
+              <option value="watchlist">⚠️ เฝ้าระวัง</option>
+              <option value="blacklist">🚫 แบล็กลิสต์</option>
+            </select>
+          </label>
+          <label class="crm-field">
+            <span>ยูสเซอร์ลูกค้า (Username / ID)</span>
+            <div class="crm-input-row">
+              <input id="crmUsernameInput" type="text" class="text-input compact mono" placeholder="เช่น APPG0806356042" maxlength="120" />
+              <button type="button" class="crm-copy-btn" data-copy-input="crmUsernameInput" title="คัดลอกยูสเซอร์">📋</button>
+            </div>
+          </label>
+          <label class="crm-field">
+            <span>เบอร์โทรศัพท์</span>
+            <div class="crm-input-row">
+              <input id="crmPhoneInput" type="tel" class="text-input compact mono" placeholder="เช่น 0806356042" maxlength="40" />
+              <button type="button" class="crm-copy-btn" data-copy-input="crmPhoneInput" title="คัดลอกเบอร์โทร">📋</button>
+            </div>
+          </label>
+          <label class="crm-field">
+            <span>ธนาคาร &amp; เลขบัญชี</span>
+            <div class="crm-input-row">
+              <input id="crmBankInput" type="text" class="text-input compact mono" placeholder="เช่น กรุงเทพ 5894189801" maxlength="160" />
+              <button type="button" class="crm-copy-btn" data-copy-input="crmBankInput" title="คัดลอกเลขบัญชี">📋</button>
+            </div>
+          </label>
+          <button type="submit" id="saveCrmBtn" class="btn btn-primary compact full-width">บันทึกข้อมูล CRM</button>
+        </form>
       </div>
 
       <div class="info-section">
@@ -593,13 +641,13 @@
 
       <div class="info-section">
         <h3>บันทึกช่วยจำ (Notes)</h3>
-        <textarea id="customerNotesInput" rows="6" class="text-input" placeholder="บันทึกข้อมูลลูกค้า เบอร์โทร เลขบัญชี หรือเลขพัสดุ..."></textarea>
+        <textarea id="customerNotesInput" rows="5" class="text-input" placeholder="บันทึกข้อมูลเพิ่มเติม หรือรายละเอียดเคสลูกค้า..."></textarea>
         <button type="button" id="saveNotesBtn" class="btn btn-secondary full-width" style="margin-top:8px;">
           บันทึกโน้ต
         </button>
       </div>
 
-      <div class="info-section voucher-panel voucher-panel-collapsible">
+      <div id="aiVerifyPanelWrap" class="info-section voucher-panel voucher-panel-collapsible hidden">
         <button type="button" id="toggleAiPanelBtn" class="voucher-panel-toggle" aria-expanded="false">
           <span class="voucher-toggle-left">
             <span class="nav-chevron" aria-hidden="true">▾</span>
@@ -899,7 +947,7 @@
         <div class="security-section-head">
           <div>
             <strong>👤 ข้อมูลส่วนตัวของฉัน</strong>
-            <div class="security-sub">🔒 เห็นได้เฉพาะคุณและผู้ดูแลสูงสุด (Tier 1) เท่านั้น พนักงานคนอื่นไม่สามารถดูได้</div>
+            <div class="security-sub">🔒 เห็นได้เฉพาะคุณและ Tier 0 เจ้าของระบบเท่านั้น แอดมินคนอื่นไม่สามารถดูได้</div>
           </div>
         </div>
         <label class="field-group">
@@ -1071,10 +1119,6 @@
               </select>
             </label>
             <label class="field-group">
-              <span>🏷 ตำแหน่งงาน (ไม่บังคับ · พิมพ์เองได้)</span>
-              <input id="agJobTitleInput" type="text" class="text-input" placeholder="ปล่อยว่างได้ หรือพิมพ์ชื่อตำแหน่ง..." maxlength="80" />
-            </label>
-            <label class="field-group">
               <span>รหัสผ่าน (<span id="agPwHint">อย่างน้อย 6 ตัว</span>)</span>
               <input id="agPasswordInput" type="password" class="text-input" placeholder="••••••" />
             </label>
@@ -1082,11 +1126,11 @@
 
           <div id="agPersonalInfoWrap" class="agent-form-grid hidden" style="margin-top:6px;padding-top:8px;border-top:1px dashed #e2e8f0;">
             <label class="field-group">
-              <span>👤 ชื่อ-นามสกุลจริง (เห็นเฉพาะ Tier 1)</span>
+              <span>👤 ชื่อ-นามสกุลจริง (เห็นเฉพาะ Tier 0 เจ้าของระบบ)</span>
               <input id="agFullNameInput" type="text" class="text-input" placeholder="เช่น นายสมชาย ใจดี" maxlength="120" />
             </label>
             <label class="field-group">
-              <span>🎂 วันเดือนปีเกิด (สำหรับ Happy Birthday · Tier 1)</span>
+              <span>🎂 วันเดือนปีเกิด (สำหรับ Happy Birthday · Tier 0)</span>
               <input id="agBirthDateInput" type="date" class="text-input" />
             </label>
           </div>
@@ -1105,10 +1149,10 @@
         <div id="agentsListContainer" class="qr-manage-list"></div>
       </div>
 
-      <!-- Tab 2: Custom Workspace Roles (Tier 1 & Tier 2) -->
+      <!-- Tab 2: Custom Workspace Roles (Tier 0 & Tier 1) -->
       <div id="agRolesPanel" class="team-tab-panel hidden">
         <div class="camp-top-bar">
-          <span style="font-size:12.5px;color:#64748b;">สร้าง Role ใหม่ เปลี่ยนชื่อ เลือกสี และติ๊กกำหนดสิทธิ์แต่ละข้อได้อิสระ (เช่น เจ้าของ, หัวหน้า, พนักงาน)</span>
+          <span style="font-size:12.5px;color:#64748b;">สร้าง Role ใหม่ เปลี่ยนชื่อ เลือกสี และติ๊กกำหนดสิทธิ์แต่ละข้อได้อิสระ (เช่น เจ้าของ, หัวหน้าทีม, แอดมิน)</span>
           <button type="button" id="openNewRoleFormBtn" class="btn btn-primary compact">+ สร้าง Role ใหม่</button>
         </div>
 
@@ -1117,7 +1161,7 @@
           <div class="agent-form-grid">
             <label class="field-group" style="grid-column:1 / -1;">
               <span>ชื่อ Role (ตั้งชื่อเองได้อิสระ)</span>
-              <input id="roleNameInput" type="text" class="text-input" placeholder="เช่น เจ้าของ, หัวหน้า, พนักงาน, ฝ่ายเติมเครดิต, หัวหน้ากะดึก" maxlength="60" required />
+              <input id="roleNameInput" type="text" class="text-input" placeholder="เช่น เจ้าของ, หัวหน้าทีม, แอดมิน, ฝ่ายเติมเครดิต" maxlength="60" required />
             </label>
             <div class="field-group" style="grid-column:1 / -1;">
               <span>🎨 สีป้าย Role</span>
@@ -1293,7 +1337,7 @@
 
       <div>
         <div class="dash-section-title">
-          <span>👥 ผลงานทีมแอดมิน (Agent KPI)</span>
+          <span>👥 ผลงานทีมแอดมิน (KPI)</span>
         </div>
         <div class="voucher-table-wrap" style="max-height:190px;">
           <table class="voucher-table">
@@ -1607,6 +1651,82 @@
 
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-close-dialog="teamBoardDialog">ปิดหน้าต่าง</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal 12: CRM Customer Directory (Cross-Shop Customer Search) -->
+  <dialog id="crmDialog" class="modal modal-2xl">
+    <div class="modal-body ch-manage-modal">
+      <div class="modal-header ch-manage-header">
+        <div class="ch-manage-title-wrap">
+          <h3>📇 รายชื่อลูกค้า CRM</h3>
+          <span id="crmCountPill" class="ch-quota-pill">0 รายการ</span>
+        </div>
+        <button type="button" class="icon-btn" data-close-dialog="crmDialog" aria-label="ปิด">&times;</button>
+      </div>
+
+      <div class="ch-toolbar">
+        <div class="ch-filter-pills" id="crmTierFilterPills">
+          <button type="button" class="ch-filter-pill active" data-crm-tier="all">ทั้งหมด</button>
+          <button type="button" class="ch-filter-pill" data-crm-tier="vip">⭐ VIP</button>
+          <button type="button" class="ch-filter-pill" data-crm-tier="normal">ทั่วไป</button>
+          <button type="button" class="ch-filter-pill" data-crm-tier="watchlist">⚠️ เฝ้าระวัง</button>
+          <button type="button" class="ch-filter-pill" data-crm-tier="blacklist">🚫 แบล็กลิสต์</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex:1;justify-content:flex-end;flex-wrap:wrap;">
+          <select id="crmChannelFilterSelect" class="select-input compact" aria-label="กรองตามร้านค้า" style="max-width:190px;">
+            <option value="all">ทุกร้านค้า</option>
+          </select>
+          <div class="ch-search-wrap" style="max-width:290px;">
+            <svg class="ch-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
+            <input id="crmSearchInput" type="search" class="ch-search-input" placeholder="ค้นหาชื่อ, ยูสเซอร์, เบอร์โทร, เลขบัญชี, แท็ก..." />
+          </div>
+        </div>
+      </div>
+
+      <div id="crmDirectoryList" class="ch-table-card" style="max-height:480px;"></div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog="crmDialog">ปิดหน้าต่าง</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal 13: Audit Log Viewer (Tier 0, Tier 1 เจ้าของ, Tier 2 หัวหน้าทีม) -->
+  <dialog id="auditLogDialog" class="modal modal-2xl">
+    <div class="modal-body ch-manage-modal">
+      <div class="modal-header ch-manage-header">
+        <div class="ch-manage-title-wrap">
+          <h3>📜 ประวัติการทำงาน (Audit Log)</h3>
+          <span id="auditLogCountPill" class="ch-quota-pill">0 รายการ</span>
+        </div>
+        <button type="button" class="icon-btn" data-close-dialog="auditLogDialog" aria-label="ปิด">&times;</button>
+      </div>
+
+      <div class="ch-toolbar">
+        <div class="ch-filter-pills" id="auditCatFilterPills">
+          <button type="button" class="ch-filter-pill active" data-audit-cat="all">ทั้งหมด</button>
+          <button type="button" class="ch-filter-pill" data-audit-cat="chat_crm">แชท &amp; CRM</button>
+          <button type="button" class="ch-filter-pill" data-audit-cat="channel">ร้านค้า</button>
+          <button type="button" class="ch-filter-pill" data-audit-cat="team">ทีม &amp; สิทธิ์</button>
+          <button type="button" class="ch-filter-pill" data-audit-cat="security">ความปลอดภัย</button>
+          <button type="button" class="ch-filter-pill" data-audit-cat="workspace">องค์กร</button>
+        </div>
+        <div class="ch-search-wrap" style="max-width:260px;">
+          <svg class="ch-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+          </svg>
+          <input id="auditSearchInput" type="search" class="ch-search-input" placeholder="ค้นหาชื่อผู้ทำ หรือรายละเอียด..." />
+        </div>
+      </div>
+
+      <div id="auditLogList" class="ch-table-card" style="max-height:480px;"></div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog="auditLogDialog">ปิดหน้าต่าง</button>
       </div>
     </div>
   </dialog>

@@ -76,6 +76,10 @@ CREATE TABLE IF NOT EXISTS customers (
   external_user_id TEXT NOT NULL,
   display_name TEXT NOT NULL,
   avatar_url TEXT,
+  crm_username TEXT NOT NULL DEFAULT '',
+  crm_phone TEXT NOT NULL DEFAULT '',
+  crm_bank TEXT NOT NULL DEFAULT '',
+  crm_tier TEXT NOT NULL DEFAULT 'normal',
   tags TEXT NOT NULL DEFAULT '[]',
   notes TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -276,6 +280,23 @@ CREATE TABLE IF NOT EXISTS workspace_roles (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ws_roles_ws ON workspace_roles(workspace_id, sort_order ASC, name ASC);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+  actor_id TEXT,
+  actor_name TEXT NOT NULL DEFAULT '',
+  actor_role TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'system',
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL DEFAULT '',
+  target_id TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL,
+  details_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_ws ON audit_logs(workspace_id, created_at DESC);
 `;
 
 export function initDb(customDbPath, customEncryptionKey, options = {}) {
@@ -403,6 +424,22 @@ function ensureAgentAuthColumns(db) {
   if (taskCols.length > 0 && !taskCols.includes('assigned_department')) {
     db.exec('ALTER TABLE team_tasks ADD COLUMN assigned_department TEXT');
   }
+
+  const custCols = db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name);
+  if (custCols.length > 0) {
+    if (!custCols.includes('crm_username')) {
+      db.exec("ALTER TABLE customers ADD COLUMN crm_username TEXT NOT NULL DEFAULT ''");
+    }
+    if (!custCols.includes('crm_phone')) {
+      db.exec("ALTER TABLE customers ADD COLUMN crm_phone TEXT NOT NULL DEFAULT ''");
+    }
+    if (!custCols.includes('crm_bank')) {
+      db.exec("ALTER TABLE customers ADD COLUMN crm_bank TEXT NOT NULL DEFAULT ''");
+    }
+    if (!custCols.includes('crm_tier')) {
+      db.exec("ALTER TABLE customers ADD COLUMN crm_tier TEXT NOT NULL DEFAULT 'normal'");
+    }
+  }
 }
 
 function ensureSuperAdminExists(db) {
@@ -448,6 +485,7 @@ function seedDefaultAgentAuthIfMissing(db, { adminPassword = 'admin1234' } = {})
         insertPerm.run(agentId, chId);
       }
     }
+    db.prepare(`UPDATE agents SET permissions = '{"can_see_all_channels":false}' WHERE id = ? AND (permissions IS NULL OR permissions = '{}' OR permissions = '')`).run(agentId);
   }
 
   db.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('agent_perms_seeded', '1')").run();

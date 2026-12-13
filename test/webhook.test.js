@@ -2347,14 +2347,14 @@ test('v1.2 Tier 2 Custom Departments, Rename Cascade, Member Assignment & Granul
   assert.equal(jtRes.json().agent.department, 'ฝ่ายการเงิน');
 });
 
-test('v1.2 Custom Workspace Roles: default Thai roles (เจ้าของ/หัวหน้า/พนักงาน), Tier 1 & Tier 2 create/rename/permissions & 15h policy', async () => {
-  // 1. Default workspace auto-seeds 3 Thai roles: เจ้าของ, หัวหน้า, พนักงาน
+test('v1.3 Custom Workspace Roles: default Thai roles (เจ้าของ/หัวหน้าทีม/แอดมิน), create/rename/permissions & 15h policy', async () => {
+  // 1. Default workspace auto-seeds 3 Thai roles: เจ้าของ, หัวหน้าทีม, แอดมิน
   const rolesRes = await app.inject({ method: 'GET', url: '/api/roles' });
   assert.equal(rolesRes.status, 200);
   const roleNames = rolesRes.json().roles.map((r) => r.name);
   assert.ok(roleNames.includes('เจ้าของ'));
-  assert.ok(roleNames.includes('หัวหน้า'));
-  assert.ok(roleNames.includes('พนักงาน'));
+  assert.ok(roleNames.includes('หัวหน้าทีม'));
+  assert.ok(roleNames.includes('แอดมิน'));
 
   // 2. Create a brand new Custom Role ("ฝ่ายเติมเครดิต") with dashboard + team board ON, channels OFF
   const createRoleRes = await app.inject({
@@ -2416,8 +2416,8 @@ test('v1.2 Custom Workspace Roles: default Thai roles (เจ้าของ/ห
   const tonMe = (await app.inject({ method: 'GET', url: '/api/auth/me', headers: { Cookie: tonLogin.cookie } })).json();
   assert.equal(tonMe.user.role_name, 'หัวหน้าเติมเครดิต');
 
-  // 5. Reassign agent_2 back to "พนักงาน" -> deletes custom role cleanly & restores 15h logout
-  const staffRole = rolesRes.json().roles.find((r) => r.name === 'พนักงาน');
+  // 5. Reassign agent_2 back to "แอดมิน" -> deletes custom role cleanly & restores 15h logout
+  const staffRole = rolesRes.json().roles.find((r) => r.name === 'แอดมิน');
   await app.inject({
     method: 'PATCH',
     url: '/api/agents/agent_2',
@@ -2583,4 +2583,88 @@ test('Personal Profile Privacy: Self-edit full_name & birth_date, visible ONLY t
   const tonInT1 = t1Agents.find((a) => a.id === 'agent_2');
   assert.equal(tonInT1.full_name, 'นายต้นกล้า ใจดี');
   assert.equal(tonInT1.birth_date, '1997-12-13');
+});
+
+test('v1.3 CRM Customer Directory & Audit Log RBAC (Tier 0/1/2 allowed, Tier 3 แอดมิน blocked 403)', async () => {
+  // 1. Update CRM fields (username, phone, bank, tier=vip) on a conversation
+  const convs = (await app.inject({ method: 'GET', url: '/api/conversations?box=all' })).json().conversations;
+  const target = convs[0];
+  const crmPatch = await app.inject({
+    method: 'PATCH',
+    url: `/api/conversations/${target.id}`,
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      customerUsername: 'APPG0806356042',
+      customerPhone: '0806356042',
+      customerBank: 'กรุงเทพ 5894189801',
+      customerTier: 'vip',
+    },
+  });
+  assert.equal(crmPatch.status, 200);
+  assert.equal(crmPatch.json().conversation.customer_username, 'APPG0806356042');
+  assert.equal(crmPatch.json().conversation.customer_phone, '0806356042');
+  assert.equal(crmPatch.json().conversation.customer_bank, 'กรุงเทพ 5894189801');
+  assert.equal(crmPatch.json().conversation.customer_tier, 'vip');
+
+  // 2. Search across chats by bank number and phone via /api/conversations?q=...
+  const searchByBank = (await app.inject({ method: 'GET', url: '/api/conversations?box=all&q=5894189801' })).json().conversations;
+  assert.ok(searchByBank.some((c) => c.id === target.id));
+
+  // 3. Search via dedicated CRM Directory (/api/crm/customers) by tier=vip & username
+  const crmRes = await app.inject({ method: 'GET', url: '/api/crm/customers?tier=vip&q=APPG0806356042' });
+  assert.equal(crmRes.status, 200);
+  const crmList = crmRes.json().customers;
+  assert.equal(crmList.length, 1);
+  assert.equal(crmList[0].conversation_id, target.id);
+  assert.equal(crmList[0].customer_bank, 'กรุงเทพ 5894189801');
+
+  // 4. Audit Log records the CRM update and is accessible to Tier 0 (Super Admin) & Tier 2 (หัวหน้าทีม)
+  const logsT0 = await app.inject({ method: 'GET', url: '/api/audit-logs?category=chat_crm' });
+  assert.equal(logsT0.status, 200);
+  assert.ok(logsT0.json().logs.some((l) => l.target_id === target.id && l.summary.includes('CRM')));
+
+  // Create a Tier 2 Supervisor ("หัวหน้าทีม") -> CAN view Audit Logs (200)!
+  const roles = (await app.inject({ method: 'GET', url: '/api/roles' })).json().roles;
+  const supRole = roles.find((r) => r.name === 'หัวหน้าทีม');
+  const supCreate = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'หัวหน้ากะเช้า',
+      email: 'sup_audit@shop.local',
+      password: 'initpassword1',
+      roleId: supRole.id,
+    },
+  });
+  assert.equal(supCreate.status, 201);
+  const { cookie: supCookie } = await loginAs('sup_audit@shop.local', 'initpassword1');
+  await completeOnboarding(supCookie, 'initpassword1', 'SupAuditPass99!');
+  const logsT2 = await app.rawInject({ method: 'GET', url: '/api/audit-logs', headers: { Cookie: supCookie } });
+  assert.equal(logsT2.status, 200);
+  assert.ok(logsT2.json().logs.length > 0);
+
+  // 5. Tier 3 Chat Admin ("แอดมิน") created without channel restriction sees ALL shops automatically,
+  //    AND is blocked (403) from Audit Logs!
+  const adminRole = roles.find((r) => r.name === 'แอดมิน');
+  const chatAdminCreate = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'แอดมินบอย (ทุกร้าน)',
+      email: 'boy_all@shop.local',
+      password: 'initpassword1',
+      roleId: adminRole.id,
+    },
+  });
+  assert.equal(chatAdminCreate.status, 201);
+  const { cookie: boyCookie } = await loginAs('boy_all@shop.local', 'initpassword1');
+  await completeOnboarding(boyCookie, 'initpassword1', 'BoyAllPass99!');
+
+  const boyChannels = (await app.rawInject({ method: 'GET', url: '/api/channels', headers: { Cookie: boyCookie } })).json().channels;
+  assert.ok(boyChannels.length >= 10, 'Default แอดมิน without shop restriction sees all workspace channels');
+
+  const boyAuditBlocked = await app.rawInject({ method: 'GET', url: '/api/audit-logs', headers: { Cookie: boyCookie } });
+  assert.equal(boyAuditBlocked.status, 403);
 });

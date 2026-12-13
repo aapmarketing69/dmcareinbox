@@ -87,6 +87,10 @@ const PG_SCHEMA_STATEMENTS = [
     external_user_id TEXT NOT NULL,
     display_name TEXT NOT NULL,
     avatar_url TEXT,
+    crm_username TEXT NOT NULL DEFAULT '',
+    crm_phone TEXT NOT NULL DEFAULT '',
+    crm_bank TEXT NOT NULL DEFAULT '',
+    crm_tier TEXT NOT NULL DEFAULT 'normal',
     tags TEXT NOT NULL DEFAULT '[]',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -266,6 +270,21 @@ const PG_SCHEMA_STATEMENTS = [
     UNIQUE (workspace_id, name)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_ws_roles_ws ON workspace_roles(workspace_id, sort_order ASC, name ASC)`,
+  `CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+    actor_id TEXT,
+    actor_name TEXT NOT NULL DEFAULT '',
+    actor_role TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'system',
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT '',
+    target_id TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_logs_ws ON audit_logs(workspace_id, created_at DESC)`,
 ];
 
 const PG_MIGRATION_STATEMENTS = [
@@ -293,6 +312,10 @@ const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE quick_replies ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_read_by_agent_id TEXT`,
+  `ALTER TABLE customers ADD COLUMN IF NOT EXISTS crm_username TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE customers ADD COLUMN IF NOT EXISTS crm_phone TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE customers ADD COLUMN IF NOT EXISTS crm_bank TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE customers ADD COLUMN IF NOT EXISTS crm_tier TEXT NOT NULL DEFAULT 'normal'`,
   `ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_read_at TEXT`,
 ];
 
@@ -1015,6 +1038,10 @@ export function createPgRepository(pool, encryptionKey) {
         await client.query('BEGIN');
         const wsForPolicy = await this.getWorkspaceById(workspaceId);
         const require2faFlag = wsForPolicy?.require_2fa_onboarding === false ? 0 : 1;
+        const sanitizedPerms = sanitizePermissions(permissions);
+        if (Array.isArray(channelIds) && channelIds.length > 0 && resolvedLegacyRole === 'agent' && sanitizedPerms.can_see_all_channels === undefined) {
+          sanitizedPerms.can_see_all_channels = false;
+        }
         const cleanBirthDate = /^\d{4}-\d{2}-\d{2}$/.test(String(birthDate || '').trim()) ? String(birthDate).trim() : '';
         await client.query(
           `INSERT INTO agents (id, workspace_id, display_name, email, password_hash, must_change_password, must_setup_2fa, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active)
@@ -1032,7 +1059,7 @@ export function createPgRepository(pool, encryptionKey) {
             String(jobTitle || '').trim().slice(0, 80),
             String(fullName || '').trim().slice(0, 120),
             cleanBirthDate,
-            JSON.stringify(sanitizePermissions(permissions)),
+            JSON.stringify(sanitizedPerms),
             avatarColor || '#2563eb',
           ]
         );
@@ -1643,7 +1670,10 @@ export function createPgRepository(pool, encryptionKey) {
       return res.rows[0] ? this.getConversationSummaryById(res.rows[0].id) : null;
     },
 
-    async updateConversationMeta(conversationId, { status, assignedAgentId, tags, notes, isReplied, customerName, agentId = null }) {
+    async updateConversationMeta(
+      conversationId,
+      { status, assignedAgentId, tags, notes, isReplied, customerName, customerUsername, customerPhone, customerBank, customerTier, agentId = null }
+    ) {
       const convRes = await pool.query('SELECT * FROM conversations WHERE id = $1', [conversationId]);
       const conv = convRes.rows[0];
       if (!conv) return null;
@@ -1689,6 +1719,27 @@ export function createPgRepository(pool, encryptionKey) {
           conv.customer_id,
         ]);
       }
+      if (typeof customerUsername === 'string') {
+        await pool.query('UPDATE customers SET crm_username = $1 WHERE id = $2', [
+          customerUsername.trim().slice(0, 120),
+          conv.customer_id,
+        ]);
+      }
+      if (typeof customerPhone === 'string') {
+        await pool.query('UPDATE customers SET crm_phone = $1 WHERE id = $2', [
+          customerPhone.trim().slice(0, 40),
+          conv.customer_id,
+        ]);
+      }
+      if (typeof customerBank === 'string') {
+        await pool.query('UPDATE customers SET crm_bank = $1 WHERE id = $2', [
+          customerBank.trim().slice(0, 160),
+          conv.customer_id,
+        ]);
+      }
+      if (typeof customerTier === 'string' && ['normal', 'vip', 'watchlist', 'blacklist'].includes(customerTier)) {
+        await pool.query('UPDATE customers SET crm_tier = $1 WHERE id = $2', [customerTier, conv.customer_id]);
+      }
       return this.getConversationSummaryById(conversationId);
     },
 
@@ -1729,10 +1780,8 @@ export function createPgRepository(pool, encryptionKey) {
       }
       if (q && q.trim()) {
         const like = `%${q.trim()}%`;
-        const p1 = nextParam(like);
-        const p2 = nextParam(like);
-        const p3 = nextParam(like);
-        where.push(`(cust.display_name ILIKE ${p1} OR conv.last_message_preview ILIKE ${p2} OR ch.shop_code ILIKE ${p3})`);
+        const p = nextParam(like);
+        where.push(`(cust.display_name ILIKE ${p} OR cust.crm_username ILIKE ${p} OR cust.crm_phone ILIKE ${p} OR cust.crm_bank ILIKE ${p} OR cust.notes ILIKE ${p} OR cust.tags ILIKE ${p} OR conv.last_message_preview ILIKE ${p} OR ch.shop_code ILIKE ${p})`);
       }
 
       const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -1747,6 +1796,10 @@ export function createPgRepository(pool, encryptionKey) {
           ch.external_channel_id,
           cust.display_name AS customer_name,
           cust.external_user_id AS customer_external_id,
+          cust.crm_username AS customer_username,
+          cust.crm_phone AS customer_phone,
+          cust.crm_bank AS customer_bank,
+          cust.crm_tier AS customer_tier,
           cust.tags AS customer_tags,
           cust.notes AS customer_notes,
           ag.display_name AS assigned_agent_name,
@@ -1791,10 +1844,8 @@ export function createPgRepository(pool, encryptionKey) {
       }
       if (q && q.trim()) {
         const like = `%${q.trim()}%`;
-        const p1 = nextParam(like);
-        const p2 = nextParam(like);
-        const p3 = nextParam(like);
-        where.push(`(cust.display_name ILIKE ${p1} OR conv.last_message_preview ILIKE ${p2} OR ch.shop_code ILIKE ${p3})`);
+        const p = nextParam(like);
+        where.push(`(cust.display_name ILIKE ${p} OR cust.crm_username ILIKE ${p} OR cust.crm_phone ILIKE ${p} OR cust.crm_bank ILIKE ${p} OR cust.notes ILIKE ${p} OR cust.tags ILIKE ${p} OR conv.last_message_preview ILIKE ${p} OR ch.shop_code ILIKE ${p})`);
       }
 
       const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -1833,6 +1884,10 @@ export function createPgRepository(pool, encryptionKey) {
           ch.external_channel_id,
           cust.display_name AS customer_name,
           cust.external_user_id AS customer_external_id,
+          cust.crm_username AS customer_username,
+          cust.crm_phone AS customer_phone,
+          cust.crm_bank AS customer_bank,
+          cust.crm_tier AS customer_tier,
           cust.tags AS customer_tags,
           cust.notes AS customer_notes,
           ag.display_name AS assigned_agent_name,
@@ -1847,6 +1902,128 @@ export function createPgRepository(pool, encryptionKey) {
         [id]
       );
       return res.rows[0] ? formatConversationSummary(res.rows[0]) : null;
+    },
+
+    async listCrmCustomers({ workspaceId = null, allowedChannelIds = null, q = '', tier = 'all', channelId = 'all', limit = 150 } = {}) {
+      if (Array.isArray(allowedChannelIds) && allowedChannelIds.length === 0) return [];
+      const where = [];
+      const params = [];
+      const nextParam = (val) => {
+        params.push(val);
+        return `$${params.length}`;
+      };
+      if (workspaceId) {
+        where.push(`ch.workspace_id = ${nextParam(workspaceId)}`);
+      }
+      if (Array.isArray(allowedChannelIds)) {
+        const ph = allowedChannelIds.map((cid) => nextParam(cid)).join(',');
+        where.push(`conv.channel_id IN (${ph})`);
+      }
+      if (channelId && channelId !== 'all') {
+        where.push(`conv.channel_id = ${nextParam(channelId)}`);
+      }
+      if (tier && tier !== 'all') {
+        where.push(`cust.crm_tier = ${nextParam(tier)}`);
+      }
+      if (q && q.trim()) {
+        const p = nextParam(`%${q.trim()}%`);
+        where.push(`(cust.display_name ILIKE ${p} OR cust.crm_username ILIKE ${p} OR cust.crm_phone ILIKE ${p} OR cust.crm_bank ILIKE ${p} OR cust.tags ILIKE ${p} OR cust.notes ILIKE ${p} OR ch.name ILIKE ${p} OR ch.shop_code ILIKE ${p})`);
+      }
+      const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+      const limParam = nextParam(Math.max(1, Math.min(300, Number(limit) || 150)));
+      const res = await pool.query(
+        `SELECT
+          conv.id AS conversation_id,
+          conv.channel_id,
+          conv.status,
+          conv.unread_count,
+          conv.last_message_preview,
+          conv.last_message_at,
+          ch.platform,
+          ch.shop_code,
+          ch.name AS channel_name,
+          ch.theme_color AS channel_theme_color,
+          cust.id AS customer_id,
+          cust.display_name AS customer_name,
+          cust.crm_username AS customer_username,
+          cust.crm_phone AS customer_phone,
+          cust.crm_bank AS customer_bank,
+          cust.crm_tier AS customer_tier,
+          cust.tags AS customer_tags,
+          cust.notes AS customer_notes,
+          cust.created_at AS customer_created_at
+         FROM conversations conv
+         JOIN channels ch ON ch.id = conv.channel_id
+         JOIN customers cust ON cust.id = conv.customer_id
+         ${whereClause}
+         ORDER BY
+           CASE cust.crm_tier WHEN 'vip' THEN 1 WHEN 'blacklist' THEN 2 WHEN 'watchlist' THEN 3 ELSE 4 END ASC,
+           conv.last_message_at DESC
+         LIMIT ${limParam}`,
+        params
+      );
+      return res.rows.map((r) => ({
+        ...r,
+        customer_username: r.customer_username || '',
+        customer_phone: r.customer_phone || '',
+        customer_bank: r.customer_bank || '',
+        customer_tier: r.customer_tier || 'normal',
+        customer_tags: safeJsonParse(r.customer_tags, []),
+        customer_notes: r.customer_notes || '',
+      }));
+    },
+
+    async createAuditLog({ workspaceId = 'ws_default', actor = null, category = 'system', action = 'event', targetType = '', targetId = '', summary = '', details = {} } = {}) {
+      const id = `alog_${crypto.randomBytes(6).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      await pool.query(
+        `INSERT INTO audit_logs (id, workspace_id, actor_id, actor_name, actor_role, category, action, target_type, target_id, summary, details_json, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [
+          id,
+          workspaceId || 'ws_default',
+          actor?.id || null,
+          actor?.display_name || 'System',
+          actor?.role_name || actor?.role || '',
+          category,
+          action,
+          targetType,
+          String(targetId || ''),
+          String(summary || '').slice(0, 400),
+          JSON.stringify(details || {}),
+          nowIso,
+        ]
+      );
+      return { id, created_at: nowIso };
+    },
+
+    async listAuditLogs({ workspaceId = 'ws_default', category = 'all', q = '', limit = 150 } = {}) {
+      const where = ['workspace_id = $1'];
+      const params = [workspaceId];
+      const nextParam = (val) => {
+        params.push(val);
+        return `$${params.length}`;
+      };
+      if (category && category !== 'all') {
+        where.push(`category = ${nextParam(category)}`);
+      }
+      if (q && q.trim()) {
+        const p = nextParam(`%${q.trim()}%`);
+        where.push(`(actor_name ILIKE ${p} OR summary ILIKE ${p} OR action ILIKE ${p} OR target_id ILIKE ${p})`);
+      }
+      const limParam = nextParam(Math.max(1, Math.min(300, Number(limit) || 150)));
+      const res = await pool.query(
+        `SELECT *
+         FROM audit_logs
+         WHERE ${where.join(' AND ')}
+         ORDER BY created_at DESC
+         LIMIT ${limParam}`,
+        params
+      );
+      return res.rows.map((r) => ({
+        ...r,
+        details: safeJsonParse(r.details_json, {}),
+      }));
     },
 
     async getConversationMessages(conversationId) {

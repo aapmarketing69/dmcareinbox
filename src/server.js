@@ -266,6 +266,19 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
         await repo.recordAgentLogin(rawAgent.id);
         const updatedUser = await repo.getAgentById(rawAgent.id);
+        try {
+          await repo.createAuditLog({
+            workspaceId: updatedUser.workspace_id || 'ws_default',
+            actor: updatedUser,
+            category: 'security',
+            action: 'login',
+            targetType: 'agent',
+            targetId: updatedUser.id,
+            summary: `เข้าสู่ระบบ (${updatedUser.email})`,
+          });
+        } catch {
+          // non-fatal
+        }
         const ttlMs = getSessionTtlMs(updatedUser, config, ws);
         const token = createSessionToken(updatedUser, config, { activeWorkspaceId: updatedUser.workspace_id, ttlMs });
         return sendJson(
@@ -323,6 +336,19 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
         await repo.recordAgentLogin(secrets.id);
         const updatedUser = await repo.getAgentById(secrets.id);
+        try {
+          await repo.createAuditLog({
+            workspaceId: updatedUser.workspace_id || 'ws_default',
+            actor: updatedUser,
+            category: 'security',
+            action: 'login_2fa',
+            targetType: 'agent',
+            targetId: updatedUser.id,
+            summary: `เข้าสู่ระบบด้วย 2FA (${updatedUser.email})${usedRecoveryCode ? ' [ใช้รหัสสำรอง]' : ''}`,
+          });
+        } catch {
+          // non-fatal
+        }
         const ttlMs = getSessionTtlMs(updatedUser, config, ws);
         const token = createSessionToken(updatedUser, config, { activeWorkspaceId: updatedUser.workspace_id, ttlMs });
         return sendJson(
@@ -428,6 +454,19 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           secretEncrypted: encryptSecret(plainSecret, config.encryptionKey),
           recoveryHashes: hashedCodes,
         });
+        try {
+          await repo.createAuditLog({
+            workspaceId: authUser.workspace_id || 'ws_default',
+            actor: authUser,
+            category: 'security',
+            action: 'totp_enabled',
+            targetType: 'agent',
+            targetId: authUser.id,
+            summary: `เปิดใช้งาน 2FA สำหรับบัญชี ${authUser.email}`,
+          });
+        } catch {
+          // non-fatal
+        }
         return sendJson(res, 200, {
           ok: true,
           user: updatedUser,
@@ -486,6 +525,22 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       };
 
       const workspaceId = activeWorkspaceId || 'ws_default';
+      const recordAudit = async ({ category = 'system', action = 'event', targetType = '', targetId = '', summary = '', details = {}, targetWorkspaceId = null } = {}) => {
+        try {
+          await repo.createAuditLog({
+            workspaceId: targetWorkspaceId || workspaceId,
+            actor: authUser,
+            category,
+            action,
+            targetType,
+            targetId,
+            summary,
+            details,
+          });
+        } catch {
+          // non-fatal
+        }
+      };
       const hasPerm = (permKey) => Boolean(authUser.is_super_admin || authUser.permissions?.[permKey]);
       const assertPerm = (permKey, msg = 'คุณไม่มีสิทธิ์ใช้งานฟังก์ชันนี้ กรุณาติดต่อหัวหน้าทีม') => {
         if (!hasPerm(permKey)) {
@@ -494,6 +549,35 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           throw err;
         }
       };
+
+      // --- Audit Log & CRM Directory Routes ---
+      if (method === 'GET' && pathname === '/api/audit-logs') {
+        assertPerm('can_view_audit_logs', 'ต้องมีสิทธิ์ดูประวัติการทำงาน (Tier 0 / เจ้าของ / หัวหน้าทีม)');
+        const logs = await repo.listAuditLogs({
+          workspaceId,
+          category: url.searchParams.get('category') || 'all',
+          q: url.searchParams.get('q') || '',
+          limit: Number(url.searchParams.get('limit') || 150),
+        });
+        return sendJson(res, 200, { logs });
+      }
+
+      if (method === 'GET' && pathname === '/api/crm/customers') {
+        const allowedForCrm = hasPerm('can_see_all_channels') ? null : (authUser.channel_ids || []);
+        const reqChId = url.searchParams.get('channelId') || 'all';
+        if (reqChId !== 'all' && Array.isArray(allowedForCrm) && !allowedForCrm.includes(reqChId)) {
+          return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์เข้าถึงร้านค้านี้' });
+        }
+        const customers = await repo.listCrmCustomers({
+          workspaceId,
+          allowedChannelIds: allowedForCrm,
+          q: url.searchParams.get('q') || '',
+          tier: url.searchParams.get('tier') || 'all',
+          channelId: reqChId,
+          limit: Number(url.searchParams.get('limit') || 150),
+        });
+        return sendJson(res, 200, { customers });
+      }
       const allowedChannelIds = hasPerm('can_see_all_channels') ? null : authUser.channel_ids;
 
       const assertSuperAdmin = () => {
@@ -583,6 +667,14 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           contactNotes: body.contactNotes,
         });
         if (!updated) return sendJson(res, 404, { error: 'ไม่พบองค์กรลูกค้านี้' });
+        await recordAudit({
+          targetWorkspaceId: updated.id,
+          category: 'workspace',
+          action: 'workspace_updated',
+          targetType: 'workspace',
+          targetId: updated.id,
+          summary: `อัปเดตตั้งค่าองค์กร "${updated.name}" (${updated.plan_code?.toUpperCase() || ''}${body.isActive === false ? ' · ระงับใช้งาน' : ''})`,
+        });
         return sendJson(res, 200, { workspace: updated });
       }
 
@@ -732,7 +824,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
         const actorRank = getAgentRank(authUser);
         if (body.role === 'super_admin' && !authUser.is_super_admin) {
-          return sendJson(res, 403, { error: 'ไม่สามารถสร้างบัญชีผู้ดูแลสูงสุด (Tier 1 Super Admin) ได้' });
+          return sendJson(res, 403, { error: 'ไม่สามารถสร้างบัญชีผู้ดูแลสูงสุด (Tier 0 Super Admin) ได้' });
         }
         if (actorRank < 3) {
           let targetLegacyRole = body.role || 'agent';
@@ -762,6 +854,13 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           avatarColor: body.avatarColor || '#2563eb',
           channelIds: Array.isArray(body.channelIds) ? body.channelIds : [],
         });
+        await recordAudit({
+          category: 'team',
+          action: 'agent_created',
+          targetType: 'agent',
+          targetId: created.id,
+          summary: `เพิ่มบัญชีทีม "${created.display_name}" (${created.email}) บทบาท ${created.role_name || created.role}`,
+        });
         return sendJson(res, 201, { agent: redactPersonalInfoForViewer(created) });
       }
 
@@ -778,7 +877,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         const targetRank = getAgentRank(targetAgent);
         if (targetAgent.is_super_admin && !authUser.is_super_admin) {
           return sendJson(res, 403, {
-            error: 'ไม่สามารถแก้ไข ระงับ หรือเตะออกบัญชีผู้ดูแลสูงสุด (Tier 1 Super Admin) ได้',
+            error: 'ไม่สามารถแก้ไข ระงับ หรือเตะออกบัญชีผู้ดูแลสูงสุด (Tier 0 Super Admin) ได้',
           });
         }
         if (targetRank > actorRank) {
@@ -790,7 +889,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           return sendJson(res, 400, { error: 'ไม่สามารถระงับหรือเตะออกบัญชีของตัวเองได้' });
         }
         if (body.role === 'super_admin' && !authUser.is_super_admin) {
-          return sendJson(res, 403, { error: 'ไม่สามารถเลื่อนสิทธิ์เป็น Tier 1 Super Admin ได้' });
+          return sendJson(res, 403, { error: 'ไม่สามารถเลื่อนสิทธิ์เป็น Tier 0 Super Admin ได้' });
         }
         if (actorRank < 3) {
           let nextLegacyRole = body.role || null;
@@ -832,6 +931,21 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             { workspaceId }
           );
         }
+        const agChanges = [];
+        if (body.isActive === false) agChanges.push('ระงับบัญชี');
+        else if (body.isActive === true) agChanges.push('เปิดใช้งานบัญชี');
+        if (body.forceLogout === true) agChanges.push('บังคับออกจากระบบ');
+        if (body.resetTotp === true) agChanges.push('ปลดล็อก 2FA');
+        if (typeof body.password === 'string' && body.password.length > 0) agChanges.push('รีเซ็ตรหัสผ่าน');
+        if (body.roleId || body.role) agChanges.push(`เปลี่ยน Role เป็น ${updated.role_name || updated.role}`);
+        if (agChanges.length === 0) agChanges.push('แก้ไขข้อมูล/สิทธิ์');
+        await recordAudit({
+          category: 'team',
+          action: 'agent_updated',
+          targetType: 'agent',
+          targetId: updated.id,
+          summary: `${agChanges.join(', ')} ของ "${updated.display_name}"`,
+        });
         return sendJson(res, 200, { agent: redactPersonalInfoForViewer(updated) });
       }
 
@@ -1441,6 +1555,13 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           return sendJson(res, 400, { error: 'Missing required fields: shopCode, name, platform, externalChannelId' });
         }
         const created = await repo.createChannel({ ...body, workspaceId });
+        await recordAudit({
+          category: 'channel',
+          action: 'channel_created',
+          targetType: 'channel',
+          targetId: created.id,
+          summary: `เพิ่มร้านค้าใหม่ "${created.name}" (${created.platform.toUpperCase()} ${created.shop_code})`,
+        });
         sseHub.broadcast(
           'channels:updated',
           { channels: await repo.listChannelsWithStats(null, workspaceId) },
@@ -1455,6 +1576,18 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
         const updated = await repo.updateChannel(channelItemMatch[1], body, { workspaceId });
         if (!updated) return sendJson(res, 404, { error: 'Channel not found' });
+        const chActionDesc = body.isActive === false
+          ? `พักการใช้งานร้าน "${updated.name}"`
+          : body.isActive === true
+            ? `เปิดใช้งานร้าน "${updated.name}"`
+            : `แก้ไขตั้งค่าร้าน "${updated.name}"`;
+        await recordAudit({
+          category: 'channel',
+          action: 'channel_updated',
+          targetType: 'channel',
+          targetId: updated.id,
+          summary: chActionDesc,
+        });
         sseHub.broadcast(
           'channels:updated',
           { channels: await repo.listChannelsWithStats(null, workspaceId) },
@@ -1467,6 +1600,13 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         assertPerm('can_manage_channels', 'ต้องมีสิทธิ์จัดการร้านค้า');
         const deleted = await repo.deleteChannel(channelItemMatch[1], { workspaceId });
         if (!deleted) return sendJson(res, 404, { error: 'ไม่พบร้านค้านี้' });
+        await recordAudit({
+          category: 'channel',
+          action: 'channel_deleted',
+          targetType: 'channel',
+          targetId: deleted.id,
+          summary: `ลบร้านค้า "${deleted.name}" ออกจากระบบ`,
+        });
         sseHub.broadcast(
           'channels:updated',
           { channels: await repo.listChannelsWithStats(null, workspaceId) },
@@ -1562,8 +1702,29 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           notes: body.notes,
           isReplied: body.isReplied,
           customerName: body.customerName,
+          customerUsername: body.customerUsername,
+          customerPhone: body.customerPhone,
+          customerBank: body.customerBank,
+          customerTier: body.customerTier,
           agentId: authUser.id,
         });
+        const crmParts = [];
+        if (body.customerName !== undefined) crmParts.push(`เปลี่ยนชื่อเป็น "${updated.customer_name}"`);
+        if (body.customerUsername !== undefined || body.customerPhone !== undefined || body.customerBank !== undefined) {
+          crmParts.push('อัปเดตข้อมูล CRM (ยูสเซอร์/เบอร์/บัญชี)');
+        }
+        if (body.customerTier !== undefined) crmParts.push(`เปลี่ยนระดับเป็น ${body.customerTier.toUpperCase()}`);
+        if (body.status !== undefined) crmParts.push(`เปลี่ยนสถานะแชทเป็น ${body.status}`);
+        if (body.isReplied === true) crmParts.push('กดไม่ต้องตอบ/อ่านแล้ว');
+        if (crmParts.length > 0) {
+          await recordAudit({
+            category: 'chat_crm',
+            action: 'conversation_updated',
+            targetType: 'conversation',
+            targetId: updated.id,
+            summary: `${crmParts.join(', ')} — ลูกค้า "${updated.customer_name}" (${updated.shop_code})`,
+          });
+        }
         sseHub.broadcast(
           'conversation:updated',
           {

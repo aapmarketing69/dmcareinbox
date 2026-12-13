@@ -3980,3 +3980,173 @@ dialog.modal-2xl {
   color: #ffffff;
   border-color: transparent;
 }
+
+/* ============================================================================
+   CRM Inline Profile, Tier Badges & Audit Log Timeline (v1.3)
+   ============================================================================ */
+.crm-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #f1f5f9;
+}
+
+.crm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.crm-input-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.crm-input-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.crm-copy-btn {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  border-radius: 7px;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  font-size: 12px;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.crm-copy-btn:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+
+.crm-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.crm-tier-badge.vip {
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+}
+
+.crm-tier-badge.watchlist {
+  background: #ffedd5;
+  color: #c2410c;
+  border: 1px solid #fdba74;
+}
+
+.crm-tier-badge.blacklist {
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
+}
+
+.crm-dir-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 12px;
+  color: #475569;
+  margin-top: 3px;
+}
+
+.crm-dir-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 11.5px;
+  color: #334155;
+  cursor: pointer;
+}
+
+.crm-dir-chip:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+
+.audit-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 16px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.audit-row:last-child {
+  border-bottom: 0;
+}
+
+.audit-row:hover {
+  background: #f8fafc;
+}
+
+.audit-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.audit-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 12.5px;
+}
+
+.audit-cat-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.audit-cat-badge.chat_crm { background: #ecfdf5; color: #047857; }
+.audit-cat-badge.channel { background: #eff6ff; color: #1d4ed8; }
+.audit-cat-badge.team { background: #f3e8ff; color: #7e22ce; }
+.audit-cat-badge.security { background: #fef3c7; color: #b45309; }
+.audit-cat-badge.workspace { background: #fee2e2; color: #b91c1c; }
+
+.audit-summary {
+  font-size: 13px;
+  color: #1e293b;
+  line-height: 1.4;
+}
+
+.audit-time {
+  font-size: 11.5px;
+  color: #94a3b8;
+  white-space: nowrap;
+  flex-shrink: 0;
+}

@@ -541,7 +541,11 @@ export function createRepository(db, encryptionKey) {
       try {
         const wsForPolicy = this.getWorkspaceById(workspaceId);
         const require2faFlag = wsForPolicy?.require_2fa_onboarding === false ? 0 : 1;
-        const cleanPerms = JSON.stringify(sanitizePermissions(permissions));
+        const sanitizedPerms = sanitizePermissions(permissions);
+        if (Array.isArray(channelIds) && channelIds.length > 0 && resolvedLegacyRole === 'agent' && sanitizedPerms.can_see_all_channels === undefined) {
+          sanitizedPerms.can_see_all_channels = false;
+        }
+        const cleanPerms = JSON.stringify(sanitizedPerms);
         const cleanBirthDate = /^\d{4}-\d{2}-\d{2}$/.test(String(birthDate || '').trim()) ? String(birthDate).trim() : '';
         db.prepare(`
           INSERT INTO agents (id, workspace_id, display_name, email, password_hash, must_change_password, must_setup_2fa, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active)
@@ -1093,7 +1097,10 @@ export function createRepository(db, encryptionKey) {
       return row ? this.getConversationSummaryById(row.id) : null;
     },
 
-    updateConversationMeta(conversationId, { status, assignedAgentId, tags, notes, isReplied, customerName, agentId = null }) {
+    updateConversationMeta(
+      conversationId,
+      { status, assignedAgentId, tags, notes, isReplied, customerName, customerUsername, customerPhone, customerBank, customerTier, agentId = null }
+    ) {
       const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId);
       if (!conv) return null;
 
@@ -1133,6 +1140,27 @@ export function createRepository(db, encryptionKey) {
           customerName.trim().slice(0, 120),
           conv.customer_id
         );
+      }
+      if (typeof customerUsername === 'string') {
+        db.prepare('UPDATE customers SET crm_username = ? WHERE id = ?').run(
+          customerUsername.trim().slice(0, 120),
+          conv.customer_id
+        );
+      }
+      if (typeof customerPhone === 'string') {
+        db.prepare('UPDATE customers SET crm_phone = ? WHERE id = ?').run(
+          customerPhone.trim().slice(0, 40),
+          conv.customer_id
+        );
+      }
+      if (typeof customerBank === 'string') {
+        db.prepare('UPDATE customers SET crm_bank = ? WHERE id = ?').run(
+          customerBank.trim().slice(0, 160),
+          conv.customer_id
+        );
+      }
+      if (typeof customerTier === 'string' && ['normal', 'vip', 'watchlist', 'blacklist'].includes(customerTier)) {
+        db.prepare('UPDATE customers SET crm_tier = ? WHERE id = ?').run(customerTier, conv.customer_id);
       }
 
       return this.getConversationSummaryById(conversationId);
@@ -1176,9 +1204,9 @@ export function createRepository(db, encryptionKey) {
         params.push(status);
       }
       if (q && q.trim()) {
-        where.push('(cust.display_name LIKE ? OR conv.last_message_preview LIKE ? OR ch.shop_code LIKE ?)');
+        where.push('(cust.display_name LIKE ? OR cust.crm_username LIKE ? OR cust.crm_phone LIKE ? OR cust.crm_bank LIKE ? OR cust.notes LIKE ? OR cust.tags LIKE ? OR conv.last_message_preview LIKE ? OR ch.shop_code LIKE ?)');
         const like = `%${q.trim()}%`;
-        params.push(like, like, like);
+        params.push(like, like, like, like, like, like, like, like);
       }
 
       const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -1193,6 +1221,10 @@ export function createRepository(db, encryptionKey) {
           ch.external_channel_id,
           cust.display_name AS customer_name,
           cust.external_user_id AS customer_external_id,
+          cust.crm_username AS customer_username,
+          cust.crm_phone AS customer_phone,
+          cust.crm_bank AS customer_bank,
+          cust.crm_tier AS customer_tier,
           cust.tags AS customer_tags,
           cust.notes AS customer_notes,
           ag.display_name AS assigned_agent_name,
@@ -1235,9 +1267,9 @@ export function createRepository(db, encryptionKey) {
         params.push(channelId);
       }
       if (q && q.trim()) {
-        where.push('(cust.display_name LIKE ? OR conv.last_message_preview LIKE ? OR ch.shop_code LIKE ?)');
+        where.push('(cust.display_name LIKE ? OR cust.crm_username LIKE ? OR cust.crm_phone LIKE ? OR cust.crm_bank LIKE ? OR cust.notes LIKE ? OR cust.tags LIKE ? OR conv.last_message_preview LIKE ? OR ch.shop_code LIKE ?)');
         const like = `%${q.trim()}%`;
-        params.push(like, like, like);
+        params.push(like, like, like, like, like, like, like, like);
       }
 
       const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -1275,6 +1307,10 @@ export function createRepository(db, encryptionKey) {
           ch.external_channel_id,
           cust.display_name AS customer_name,
           cust.external_user_id AS customer_external_id,
+          cust.crm_username AS customer_username,
+          cust.crm_phone AS customer_phone,
+          cust.crm_bank AS customer_bank,
+          cust.crm_tier AS customer_tier,
           cust.tags AS customer_tags,
           cust.notes AS customer_notes,
           ag.display_name AS assigned_agent_name,
@@ -1289,6 +1325,121 @@ export function createRepository(db, encryptionKey) {
       `).get(id);
 
       return row ? formatConversationSummary(row) : null;
+    },
+
+    listCrmCustomers({ workspaceId = null, allowedChannelIds = null, q = '', tier = 'all', channelId = 'all', limit = 150 } = {}) {
+      if (Array.isArray(allowedChannelIds) && allowedChannelIds.length === 0) return [];
+      const where = [];
+      const params = [];
+      if (workspaceId) {
+        where.push('ch.workspace_id = ?');
+        params.push(workspaceId);
+      }
+      if (Array.isArray(allowedChannelIds)) {
+        where.push(`conv.channel_id IN (${allowedChannelIds.map(() => '?').join(',')})`);
+        params.push(...allowedChannelIds);
+      }
+      if (channelId && channelId !== 'all') {
+        where.push('conv.channel_id = ?');
+        params.push(channelId);
+      }
+      if (tier && tier !== 'all') {
+        where.push('cust.crm_tier = ?');
+        params.push(tier);
+      }
+      if (q && q.trim()) {
+        where.push('(cust.display_name LIKE ? OR cust.crm_username LIKE ? OR cust.crm_phone LIKE ? OR cust.crm_bank LIKE ? OR cust.tags LIKE ? OR cust.notes LIKE ? OR ch.name LIKE ? OR ch.shop_code LIKE ?)');
+        const like = `%${q.trim()}%`;
+        params.push(like, like, like, like, like, like, like, like);
+      }
+      const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+      const rows = db.prepare(`
+        SELECT
+          conv.id AS conversation_id,
+          conv.channel_id,
+          conv.status,
+          conv.unread_count,
+          conv.last_message_preview,
+          conv.last_message_at,
+          ch.platform,
+          ch.shop_code,
+          ch.name AS channel_name,
+          ch.theme_color AS channel_theme_color,
+          cust.id AS customer_id,
+          cust.display_name AS customer_name,
+          cust.crm_username AS customer_username,
+          cust.crm_phone AS customer_phone,
+          cust.crm_bank AS customer_bank,
+          cust.crm_tier AS customer_tier,
+          cust.tags AS customer_tags,
+          cust.notes AS customer_notes,
+          cust.created_at AS customer_created_at
+        FROM conversations conv
+        JOIN channels ch ON ch.id = conv.channel_id
+        JOIN customers cust ON cust.id = conv.customer_id
+        ${whereClause}
+        ORDER BY
+          CASE cust.crm_tier WHEN 'vip' THEN 1 WHEN 'blacklist' THEN 2 WHEN 'watchlist' THEN 3 ELSE 4 END ASC,
+          conv.last_message_at DESC
+        LIMIT ?
+      `).all(...params, Math.max(1, Math.min(300, Number(limit) || 150)));
+      return rows.map((r) => ({
+        ...r,
+        customer_username: r.customer_username || '',
+        customer_phone: r.customer_phone || '',
+        customer_bank: r.customer_bank || '',
+        customer_tier: r.customer_tier || 'normal',
+        customer_tags: safeJsonParse(r.customer_tags, []),
+        customer_notes: r.customer_notes || '',
+      }));
+    },
+
+    createAuditLog({ workspaceId = 'ws_default', actor = null, category = 'system', action = 'event', targetType = '', targetId = '', summary = '', details = {} } = {}) {
+      const id = `alog_${crypto.randomBytes(6).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO audit_logs (id, workspace_id, actor_id, actor_name, actor_role, category, action, target_type, target_id, summary, details_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        workspaceId || 'ws_default',
+        actor?.id || null,
+        actor?.display_name || 'System',
+        actor?.role_name || actor?.role || '',
+        category,
+        action,
+        targetType,
+        String(targetId || ''),
+        String(summary || '').slice(0, 400),
+        JSON.stringify(details || {}),
+        nowIso
+      );
+      return { id, created_at: nowIso };
+    },
+
+    listAuditLogs({ workspaceId = 'ws_default', category = 'all', q = '', limit = 150 } = {}) {
+      const where = ['workspace_id = ?'];
+      const params = [workspaceId];
+      if (category && category !== 'all') {
+        where.push('category = ?');
+        params.push(category);
+      }
+      if (q && q.trim()) {
+        where.push('(actor_name LIKE ? OR summary LIKE ? OR action LIKE ? OR target_id LIKE ?)');
+        const like = `%${q.trim()}%`;
+        params.push(like, like, like, like);
+      }
+      const rows = db.prepare(`
+        SELECT *
+        FROM audit_logs
+        WHERE ${where.join(' AND ')}
+        ORDER BY created_at DESC
+        LIMIT ?
+      `).all(...params, Math.max(1, Math.min(300, Number(limit) || 150)));
+      return rows.map((r) => ({
+        ...r,
+        details: safeJsonParse(r.details_json, {}),
+      }));
     },
 
     getConversationMessages(conversationId) {
@@ -2532,6 +2683,10 @@ export function formatConversationSummary(row) {
     customer_id: row.customer_id,
     customer_name: row.customer_name,
     customer_external_id: row.customer_external_id,
+    customer_username: row.customer_username || '',
+    customer_phone: row.customer_phone || '',
+    customer_bank: row.customer_bank || '',
+    customer_tier: row.customer_tier || 'normal',
     customer_tags: safeJsonParse(row.customer_tags, []),
     customer_notes: row.customer_notes || '',
     status: row.status,

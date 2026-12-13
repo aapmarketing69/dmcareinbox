@@ -147,6 +147,10 @@ const els = {
   miniTeamBoardDot: document.getElementById('miniTeamBoardDot'),
   openTeamBoardBtn: document.getElementById('openTeamBoardBtn'),
   teamBoardBadge: document.getElementById('teamBoardBadge'),
+  miniCrmBtn: document.getElementById('miniCrmBtn'),
+  openCrmBtn: document.getElementById('openCrmBtn'),
+  miniAuditLogBtn: document.getElementById('miniAuditLogBtn'),
+  openAuditLogBtn: document.getElementById('openAuditLogBtn'),
   miniDashboardBtn: document.getElementById('miniDashboardBtn'),
   miniAgentsBtn: document.getElementById('miniAgentsBtn'),
   miniSaasBtn: document.getElementById('miniSaasBtn'),
@@ -239,6 +243,22 @@ const els = {
   editCustomerNameInput: document.getElementById('editCustomerNameInput'),
   cancelCustomerNameBtn: document.getElementById('cancelCustomerNameBtn'),
   infoChannelName: document.getElementById('infoChannelName'),
+  crmProfileForm: document.getElementById('crmProfileForm'),
+  crmTierSelect: document.getElementById('crmTierSelect'),
+  crmUsernameInput: document.getElementById('crmUsernameInput'),
+  crmPhoneInput: document.getElementById('crmPhoneInput'),
+  crmBankInput: document.getElementById('crmBankInput'),
+  saveCrmBtn: document.getElementById('saveCrmBtn'),
+  aiVerifyPanelWrap: document.getElementById('aiVerifyPanelWrap'),
+  crmDialog: document.getElementById('crmDialog'),
+  crmCountPill: document.getElementById('crmCountPill'),
+  crmChannelFilterSelect: document.getElementById('crmChannelFilterSelect'),
+  crmSearchInput: document.getElementById('crmSearchInput'),
+  crmDirectoryList: document.getElementById('crmDirectoryList'),
+  auditLogDialog: document.getElementById('auditLogDialog'),
+  auditLogCountPill: document.getElementById('auditLogCountPill'),
+  auditSearchInput: document.getElementById('auditSearchInput'),
+  auditLogList: document.getElementById('auditLogList'),
   infoTagsContainer: document.getElementById('infoTagsContainer'),
   addTagForm: document.getElementById('addTagForm'),
   newTagInput: document.getElementById('newTagInput'),
@@ -1451,10 +1471,10 @@ function renderCurrentUserCard() {
   els.userAvatarBadge.style.background = u.avatar_color || '#2563eb';
   els.userDisplayName.textContent = u.display_name;
   const deptPart = u.department ? ` · ${u.department}` : '';
-  const roleTitle = u.job_title || u.role_name || u.role.toUpperCase();
+  const roleTitle = u.role_name || (u.role === 'agent' ? 'แอดมิน' : u.role.toUpperCase());
   const seesAll = hasUserPerm(u, 'can_see_all_channels');
   const roleLabel = u.is_super_admin
-    ? (u.job_title ? `${u.job_title} · SUPER ADMIN` : 'SUPER ADMIN · เจ้าของระบบ')
+    ? 'Tier 0 · เจ้าของระบบ'
     : seesAll
       ? `${roleTitle}${deptPart} · เห็นทุกร้าน`
       : `${roleTitle}${deptPart} · ${(u.channel_ids || []).length} ร้าน`;
@@ -1467,9 +1487,12 @@ function renderCurrentUserCard() {
   const canCh = hasUserPerm(u, 'can_manage_channels');
   const canAg = hasUserPerm(u, 'can_manage_agents');
   const canCamp = hasUserPerm(u, 'can_manage_campaigns');
+  const canAudit = hasUserPerm(u, 'can_view_audit_logs');
 
   els.openDashboardBtn.classList.toggle('hidden', !canDash);
   els.openSaasAdminBtn.classList.toggle('hidden', !isSuper);
+  if (els.openAuditLogBtn) els.openAuditLogBtn.classList.toggle('hidden', !canAudit);
+  if (els.miniAuditLogBtn) els.miniAuditLogBtn.classList.toggle('hidden', !canAudit);
   if (els.miniDashboardBtn) els.miniDashboardBtn.classList.toggle('hidden', !canDash);
   if (els.miniAgentsBtn) els.miniAgentsBtn.classList.toggle('hidden', !canAg);
   if (els.miniSaasBtn) els.miniSaasBtn.classList.toggle('hidden', !isSuper);
@@ -1477,6 +1500,9 @@ function renderCurrentUserCard() {
   if (els.toggleNewTaskBtn) els.toggleNewTaskBtn.classList.toggle('hidden', !canBoard);
   if (els.toggleNewAnnBtn) els.toggleNewAnnBtn.classList.toggle('hidden', !canBoard);
   els.openAgentsBtn.classList.toggle('hidden', !canAg);
+  if (els.aiVerifyPanelWrap) {
+    els.aiVerifyPanelWrap.classList.toggle('hidden', !state.workspace?.ai_enabled);
+  }
   if (els.openChangePwBtn) {
     els.openChangePwBtn.textContent = u.totp_enabled ? '🛡 2FA' : '🔑 รหัส';
     els.openChangePwBtn.title = u.totp_enabled
@@ -1569,6 +1595,7 @@ function renderAgents() {
 const ROLE_PERMISSION_DEFS = [
   { key: 'can_see_all_channels', label: '🏪 เห็นแชททุกร้านในองค์กร' },
   { key: 'can_view_dashboard', label: '📊 ดูหน้า Dashboard สถิติ' },
+  { key: 'can_view_audit_logs', label: '📜 ดูประวัติการทำงาน (Audit Log)' },
   { key: 'can_manage_team_board', label: '📋 แจกจ่ายงาน & โพสต์ประกาศทีม' },
   { key: 'can_manage_campaigns', label: '🎁 จัดการกิจกรรม & โค้ด (.xls)' },
   { key: 'can_manage_channels', label: '⚙ ตั้งค่า / พัก / ปรับสีร้านค้า' },
@@ -1999,7 +2026,10 @@ async function loadAgentsManagementList() {
     nameEl.textContent = ag.display_name;
     const roleTag = document.createElement('span');
     roleTag.className = 'dept-chip';
-    roleTag.textContent = `🛡 ${ag.role_name || ag.role.toUpperCase()}`;
+    const rankNum = getClientAgentRank(ag);
+    const tierPrefix = rankNum === 4 ? 'Tier 0 · ' : rankNum === 3 ? 'Tier 1 · ' : rankNum === 2 ? 'Tier 2 · ' : 'Tier 3 · ';
+    const displayRoleName = ag.is_super_admin ? 'เจ้าของระบบ' : (ag.role_name || (ag.role === 'agent' ? 'แอดมิน' : ag.role));
+    roleTag.textContent = `🛡 ${tierPrefix}${displayRoleName}`;
     if (ag.role_color) {
       roleTag.style.background = `color-mix(in srgb, ${ag.role_color} 14%, #ffffff)`;
       roleTag.style.color = ag.role_color;
@@ -2009,12 +2039,6 @@ async function loadAgentsManagementList() {
     statusTag.className = `vch-status ${ag.is_active ? 'available' : 'claimed'}`;
     statusTag.textContent = ag.is_active ? 'เปิดใช้งาน' : 'ระงับแล้ว';
     head.append(nameEl, roleTag, statusTag);
-    if (ag.job_title) {
-      const jtTag = document.createElement('span');
-      jtTag.className = 'perm-pill';
-      jtTag.textContent = `🏷 ${ag.job_title}`;
-      head.append(jtTag);
-    }
     if (ag.department) {
       const deptTag = document.createElement('span');
       deptTag.className = 'dept-chip';
@@ -2108,7 +2132,7 @@ async function loadAgentsManagementList() {
       const lockBadge = document.createElement('span');
       lockBadge.className = 'perm-pill';
       lockBadge.textContent = ag.is_super_admin
-        ? '🔒 Tier 1 ผู้ดูแลสูงสุด'
+        ? '🔒 Tier 0 เจ้าของระบบ'
         : '🔒 บัญชีระดับสูงกว่า';
       lockBadge.title = 'บัญชีที่มีระดับสิทธิ์สูงกว่าไม่สามารถถูกแก้ไข เตะออก หรือระงับได้';
       actions.append(lockBadge);
@@ -2932,6 +2956,253 @@ async function switchActiveWorkspace(targetWorkspaceId) {
   }
 }
 
+const CRM_TIER_META = {
+  vip: { label: '⭐ VIP', cls: 'vip' },
+  watchlist: { label: '⚠️ เฝ้าระวัง', cls: 'watchlist' },
+  blacklist: { label: '🚫 แบล็กลิสต์', cls: 'blacklist' },
+};
+
+function createCrmTierBadge(tier) {
+  const meta = CRM_TIER_META[tier];
+  if (!meta) return null;
+  const span = document.createElement('span');
+  span.className = `crm-tier-badge ${meta.cls}`;
+  span.textContent = meta.label;
+  return span;
+}
+
+const AUDIT_CATEGORY_LABELS = {
+  chat_crm: 'แชท & CRM',
+  channel: 'ร้านค้า',
+  team: 'ทีม & สิทธิ์',
+  security: 'ความปลอดภัย',
+  workspace: 'องค์กร',
+  system: 'ระบบ',
+};
+
+async function loadCrmDirectory() {
+  if (!els.crmDirectoryList) return;
+  const params = new URLSearchParams();
+  if (state.crmFilterTier && state.crmFilterTier !== 'all') params.set('tier', state.crmFilterTier);
+  if (state.crmFilterChannel && state.crmFilterChannel !== 'all') params.set('channelId', state.crmFilterChannel);
+  if (state.crmSearch) params.set('q', state.crmSearch);
+  try {
+    const data = await api(`/api/crm/customers?${params.toString()}`);
+    const list = data.customers || [];
+    if (els.crmCountPill) els.crmCountPill.textContent = `${list.length} รายการ`;
+    if (list.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ch-empty-state';
+      empty.textContent = 'ไม่พบข้อมูลลูกค้าที่ตรงกับเงื่อนไข';
+      els.crmDirectoryList.replaceChildren(empty);
+      return;
+    }
+
+    const nodes = list.map((c) => {
+      const row = document.createElement('div');
+      row.className = 'ch-row';
+
+      const identity = document.createElement('div');
+      identity.className = 'ch-identity';
+
+      const av = document.createElement('div');
+      av.className = 'ch-avatar';
+      av.style.background = c.channel_theme_color || (c.platform === 'line' ? '#06c755' : '#1877f2');
+      av.style.fontWeight = '700';
+      av.style.fontSize = '13px';
+      av.textContent = (c.customer_name || '?').slice(0, 2);
+
+      const info = document.createElement('div');
+      info.className = 'ch-info';
+
+      const titleLine = document.createElement('div');
+      titleLine.className = 'ch-title-line';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'ch-name';
+      nameEl.textContent = c.customer_name;
+
+      const shopChip = document.createElement('span');
+      shopChip.className = 'ch-code-chip mono';
+      shopChip.textContent = `${c.platform === 'line' ? 'LINE' : 'FB'} · ${c.shop_code}`;
+
+      titleLine.append(nameEl, shopChip);
+      const tBadge = createCrmTierBadge(c.customer_tier);
+      if (tBadge) titleLine.append(tBadge);
+
+      const meta = document.createElement('div');
+      meta.className = 'crm-dir-meta';
+      const addCopyChip = (icon, value, label) => {
+        if (!value) return;
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'crm-dir-chip mono';
+        chip.textContent = `${icon} ${value}`;
+        chip.title = `คลิกคัดลอก${label}`;
+        chip.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            showToast(`คัดลอก${label}แล้ว: ${value}`);
+          } catch {
+            showToast(value);
+          }
+        });
+        meta.append(chip);
+      };
+      addCopyChip('👤', c.customer_username, 'ยูสเซอร์');
+      addCopyChip('📞', c.customer_phone, 'เบอร์โทร');
+      addCopyChip('🏦', c.customer_bank, 'เลขบัญชี');
+      if (!c.customer_username && !c.customer_phone && !c.customer_bank) {
+        const noCrm = document.createElement('span');
+        noCrm.style.color = '#94a3b8';
+        noCrm.textContent = c.last_message_preview || 'ยังไม่ได้บันทึกข้อมูล CRM';
+        meta.append(noCrm);
+      }
+
+      if (c.customer_notes) {
+        const noteEl = document.createElement('div');
+        noteEl.className = 'ch-meta-line';
+        noteEl.textContent = `📝 ${c.customer_notes.slice(0, 110)}`;
+        info.append(titleLine, meta, noteEl);
+      } else {
+        info.append(titleLine, meta);
+      }
+
+      identity.append(av, info);
+
+      const controls = document.createElement('div');
+      controls.className = 'ch-controls';
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'btn btn-primary compact';
+      openBtn.textContent = '💬 เปิดแชท';
+      openBtn.addEventListener('click', async () => {
+        els.crmDialog?.close();
+        state.filter.platform = 'all';
+        state.filter.channelId = 'all';
+        state.filter.box = 'all';
+        state.filter.q = '';
+        if (els.searchInput) els.searchInput.value = '';
+        document.querySelectorAll('.tab-btn[data-box]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.box === 'all');
+        });
+        syncTopNavActive();
+        renderChannels();
+        await loadConversations();
+        await selectConversation(c.conversation_id);
+      });
+      controls.append(openBtn);
+      row.append(identity, controls);
+      return row;
+    });
+
+    els.crmDirectoryList.replaceChildren(...nodes);
+  } catch (err) {
+    showToast(`โหลดรายชื่อลูกค้าไม่สำเร็จ: ${err.message}`);
+  }
+}
+
+async function openCrmDirectory() {
+  state.crmFilterTier = 'all';
+  state.crmFilterChannel = 'all';
+  state.crmSearch = '';
+  if (els.crmSearchInput) els.crmSearchInput.value = '';
+  document.querySelectorAll('#crmTierFilterPills .ch-filter-pill').forEach((b) => {
+    b.classList.toggle('active', b.dataset.crmTier === 'all');
+  });
+  if (els.crmChannelFilterSelect) {
+    const allOpt = document.createElement('option');
+    allOpt.value = 'all';
+    allOpt.textContent = 'ทุกร้านค้า';
+    els.crmChannelFilterSelect.replaceChildren(
+      allOpt,
+      ...state.channels.map((ch) => {
+        const o = document.createElement('option');
+        o.value = ch.id;
+        o.textContent = `[${ch.platform === 'line' ? 'LINE' : 'FB'} ${ch.shop_code}] ${ch.name}`;
+        return o;
+      })
+    );
+    els.crmChannelFilterSelect.value = 'all';
+  }
+  els.crmDialog?.showModal();
+  await loadCrmDirectory();
+}
+
+async function loadAuditLogs() {
+  if (!els.auditLogList) return;
+  const params = new URLSearchParams();
+  if (state.auditFilterCat && state.auditFilterCat !== 'all') params.set('category', state.auditFilterCat);
+  if (state.auditSearch) params.set('q', state.auditSearch);
+  try {
+    const data = await api(`/api/audit-logs?${params.toString()}`);
+    const logs = data.logs || [];
+    if (els.auditLogCountPill) els.auditLogCountPill.textContent = `${logs.length} รายการ`;
+    if (logs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ch-empty-state';
+      empty.textContent = 'ยังไม่มีประวัติการทำงานในหมวดนี้';
+      els.auditLogList.replaceChildren(empty);
+      return;
+    }
+
+    const nodes = logs.map((log) => {
+      const row = document.createElement('div');
+      row.className = 'audit-row';
+
+      const main = document.createElement('div');
+      main.className = 'audit-main';
+
+      const head = document.createElement('div');
+      head.className = 'audit-head';
+
+      const catBadge = document.createElement('span');
+      catBadge.className = `audit-cat-badge ${log.category || 'system'}`;
+      catBadge.textContent = AUDIT_CATEGORY_LABELS[log.category] || log.category || 'ระบบ';
+
+      const actorEl = document.createElement('strong');
+      actorEl.textContent = log.actor_name || 'System';
+
+      head.append(catBadge, actorEl);
+      if (log.actor_role) {
+        const roleSpan = document.createElement('span');
+        roleSpan.style.fontSize = '11.5px';
+        roleSpan.style.color = '#64748b';
+        roleSpan.textContent = `(${log.actor_role})`;
+        head.append(roleSpan);
+      }
+
+      const summary = document.createElement('div');
+      summary.className = 'audit-summary';
+      summary.textContent = log.summary;
+
+      main.append(head, summary);
+
+      const timeEl = document.createElement('div');
+      timeEl.className = 'audit-time mono';
+      timeEl.textContent = formatTime(log.created_at);
+
+      row.append(main, timeEl);
+      return row;
+    });
+
+    els.auditLogList.replaceChildren(...nodes);
+  } catch (err) {
+    showToast(`โหลดประวัติการทำงานไม่สำเร็จ: ${err.message}`);
+  }
+}
+
+async function openAuditLogViewer() {
+  state.auditFilterCat = 'all';
+  state.auditSearch = '';
+  if (els.auditSearchInput) els.auditSearchInput.value = '';
+  document.querySelectorAll('#auditCatFilterPills .ch-filter-pill').forEach((b) => {
+    b.classList.toggle('active', b.dataset.auditCat === 'all');
+  });
+  els.auditLogDialog?.showModal();
+  await loadAuditLogs();
+}
+
 function renderConversations() {
   if (state.conversations.length === 0) {
     const empty = document.createElement('div');
@@ -2971,6 +3242,9 @@ function renderConversations() {
     name.className = 'conv-name';
     name.textContent = conv.customer_name;
     nameWrap.append(name);
+
+    const tierBadge = createCrmTierBadge(conv.customer_tier);
+    if (tierBadge) nameWrap.append(tierBadge);
 
     const time = document.createElement('span');
     time.className = 'conv-time';
@@ -3082,7 +3356,12 @@ function renderActiveChat(conv) {
   els.infoPanel.classList.remove('hidden');
 
   els.chatCustomerAvatar.textContent = (conv.customer_name || '?').slice(0, 2);
-  els.chatCustomerName.textContent = conv.customer_name;
+  els.chatCustomerName.replaceChildren(document.createTextNode(conv.customer_name));
+  const headTierBadge = createCrmTierBadge(conv.customer_tier);
+  if (headTierBadge) {
+    headTierBadge.style.marginLeft = '6px';
+    els.chatCustomerName.append(headTierBadge);
+  }
   els.chatChannelPill.className = `channel-pill ${conv.platform}`;
   els.chatChannelPill.textContent = `${conv.platform === 'line' ? 'LINE' : 'FB'} ${conv.shop_code} · ${conv.channel_name}`;
 
@@ -3225,6 +3504,13 @@ function renderActiveChat(conv) {
     els.infoCustomerNameView?.classList.remove('hidden');
   }
   els.infoChannelName.textContent = `${conv.channel_name} (${conv.platform.toUpperCase()} ${conv.shop_code})`;
+  if (els.crmTierSelect) els.crmTierSelect.value = conv.customer_tier || 'normal';
+  if (els.crmUsernameInput) els.crmUsernameInput.value = conv.customer_username || '';
+  if (els.crmPhoneInput) els.crmPhoneInput.value = conv.customer_phone || '';
+  if (els.crmBankInput) els.crmBankInput.value = conv.customer_bank || '';
+  if (els.aiVerifyPanelWrap) {
+    els.aiVerifyPanelWrap.classList.toggle('hidden', !state.workspace?.ai_enabled);
+  }
   els.customerNotesInput.value = conv.customer_notes || '';
 
   renderTags(conv);
@@ -4414,6 +4700,8 @@ function bindEvents() {
     });
   });
   if (els.miniTeamBoardBtn) els.miniTeamBoardBtn.addEventListener('click', () => openTeamBoard());
+  if (els.miniCrmBtn) els.miniCrmBtn.addEventListener('click', () => openCrmDirectory());
+  if (els.miniAuditLogBtn) els.miniAuditLogBtn.addEventListener('click', () => openAuditLogViewer());
   if (els.miniDashboardBtn) els.miniDashboardBtn.addEventListener('click', () => els.openDashboardBtn.click());
   if (els.miniAgentsBtn) els.miniAgentsBtn.addEventListener('click', () => els.openAgentsBtn.click());
   if (els.miniSaasBtn) els.miniSaasBtn.addEventListener('click', () => els.openSaasAdminBtn.click());
@@ -4476,6 +4764,8 @@ function bindEvents() {
       els.dashboardDialog.open ||
       els.saasAdminDialog.open ||
       els.teamBoardDialog?.open ||
+      els.crmDialog?.open ||
+      els.auditLogDialog?.open ||
       els.lightboxDialog.open
     ) {
       return;
@@ -5246,6 +5536,87 @@ function bindEvents() {
   els.saveNotesBtn.addEventListener('click', async () => {
     await updateActiveConvMeta({ notes: els.customerNotesInput.value });
     showToast('บันทึกโน้ตลูกค้าเรียบร้อย');
+  });
+
+  // CRM Profile inline form & 1-click Copy buttons
+  els.crmProfileForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.activeConversationId) return;
+    if (els.saveCrmBtn) els.saveCrmBtn.disabled = true;
+    try {
+      await updateActiveConvMeta({
+        customerTier: els.crmTierSelect?.value || 'normal',
+        customerUsername: els.crmUsernameInput?.value.trim() || '',
+        customerPhone: els.crmPhoneInput?.value.trim() || '',
+        customerBank: els.crmBankInput?.value.trim() || '',
+      });
+      showToast('บันทึกข้อมูล CRM ลูกค้าเรียบร้อยแล้ว');
+    } catch (err) {
+      showToast(`บันทึก CRM ไม่สำเร็จ: ${err.message}`);
+    } finally {
+      if (els.saveCrmBtn) els.saveCrmBtn.disabled = false;
+    }
+  });
+
+  document.querySelectorAll('[data-copy-input]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const target = document.getElementById(btn.dataset.copyInput);
+      const val = target?.value?.trim() || '';
+      if (!val) {
+        showToast('ยังไม่มีข้อมูลในช่องนี้');
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(val);
+        showToast(`คัดลอกแล้ว: ${val}`);
+      } catch {
+        showToast(val);
+      }
+    });
+  });
+
+  // CRM Directory modal events
+  els.openCrmBtn?.addEventListener('click', () => openCrmDirectory());
+  document.querySelectorAll('#crmTierFilterPills .ch-filter-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.crmFilterTier = btn.dataset.crmTier || 'all';
+      document.querySelectorAll('#crmTierFilterPills .ch-filter-pill').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      loadCrmDirectory();
+    });
+  });
+  els.crmChannelFilterSelect?.addEventListener('change', () => {
+    state.crmFilterChannel = els.crmChannelFilterSelect.value || 'all';
+    loadCrmDirectory();
+  });
+  let crmSearchTimer = null;
+  els.crmSearchInput?.addEventListener('input', () => {
+    clearTimeout(crmSearchTimer);
+    crmSearchTimer = setTimeout(() => {
+      state.crmSearch = els.crmSearchInput.value;
+      loadCrmDirectory();
+    }, 220);
+  });
+
+  // Audit Log Viewer modal events
+  els.openAuditLogBtn?.addEventListener('click', () => openAuditLogViewer());
+  document.querySelectorAll('#auditCatFilterPills .ch-filter-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.auditFilterCat = btn.dataset.auditCat || 'all';
+      document.querySelectorAll('#auditCatFilterPills .ch-filter-pill').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      loadAuditLogs();
+    });
+  });
+  let auditSearchTimer = null;
+  els.auditSearchInput?.addEventListener('input', () => {
+    clearTimeout(auditSearchTimer);
+    auditSearchTimer = setTimeout(() => {
+      state.auditSearch = els.auditSearchInput.value;
+      loadAuditLogs();
+    }, 220);
   });
 
   // Manage Channels & Edit Live Tokens (Supervisor / Admin)

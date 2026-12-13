@@ -149,6 +149,7 @@ export const PERMISSION_KEYS = [
   'can_manage_campaigns',
   'can_manage_channels',
   'can_manage_agents',
+  'can_view_audit_logs',
 ];
 
 export const DEFAULT_WORKSPACE_ROLES = [
@@ -164,11 +165,12 @@ export const DEFAULT_WORKSPACE_ROLES = [
       can_manage_campaigns: true,
       can_manage_channels: true,
       can_manage_agents: true,
+      can_view_audit_logs: true,
     },
   },
   {
     key: 'supervisor',
-    name: 'หัวหน้า',
+    name: 'หัวหน้าทีม',
     color: '#7c3aed',
     legacyRole: 'supervisor',
     permissions: {
@@ -176,22 +178,24 @@ export const DEFAULT_WORKSPACE_ROLES = [
       can_view_dashboard: true,
       can_manage_team_board: true,
       can_manage_campaigns: true,
-      can_manage_channels: true,
+      can_manage_channels: false,
       can_manage_agents: true,
+      can_view_audit_logs: true,
     },
   },
   {
     key: 'agent',
-    name: 'พนักงาน',
+    name: 'แอดมิน',
     color: '#475569',
     legacyRole: 'agent',
     permissions: {
-      can_see_all_channels: false,
+      can_see_all_channels: true,
       can_view_dashboard: false,
       can_manage_team_board: false,
       can_manage_campaigns: false,
       can_manage_channels: false,
       can_manage_agents: false,
+      can_view_audit_logs: false,
     },
   },
 ];
@@ -237,16 +241,16 @@ export function resolveEffectivePermissions(
 export function deriveLegacyRoleFromPermissions(perms = {}) {
   const p = perms || {};
   if (p.can_manage_agents && p.can_manage_channels && p.can_see_all_channels) return 'owner';
-  if (p.can_manage_agents || p.can_manage_channels || p.can_view_dashboard || p.can_manage_team_board) return 'supervisor';
+  if (p.can_manage_agents || p.can_manage_channels || p.can_view_dashboard || p.can_manage_team_board || p.can_view_audit_logs) return 'supervisor';
   return 'agent';
 }
 
 /**
- * Strict privilege hierarchy rank:
- *   4 = Tier 1 Platform Super Admin (cannot be edited/suspended/kicked by any non-super-admin)
- *   3 = Tier 2 Organization Owner (cannot be edited/suspended/kicked by Supervisor/Agent)
- *   2 = Tier 2 Team Manager / Supervisor (can manage Staff / same-level only)
- *   1 = Tier 3 Staff / Agent
+ * Strict 4-Tier privilege hierarchy rank (Tier 0 > Tier 1 > Tier 2 > Tier 3):
+ *   4 = Tier 0 Platform Owner (Super Admin)
+ *   3 = Tier 1 Brand Owner (owner)
+ *   2 = Tier 2 Team Supervisor (supervisor / admin / can_manage_agents)
+ *   1 = Tier 3 Chat Admin (agent)
  */
 export function getAgentRank(user) {
   if (!user) return 0;
