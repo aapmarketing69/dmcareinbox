@@ -112,6 +112,11 @@ const els = {
   fbUnreadBadge: document.getElementById('fbUnreadBadge'),
   toggleLineGroupBtn: document.getElementById('toggleLineGroupBtn'),
   toggleFbGroupBtn: document.getElementById('toggleFbGroupBtn'),
+  lineGroupBody: document.getElementById('lineGroupBody'),
+  fbGroupBody: document.getElementById('fbGroupBody'),
+  settingsMenuGroup: document.getElementById('settingsMenuGroup'),
+  toggleSettingsGroupBtn: document.getElementById('toggleSettingsGroupBtn'),
+  settingsGroupBody: document.getElementById('settingsGroupBody'),
   lineChannelCount: document.getElementById('lineChannelCount'),
   fbChannelCount: document.getElementById('fbChannelCount'),
   lineGroupUnreadBadge: document.getElementById('lineGroupUnreadBadge'),
@@ -1351,7 +1356,7 @@ function renderChannels() {
 function createChannelButton(ch) {
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = `nav-item${ch.is_active === false ? ' paused' : ''}`;
+  btn.className = `nav-item nav-sub-item${ch.is_active === false ? ' paused' : ''}`;
   if (state.filter.channelId === ch.id) btn.classList.add('active');
 
   const label = document.createElement('span');
@@ -1444,6 +1449,7 @@ function renderCurrentUserCard() {
       : 'เปลี่ยนรหัสผ่านและเปิดใช้งาน 2FA (Google Authenticator)';
     els.openChangePwBtn.classList.toggle('btn-2fa-active', Boolean(u.totp_enabled));
   }
+  if (els.settingsMenuGroup) els.settingsMenuGroup.classList.toggle('hidden', !canCh);
   els.openManageChannelsBtn.classList.toggle('hidden', !canCh);
   els.openAddChannelBtn.classList.toggle('hidden', !canCh);
   els.toggleNewCampBtn.classList.toggle('hidden', !canCamp);
@@ -4127,23 +4133,25 @@ function bindEvents() {
     });
   }
 
-  // Platform dropdown accordions (LINE OA & Facebook Pages)
-  const setupPlatformDropdown = (btn, listEl, storageKey) => {
+  // Platform & Settings dropdown accordions (LINE OA, Facebook Pages, Shop Settings)
+  const setupPlatformDropdown = (btn, listEl, storageKey, defaultOpen = true) => {
     if (!btn || !listEl) return;
     const applyState = (expanded) => {
       btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
       listEl.classList.toggle('collapsed', !expanded);
     };
     const saved = localStorage.getItem(storageKey);
-    applyState(saved !== '0');
+    const initialExpanded = saved === null ? defaultOpen : saved === '1';
+    applyState(initialExpanded);
     btn.addEventListener('click', () => {
       const next = btn.getAttribute('aria-expanded') !== 'true';
       localStorage.setItem(storageKey, next ? '1' : '0');
       applyState(next);
     });
   };
-  setupPlatformDropdown(els.toggleLineGroupBtn, els.lineChannelList, 'dmcare_nav_group_line');
-  setupPlatformDropdown(els.toggleFbGroupBtn, els.fbChannelList, 'dmcare_nav_group_facebook');
+  setupPlatformDropdown(els.toggleLineGroupBtn, els.lineGroupBody || els.lineChannelList, 'dmcare_nav_group_line', true);
+  setupPlatformDropdown(els.toggleFbGroupBtn, els.fbGroupBody || els.fbChannelList, 'dmcare_nav_group_facebook', true);
+  setupPlatformDropdown(els.toggleSettingsGroupBtn, els.settingsGroupBody, 'dmcare_nav_group_settings', false);
 
   // Collapsible AI Evidence panel (collapsed by default so Customer Info & Notes stay on top)
   const toggleAiPanelBtn = document.getElementById('toggleAiPanelBtn');

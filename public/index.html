@@ -167,73 +167,128 @@
         <button type="button" id="miniManageChannelsBtn" class="mini-rail-btn hidden" title="ตั้งค่าร้าน">⚙</button>
       </div>
 
-      <div class="sidebar-actions">
-        <button type="button" id="openSimulatorBtn" class="btn btn-primary full-width">
-          + จำลองลูกค้าทัก (Simulator)
-        </button>
-        <button type="button" id="openTeamBoardBtn" class="btn btn-team-board full-width">
-          <span>📋 งาน &amp; ประกาศทีม</span>
-          <span id="teamBoardBadge" class="badge hidden">0</span>
-        </button>
-        <div class="inline-form">
-          <button type="button" id="openDashboardBtn" class="btn btn-dashboard compact hidden" style="flex:1;">
-            📊 Dashboard
+      <div class="sidebar-nav-scroll">
+        <div class="sidebar-actions">
+          <button type="button" id="openDashboardBtn" class="sidebar-menu-item hidden">
+            <span class="menu-item-left">
+              <span class="menu-icon" aria-hidden="true">📊</span>
+              <span class="menu-label">Dashboard</span>
+            </span>
           </button>
-          <button type="button" id="openSaasAdminBtn" class="btn btn-saas compact hidden" style="flex:1;">
-            🏢 ลูกค้า SaaS
+          <button type="button" id="openTeamBoardBtn" class="sidebar-menu-item">
+            <span class="menu-item-left">
+              <span class="menu-icon" aria-hidden="true">📋</span>
+              <span class="menu-label">งาน &amp; ประกาศทีม</span>
+            </span>
+            <span class="menu-item-right">
+              <span id="teamBoardBadge" class="badge hidden">0</span>
+            </span>
+          </button>
+          <button type="button" id="openSaasAdminBtn" class="sidebar-menu-item hidden">
+            <span class="menu-item-left">
+              <span class="menu-icon" aria-hidden="true">🏢</span>
+              <span class="menu-label">ลูกค้า SaaS</span>
+            </span>
+          </button>
+          <button type="button" id="openCampaignsBtn" class="sidebar-menu-item">
+            <span class="menu-item-left">
+              <span class="menu-icon" aria-hidden="true">🎁</span>
+              <span class="menu-label">กิจกรรม &amp; โค้ด</span>
+            </span>
+          </button>
+          <div id="settingsMenuGroup" class="sidebar-menu-group">
+            <button type="button" id="toggleSettingsGroupBtn" class="sidebar-menu-item nav-group-toggle" data-group="settings" aria-expanded="false">
+              <span class="menu-item-left">
+                <span class="menu-icon" aria-hidden="true">⚙️</span>
+                <span class="menu-label">ตั้งค่าร้านค้า</span>
+              </span>
+              <span class="menu-item-right">
+                <svg class="menu-chevron" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+            </button>
+            <div id="settingsGroupBody" class="nav-section nav-group-body nav-sub-list collapsed">
+              <button type="button" id="openManageChannelsBtn" class="nav-item nav-sub-item">
+                <span>ตั้งค่าร้าน &amp; Webhook</span>
+              </button>
+              <button type="button" id="openAddChannelBtn" class="nav-item nav-sub-item">
+                <span>+ เพิ่มร้านค้าใหม่</span>
+              </button>
+            </div>
+          </div>
+          <button type="button" id="openSimulatorBtn" class="sidebar-menu-item">
+            <span class="menu-item-left">
+              <span class="menu-icon" aria-hidden="true">🧪</span>
+              <span class="menu-label">จำลองลูกค้าทัก</span>
+            </span>
           </button>
         </div>
-        <button type="button" id="openCampaignsBtn" class="btn btn-voucher full-width">
-          🎁 กิจกรรม &amp; โค้ด (.xls)
-        </button>
-        <div class="inline-form">
-          <button type="button" id="openManageChannelsBtn" class="btn btn-secondary compact" style="flex:1;">
-            ⚙ ตั้งค่าร้าน
+
+        <nav class="channel-nav">
+          <div class="nav-section">
+            <button type="button" class="nav-item sidebar-menu-item active" data-filter-platform="all" data-filter-channel="all">
+              <span class="menu-item-left">
+                <span class="menu-icon" aria-hidden="true">💬</span>
+                <span class="menu-label">แชทรวมทุกร้าน</span>
+              </span>
+              <span class="menu-item-right">
+                <span id="totalUnreadBadge" class="badge hidden">0</span>
+              </span>
+            </button>
+          </div>
+
+          <button type="button" id="toggleLineGroupBtn" class="sidebar-menu-item nav-group-toggle" data-group="line" aria-expanded="true">
+            <span class="menu-item-left">
+              <span class="menu-icon platform-svg-icon line" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M12 3C6.48 3 2 6.58 2 11c0 2.55 1.49 4.83 3.84 6.31-.15.56-.96 3.16-.99 3.35 0 0-.02.17.09.24.11.06.24.01.24.01.32-.04 3.7-2.42 4.28-2.83.82.12 1.67.18 2.54.18 5.52 0 10-3.58 10-8s-4.48-7.26-10-7.26z"/>
+                </svg>
+              </span>
+              <span class="menu-label">LINE OA</span>
+              <span id="lineChannelCount" class="nav-group-count">0</span>
+            </span>
+            <span class="menu-item-right">
+              <span id="lineGroupUnreadBadge" class="badge line hidden">0</span>
+              <svg class="menu-chevron" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
           </button>
-          <button type="button" id="openAddChannelBtn" class="btn btn-secondary compact" style="flex:1;">
-            + เพิ่มร้าน
+          <div id="lineGroupBody" class="nav-group-body nav-sub-list">
+            <button type="button" class="nav-item nav-sub-item" data-filter-platform="line" data-filter-channel="all">
+              <span><span class="dot line"></span>LINE ทั้งหมด</span>
+              <span id="lineUnreadBadge" class="badge line hidden">0</span>
+            </button>
+            <div id="lineChannelList" class="nav-section"></div>
+          </div>
+
+          <button type="button" id="toggleFbGroupBtn" class="sidebar-menu-item nav-group-toggle" data-group="facebook" aria-expanded="true">
+            <span class="menu-item-left">
+              <span class="menu-icon platform-svg-icon facebook" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M12 2C6.48 2 2 6.14 2 11.26c0 2.91 1.45 5.51 3.72 7.21V22l3.4-1.87c.91.25 1.87.39 2.88.39 5.52 0 10-4.14 10-9.26S17.52 2 12 2zm1.07 12.46l-2.55-2.72-4.97 2.72 5.47-5.81 2.61 2.72 4.91-2.72-5.47 5.81z"/>
+                </svg>
+              </span>
+              <span class="menu-label">Facebook Pages</span>
+              <span id="fbChannelCount" class="nav-group-count">0</span>
+            </span>
+            <span class="menu-item-right">
+              <span id="fbGroupUnreadBadge" class="badge facebook hidden">0</span>
+              <svg class="menu-chevron" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
           </button>
-        </div>
+          <div id="fbGroupBody" class="nav-group-body nav-sub-list">
+            <button type="button" class="nav-item nav-sub-item" data-filter-platform="facebook" data-filter-channel="all">
+              <span><span class="dot facebook"></span>Facebook ทั้งหมด</span>
+              <span id="fbUnreadBadge" class="badge facebook hidden">0</span>
+            </button>
+            <div id="fbChannelList" class="nav-section"></div>
+          </div>
+        </nav>
       </div>
-
-      <nav class="channel-nav">
-        <div class="nav-section">
-          <button type="button" class="nav-item active" data-filter-platform="all" data-filter-channel="all">
-            <span>แชทรวมทุกร้าน</span>
-            <span id="totalUnreadBadge" class="badge hidden">0</span>
-          </button>
-          <button type="button" class="nav-item" data-filter-platform="line" data-filter-channel="all">
-            <span><span class="dot line"></span>LINE ทั้งหมด</span>
-            <span id="lineUnreadBadge" class="badge line hidden">0</span>
-          </button>
-          <button type="button" class="nav-item" data-filter-platform="facebook" data-filter-channel="all">
-            <span><span class="dot facebook"></span>Facebook ทั้งหมด</span>
-            <span id="fbUnreadBadge" class="badge facebook hidden">0</span>
-          </button>
-        </div>
-
-        <button type="button" id="toggleLineGroupBtn" class="nav-group-toggle" data-group="line" aria-expanded="true">
-          <span class="nav-group-left">
-            <span class="nav-chevron" aria-hidden="true">▾</span>
-            <span class="dot line" style="margin-right:0;"></span>
-            <span>LINE OA</span>
-            <span id="lineChannelCount" class="nav-group-count">0</span>
-          </span>
-          <span id="lineGroupUnreadBadge" class="badge line hidden">0</span>
-        </button>
-        <div id="lineChannelList" class="nav-section nav-group-body"></div>
-
-        <button type="button" id="toggleFbGroupBtn" class="nav-group-toggle" data-group="facebook" aria-expanded="true">
-          <span class="nav-group-left">
-            <span class="nav-chevron" aria-hidden="true">▾</span>
-            <span class="dot facebook" style="margin-right:0;"></span>
-            <span>Facebook Pages</span>
-            <span id="fbChannelCount" class="nav-group-count">0</span>
-          </span>
-          <span id="fbGroupUnreadBadge" class="badge facebook hidden">0</span>
-        </button>
-        <div id="fbChannelList" class="nav-section nav-group-body"></div>
-      </nav>
 
       <div class="sidebar-footer">
         <div class="user-card">
