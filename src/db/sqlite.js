@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS agents (
   session_version INTEGER NOT NULL DEFAULT 1,
   department TEXT NOT NULL DEFAULT '',
   job_title TEXT NOT NULL DEFAULT '',
+  full_name TEXT NOT NULL DEFAULT '',
+  birth_date TEXT NOT NULL DEFAULT '',
   role_id TEXT,
   permissions TEXT NOT NULL DEFAULT '{}',
   role TEXT NOT NULL DEFAULT 'agent',
@@ -375,6 +377,12 @@ function ensureAgentAuthColumns(db) {
   }
   if (!cols.includes('job_title')) {
     db.exec("ALTER TABLE agents ADD COLUMN job_title TEXT NOT NULL DEFAULT ''");
+  }
+  if (!cols.includes('full_name')) {
+    db.exec("ALTER TABLE agents ADD COLUMN full_name TEXT NOT NULL DEFAULT ''");
+  }
+  if (!cols.includes('birth_date')) {
+    db.exec("ALTER TABLE agents ADD COLUMN birth_date TEXT NOT NULL DEFAULT ''");
   }
   if (!cols.includes('role_id')) {
     db.exec('ALTER TABLE agents ADD COLUMN role_id TEXT');

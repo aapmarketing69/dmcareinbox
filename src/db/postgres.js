@@ -52,6 +52,8 @@ const PG_SCHEMA_STATEMENTS = [
     session_version INTEGER NOT NULL DEFAULT 1,
     department TEXT NOT NULL DEFAULT '',
     job_title TEXT NOT NULL DEFAULT '',
+    full_name TEXT NOT NULL DEFAULT '',
+    birth_date TEXT NOT NULL DEFAULT '',
     role_id TEXT,
     permissions TEXT NOT NULL DEFAULT '{}',
     role TEXT NOT NULL DEFAULT 'agent',
@@ -279,6 +281,8 @@ const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS job_title TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE agents ADD COLUMN IF NOT EXISTS full_name TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE agents ADD COLUMN IF NOT EXISTS birth_date TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS role_id TEXT`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS permissions TEXT NOT NULL DEFAULT '{}'`,
   `ALTER TABLE team_announcements ADD COLUMN IF NOT EXISTS target_department TEXT`,
@@ -774,11 +778,11 @@ export function createPgRepository(pool, encryptionKey) {
       if (workspaceId) await ensureWorkspaceDefaultRoles(workspaceId);
       const res = workspaceId
         ? await pool.query(
-            'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = $1 ORDER BY id ASC',
+            'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = $1 ORDER BY id ASC',
             [workspaceId]
           )
         : await pool.query(
-            'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC'
+            'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC'
           );
       const permsRes = await pool.query(
         'SELECT agent_id, channel_id FROM agent_channel_permissions ORDER BY channel_id ASC'
@@ -815,6 +819,8 @@ export function createPgRepository(pool, encryptionKey) {
           role_color: isSuper ? '#7c3aed' : (roleEntry?.color || null),
           department: a.department || '',
           job_title: a.job_title || '',
+          full_name: a.full_name || '',
+          birth_date: a.birth_date || '',
           department_color: deptEntry?.color || null,
           custom_permissions: ownPerms,
           permissions: effectivePerms,
@@ -832,14 +838,14 @@ export function createPgRepository(pool, encryptionKey) {
 
     async getAgentById(id) {
       const res0 = await pool.query(
-        'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE id = $1',
+        'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE id = $1',
         [id]
       );
       const a0 = res0.rows[0];
       if (!a0) return null;
       await ensureWorkspaceDefaultRoles(a0.workspace_id || 'ws_default');
       const res = await pool.query(
-        'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE id = $1',
+        'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE id = $1',
         [id]
       );
       const a = res.rows[0];
@@ -866,6 +872,8 @@ export function createPgRepository(pool, encryptionKey) {
         role_color: isSuper ? '#7c3aed' : (roleEntry?.color || null),
         department: a.department || '',
         job_title: a.job_title || '',
+        full_name: a.full_name || '',
+        birth_date: a.birth_date || '',
         department_color: deptEntry?.color || null,
         custom_permissions: ownPerms,
         permissions: effectivePerms,
@@ -946,6 +954,8 @@ export function createPgRepository(pool, encryptionKey) {
       roleId = null,
       department = '',
       jobTitle = '',
+      fullName = '',
+      birthDate = '',
       permissions = {},
       avatarColor = '#2563eb',
       channelIds = [],
@@ -1005,9 +1015,10 @@ export function createPgRepository(pool, encryptionKey) {
         await client.query('BEGIN');
         const wsForPolicy = await this.getWorkspaceById(workspaceId);
         const require2faFlag = wsForPolicy?.require_2fa_onboarding === false ? 0 : 1;
+        const cleanBirthDate = /^\d{4}-\d{2}-\d{2}$/.test(String(birthDate || '').trim()) ? String(birthDate).trim() : '';
         await client.query(
-          `INSERT INTO agents (id, workspace_id, display_name, email, password_hash, must_change_password, must_setup_2fa, role, role_id, department, job_title, permissions, avatar_color, is_active)
-           VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, $10, $11, $12, 1)`,
+          `INSERT INTO agents (id, workspace_id, display_name, email, password_hash, must_change_password, must_setup_2fa, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active)
+           VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, $10, $11, $12, $13, $14, 1)`,
           [
             id,
             workspaceId,
@@ -1019,6 +1030,8 @@ export function createPgRepository(pool, encryptionKey) {
             resolvedRoleId,
             String(department || '').trim().slice(0, 80),
             String(jobTitle || '').trim().slice(0, 80),
+            String(fullName || '').trim().slice(0, 120),
+            cleanBirthDate,
             JSON.stringify(sanitizePermissions(permissions)),
             avatarColor || '#2563eb',
           ]
@@ -1045,7 +1058,7 @@ export function createPgRepository(pool, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    async updateAgent(agentId, { displayName, role, roleId, department, jobTitle, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+    async updateAgent(agentId, { displayName, role, roleId, department, jobTitle, fullName, birthDate, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existingRes = await pool.query('SELECT id, workspace_id, role FROM agents WHERE id = $1', [agentId]);
       const existing = existingRes.rows[0];
       if (!existing) return null;
@@ -1078,6 +1091,18 @@ export function createPgRepository(pool, encryptionKey) {
         }
         if (typeof jobTitle === 'string') {
           await client.query('UPDATE agents SET job_title = $1 WHERE id = $2', [jobTitle.trim().slice(0, 80), agentId]);
+        }
+        if (typeof fullName === 'string') {
+          await client.query('UPDATE agents SET full_name = $1 WHERE id = $2', [fullName.trim().slice(0, 120), agentId]);
+        }
+        if (typeof birthDate === 'string') {
+          const cleanDob = birthDate.trim();
+          if (cleanDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDob)) {
+            const err = new Error('รูปแบบวันเกิดไม่ถูกต้อง (ต้องเป็น YYYY-MM-DD)');
+            err.statusCode = 400;
+            throw err;
+          }
+          await client.query('UPDATE agents SET birth_date = $1 WHERE id = $2', [cleanDob, agentId]);
         }
         if (permissions !== undefined && permissions !== null && typeof permissions === 'object') {
           await client.query('UPDATE agents SET permissions = $1 WHERE id = $2', [
@@ -1125,6 +1150,25 @@ export function createPgRepository(pool, encryptionKey) {
         hashPassword(newPassword),
         agentId,
       ]);
+    },
+
+    async updateAgentProfile(agentId, { displayName, fullName, birthDate } = {}) {
+      if (typeof displayName === 'string' && displayName.trim()) {
+        await pool.query('UPDATE agents SET display_name = $1 WHERE id = $2', [displayName.trim().slice(0, 80), agentId]);
+      }
+      if (typeof fullName === 'string') {
+        await pool.query('UPDATE agents SET full_name = $1 WHERE id = $2', [fullName.trim().slice(0, 120), agentId]);
+      }
+      if (typeof birthDate === 'string') {
+        const cleanDob = birthDate.trim();
+        if (cleanDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDob)) {
+          const err = new Error('รูปแบบวันเกิดไม่ถูกต้อง (ต้องเป็น YYYY-MM-DD)');
+          err.statusCode = 400;
+          throw err;
+        }
+        await pool.query('UPDATE agents SET birth_date = $1 WHERE id = $2', [cleanDob, agentId]);
+      }
+      return this.getAgentById(agentId);
     },
 
     async listQuickReplies(channelId = null, workspaceId = null) {

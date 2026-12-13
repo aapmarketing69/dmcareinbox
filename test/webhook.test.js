@@ -2519,3 +2519,68 @@ test('Security Hierarchy: Tier 2 (Owner & Team Lead) cannot suspend/kick/edit Ti
   assert.equal(t1Me.user.id, 'agent_1');
   assert.equal(t1Me.user.is_active, true);
 });
+
+test('Personal Profile Privacy: Self-edit full_name & birth_date, visible ONLY to self & Tier 1 Super Admin (hidden from Tier 2 & Tier 3)', async () => {
+  // 1. Staff (agent_2 / ton) updates their own full_name & birth_date via PATCH /api/auth/profile
+  const { cookie: tonCookie } = await loginAs('ton@shop.local', 'agent1234');
+  const saveRes = await app.rawInject({
+    method: 'PATCH',
+    url: '/api/auth/profile',
+    headers: { 'Content-Type': 'application/json', Cookie: tonCookie },
+    body: { fullName: 'นายต้นกล้า ใจดี', birthDate: '1997-12-13' },
+  });
+  assert.equal(saveRes.status, 200);
+  assert.equal(saveRes.json().user.full_name, 'นายต้นกล้า ใจดี');
+  assert.equal(saveRes.json().user.birth_date, '1997-12-13');
+
+  // 2. Tier 1 sets their own personal info too
+  const t1Prof = await app.inject({
+    method: 'PATCH',
+    url: '/api/auth/profile',
+    headers: { 'Content-Type': 'application/json' },
+    body: { fullName: 'นางสาวเมย์ ผู้บริหาร', birthDate: '1992-05-20' },
+  });
+  assert.equal(t1Prof.status, 200);
+
+  // 3. Staff (ton) calling /api/bootstrap sees ONLY their OWN personal info — Tier 1's personal info is strictly redacted!
+  const tonBoot = (await app.rawInject({ method: 'GET', url: '/api/bootstrap', headers: { Cookie: tonCookie } })).json();
+  const tonSelfInBoot = tonBoot.agents.find((a) => a.id === 'agent_2');
+  const t1InTonBoot = tonBoot.agents.find((a) => a.id === 'agent_1');
+  assert.equal(tonSelfInBoot.full_name, 'นายต้นกล้า ใจดี');
+  assert.equal(tonSelfInBoot.birth_date, '1997-12-13');
+  assert.equal(t1InTonBoot.full_name, undefined);
+  assert.equal(t1InTonBoot.birth_date, undefined);
+
+  // 4. Tier 2 Owner calling /api/agents & /api/bootstrap STILL cannot see staff's full_name or birth_date (Tier 1 ONLY!)
+  const { res: ownerStep1 } = await loginAs('t2owner@shop.local', 'OwnerPrivate99!');
+  assert.equal(ownerStep1.status, 200);
+  // Create a fresh Tier 2 manager in default workspace without 2FA complexity? No, verify via /api/agents using an owner or just check Tier 1 directly + fresh Tier 2 manager:
+  const mgrCreate = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'Tier2 Privacy Check',
+      email: 't2priv@shop.local',
+      password: 'initpassword1',
+      role: 'owner',
+    },
+  });
+  assert.equal(mgrCreate.status, 201);
+  const { cookie: t2Cookie } = await loginAs('t2priv@shop.local', 'initpassword1');
+  await completeOnboarding(t2Cookie, 'initpassword1', 'T2PrivPass99!');
+
+  const t2Agents = (await app.rawInject({ method: 'GET', url: '/api/agents', headers: { Cookie: t2Cookie } })).json().agents;
+  const tonInT2 = t2Agents.find((a) => a.id === 'agent_2');
+  const t1InT2 = t2Agents.find((a) => a.id === 'agent_1');
+  assert.equal(tonInT2.full_name, undefined);
+  assert.equal(tonInT2.birth_date, undefined);
+  assert.equal(t1InT2.full_name, undefined);
+  assert.equal(t1InT2.birth_date, undefined);
+
+  // 5. Tier 1 Super Admin CAN see everyone's full_name & birth_date for Happy Birthday!
+  const t1Agents = (await app.inject({ method: 'GET', url: '/api/agents' })).json().agents;
+  const tonInT1 = t1Agents.find((a) => a.id === 'agent_2');
+  assert.equal(tonInT1.full_name, 'นายต้นกล้า ใจดี');
+  assert.equal(tonInT1.birth_date, '1997-12-13');
+});

@@ -886,13 +886,40 @@
     </div>
   </dialog>
 
-  <!-- Modal 6: Account Security (2FA Authenticator & Change Own Password) -->
+  <!-- Modal 6: Own Profile & Account Security (Personal Info, 2FA & Password) -->
   <dialog id="changePwDialog" class="modal">
     <div class="modal-body">
       <div class="modal-header">
-        <h3>🔐 ความปลอดภัยบัญชี &amp; 2FA</h3>
+        <h3>👤 โปรไฟล์ส่วนตัว &amp; ความปลอดภัย</h3>
         <button type="button" class="icon-btn" data-close-dialog="changePwDialog" aria-label="ปิด">&times;</button>
       </div>
+
+      <!-- Section 0: Own Personal Profile (Full Name & Birth Date for Happy Birthday) -->
+      <form id="selfProfileForm" class="security-section" style="margin-bottom:14px;">
+        <div class="security-section-head">
+          <div>
+            <strong>👤 ข้อมูลส่วนตัวของฉัน</strong>
+            <div class="security-sub">🔒 เห็นได้เฉพาะคุณและผู้ดูแลสูงสุด (Tier 1) เท่านั้น พนักงานคนอื่นไม่สามารถดูได้</div>
+          </div>
+        </div>
+        <label class="field-group">
+          <span>ชื่อที่แสดงในแชท</span>
+          <input id="profileDisplayNameInput" type="text" class="text-input" maxlength="80" required />
+        </label>
+        <div class="agent-form-grid" style="margin-top:4px;">
+          <label class="field-group">
+            <span>ชื่อ-นามสกุลจริง (ไม่บังคับ)</span>
+            <input id="profileFullNameInput" type="text" class="text-input" placeholder="เช่น นางสาวสมหญิง ใจดี" maxlength="120" />
+          </label>
+          <label class="field-group">
+            <span>🎂 วันเดือนปีเกิด (สำหรับ Happy Birthday)</span>
+            <input id="profileBirthDateInput" type="date" class="text-input" />
+          </label>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+          <button type="submit" id="saveProfileBtn" class="btn btn-primary compact">บันทึกข้อมูลส่วนตัว</button>
+        </div>
+      </form>
 
       <!-- Section 1: 2FA (TOTP Authenticator) -->
       <div class="security-section">
@@ -1050,6 +1077,17 @@
             <label class="field-group">
               <span>รหัสผ่าน (<span id="agPwHint">อย่างน้อย 6 ตัว</span>)</span>
               <input id="agPasswordInput" type="password" class="text-input" placeholder="••••••" />
+            </label>
+          </div>
+
+          <div id="agPersonalInfoWrap" class="agent-form-grid hidden" style="margin-top:6px;padding-top:8px;border-top:1px dashed #e2e8f0;">
+            <label class="field-group">
+              <span>👤 ชื่อ-นามสกุลจริง (เห็นเฉพาะ Tier 1)</span>
+              <input id="agFullNameInput" type="text" class="text-input" placeholder="เช่น นายสมชาย ใจดี" maxlength="120" />
+            </label>
+            <label class="field-group">
+              <span>🎂 วันเดือนปีเกิด (สำหรับ Happy Birthday · Tier 1)</span>
+              <input id="agBirthDateInput" type="date" class="text-input" />
             </label>
           </div>
 

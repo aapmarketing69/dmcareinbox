@@ -326,8 +326,8 @@ export function createRepository(db, encryptionKey) {
     listAgents(workspaceId = null) {
       if (workspaceId) ensureWorkspaceDefaultRoles(workspaceId);
       const sql = workspaceId
-        ? 'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
-        : 'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
+        ? 'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE workspace_id = ? ORDER BY id ASC'
+        : 'SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents ORDER BY id ASC';
       const rows = workspaceId ? db.prepare(sql).all(workspaceId) : db.prepare(sql).all();
       const deptRows = workspaceId
         ? db.prepare('SELECT workspace_id, name, color, permissions FROM workspace_departments WHERE workspace_id = ?').all(workspaceId)
@@ -357,6 +357,8 @@ export function createRepository(db, encryptionKey) {
           role_color: isSuper ? '#7c3aed' : (roleEntry?.color || null),
           department: a.department || '',
           job_title: a.job_title || '',
+          full_name: a.full_name || '',
+          birth_date: a.birth_date || '',
           department_color: deptEntry?.color || null,
           custom_permissions: ownPerms,
           permissions: effectivePerms,
@@ -374,12 +376,12 @@ export function createRepository(db, encryptionKey) {
 
     getAgentById(id) {
       const a = db
-        .prepare('SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
+        .prepare('SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
         .get(id);
       if (!a) return null;
       ensureWorkspaceDefaultRoles(a.workspace_id || 'ws_default');
       const fresh = db
-        .prepare('SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
+        .prepare('SELECT id, workspace_id, display_name, email, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active, must_change_password, must_setup_2fa, totp_enabled, session_version, last_login_at FROM agents WHERE id = ?')
         .get(id);
       const ownPerms = sanitizePermissions(safeJsonParse(fresh.permissions, {}));
       const deptEntry = fresh.department
@@ -401,6 +403,8 @@ export function createRepository(db, encryptionKey) {
         role_color: isSuper ? '#7c3aed' : (roleEntry?.color || null),
         department: fresh.department || '',
         job_title: fresh.job_title || '',
+        full_name: fresh.full_name || '',
+        birth_date: fresh.birth_date || '',
         department_color: deptEntry?.color || null,
         custom_permissions: ownPerms,
         permissions: effectivePerms,
@@ -472,6 +476,8 @@ export function createRepository(db, encryptionKey) {
       roleId = null,
       department = '',
       jobTitle = '',
+      fullName = '',
+      birthDate = '',
       permissions = {},
       avatarColor = '#2563eb',
       channelIds = [],
@@ -536,10 +542,11 @@ export function createRepository(db, encryptionKey) {
         const wsForPolicy = this.getWorkspaceById(workspaceId);
         const require2faFlag = wsForPolicy?.require_2fa_onboarding === false ? 0 : 1;
         const cleanPerms = JSON.stringify(sanitizePermissions(permissions));
+        const cleanBirthDate = /^\d{4}-\d{2}-\d{2}$/.test(String(birthDate || '').trim()) ? String(birthDate).trim() : '';
         db.prepare(`
-          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, must_change_password, must_setup_2fa, role, role_id, department, job_title, permissions, avatar_color, is_active)
-          VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 1)
-        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, require2faFlag, resolvedLegacyRole, resolvedRoleId, String(department || '').trim().slice(0, 80), String(jobTitle || '').trim().slice(0, 80), cleanPerms, avatarColor || '#2563eb');
+          INSERT INTO agents (id, workspace_id, display_name, email, password_hash, must_change_password, must_setup_2fa, role, role_id, department, job_title, full_name, birth_date, permissions, avatar_color, is_active)
+          VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        `).run(id, workspaceId, displayName.trim(), cleanEmail, pwHash, require2faFlag, resolvedLegacyRole, resolvedRoleId, String(department || '').trim().slice(0, 80), String(jobTitle || '').trim().slice(0, 80), String(fullName || '').trim().slice(0, 120), cleanBirthDate, cleanPerms, avatarColor || '#2563eb');
 
         if (Array.isArray(channelIds) && channelIds.length > 0) {
           const validCh = db.prepare('SELECT id FROM channels WHERE id = ? AND workspace_id = ?');
@@ -559,7 +566,7 @@ export function createRepository(db, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    updateAgent(agentId, { displayName, role, roleId, department, jobTitle, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+    updateAgent(agentId, { displayName, role, roleId, department, jobTitle, fullName, birthDate, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existing = db.prepare('SELECT id, workspace_id, role FROM agents WHERE id = ?').get(agentId);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
@@ -592,6 +599,18 @@ export function createRepository(db, encryptionKey) {
         }
         if (typeof jobTitle === 'string') {
           db.prepare('UPDATE agents SET job_title = ? WHERE id = ?').run(jobTitle.trim().slice(0, 80), agentId);
+        }
+        if (typeof fullName === 'string') {
+          db.prepare('UPDATE agents SET full_name = ? WHERE id = ?').run(fullName.trim().slice(0, 120), agentId);
+        }
+        if (typeof birthDate === 'string') {
+          const cleanDob = birthDate.trim();
+          if (cleanDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDob)) {
+            const err = new Error('รูปแบบวันเกิดไม่ถูกต้อง (ต้องเป็น YYYY-MM-DD)');
+            err.statusCode = 400;
+            throw err;
+          }
+          db.prepare('UPDATE agents SET birth_date = ? WHERE id = ?').run(cleanDob, agentId);
         }
         if (permissions !== undefined && permissions !== null && typeof permissions === 'object') {
           db.prepare('UPDATE agents SET permissions = ? WHERE id = ?').run(
@@ -634,6 +653,25 @@ export function createRepository(db, encryptionKey) {
     updateAgentPassword(agentId, newPassword) {
       const pwHash = hashPassword(newPassword);
       db.prepare('UPDATE agents SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(pwHash, agentId);
+    },
+
+    updateAgentProfile(agentId, { displayName, fullName, birthDate } = {}) {
+      if (typeof displayName === 'string' && displayName.trim()) {
+        db.prepare('UPDATE agents SET display_name = ? WHERE id = ?').run(displayName.trim().slice(0, 80), agentId);
+      }
+      if (typeof fullName === 'string') {
+        db.prepare('UPDATE agents SET full_name = ? WHERE id = ?').run(fullName.trim().slice(0, 120), agentId);
+      }
+      if (typeof birthDate === 'string') {
+        const cleanDob = birthDate.trim();
+        if (cleanDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDob)) {
+          const err = new Error('รูปแบบวันเกิดไม่ถูกต้อง (ต้องเป็น YYYY-MM-DD)');
+          err.statusCode = 400;
+          throw err;
+        }
+        db.prepare('UPDATE agents SET birth_date = ? WHERE id = ?').run(cleanDob, agentId);
+      }
+      return this.getAgentById(agentId);
     },
 
     listQuickReplies(channelId = null, workspaceId = null) {

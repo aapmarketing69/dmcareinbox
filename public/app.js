@@ -295,6 +295,11 @@ const els = {
   importPastedCodesBtn: document.getElementById('importPastedCodesBtn'),
   voucherTableBody: document.getElementById('voucherTableBody'),
   changePwDialog: document.getElementById('changePwDialog'),
+  selfProfileForm: document.getElementById('selfProfileForm'),
+  profileDisplayNameInput: document.getElementById('profileDisplayNameInput'),
+  profileFullNameInput: document.getElementById('profileFullNameInput'),
+  profileBirthDateInput: document.getElementById('profileBirthDateInput'),
+  saveProfileBtn: document.getElementById('saveProfileBtn'),
   changePwForm: document.getElementById('changePwForm'),
   curPwInput: document.getElementById('curPwInput'),
   newPwInput: document.getElementById('newPwInput'),
@@ -330,6 +335,9 @@ const els = {
   agRoleSelect: document.getElementById('agRoleSelect'),
   agJobTitleInput: document.getElementById('agJobTitleInput'),
   agDeptSelect: document.getElementById('agDeptSelect'),
+  agPersonalInfoWrap: document.getElementById('agPersonalInfoWrap'),
+  agFullNameInput: document.getElementById('agFullNameInput'),
+  agBirthDateInput: document.getElementById('agBirthDateInput'),
   agShopsSection: document.getElementById('agShopsSection'),
   agShopCheckboxes: document.getElementById('agShopCheckboxes'),
   cancelAgentEditorBtn: document.getElementById('cancelAgentEditorBtn'),
@@ -1667,6 +1675,8 @@ function toggleAgentShopsVisibility() {
 function openAgentEditor(agent = null) {
   state.editingAgentId = agent ? agent.id : null;
   els.agentEditorForm.classList.remove('hidden');
+  const isSuper = Boolean(state.currentUser?.is_super_admin);
+  els.agPersonalInfoWrap?.classList.toggle('hidden', !isSuper);
   if (agent) {
     els.agentEditorTitle.textContent = `แก้ไขบัญชี: ${agent.display_name}`;
     els.agNameInput.value = agent.display_name;
@@ -1678,6 +1688,8 @@ function openAgentEditor(agent = null) {
     populateAgentRoleSelect(agent.role_id);
     els.agRoleSelect.disabled = Boolean(agent.is_super_admin);
     if (els.agJobTitleInput) els.agJobTitleInput.value = agent.job_title || '';
+    if (els.agFullNameInput) els.agFullNameInput.value = isSuper ? (agent.full_name || '') : '';
+    if (els.agBirthDateInput) els.agBirthDateInput.value = isSuper ? (agent.birth_date || '') : '';
     populateAgentDepartmentSelect(agent.department || '');
     renderAgentShopCheckboxes(agent.channel_ids || []);
   } else {
@@ -1689,6 +1701,8 @@ function openAgentEditor(agent = null) {
     els.agPwHint.textContent = 'อย่างน้อย 6 ตัว';
     populateAgentRoleSelect(null);
     if (els.agJobTitleInput) els.agJobTitleInput.value = '';
+    if (els.agFullNameInput) els.agFullNameInput.value = '';
+    if (els.agBirthDateInput) els.agBirthDateInput.value = '';
     populateAgentDepartmentSelect('');
     renderAgentShopCheckboxes([]);
   }
@@ -1928,6 +1942,28 @@ function renderDepartmentsList() {
   els.departmentsListContainer.replaceChildren(...nodes);
 }
 
+function formatBirthdayInfo(isoDate) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  const thaiMonths = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let age = now.getFullYear() - y;
+  if (now.getMonth() + 1 < m || (now.getMonth() + 1 === m && now.getDate() < d)) {
+    age -= 1;
+  }
+  let nextBday = new Date(now.getFullYear(), m - 1, d);
+  if (nextBday < today) {
+    nextBday = new Date(now.getFullYear() + 1, m - 1, d);
+  }
+  const daysUntil = Math.round((nextBday - today) / 86_400_000);
+  const label = `${d} ${thaiMonths[m - 1] || mStr} ${y}${age >= 0 && age < 130 ? ` (${age} ปี)` : ''}`;
+  return { label, isToday: daysUntil === 0, daysUntil };
+}
+
 function getClientAgentRank(u) {
   if (!u) return 0;
   if (u.is_super_admin || u.role === 'super_admin') return 4;
@@ -2024,7 +2060,40 @@ async function loadAgentsManagementList() {
       }
     }
 
-    info.append(head, sub, perms);
+    info.append(head, sub);
+
+    // Personal info (Full Name & Birth Date) is strictly visible to Tier 1 Super Admin only
+    if (state.currentUser?.is_super_admin && (ag.full_name || ag.birth_date)) {
+      const privLine = document.createElement('div');
+      privLine.className = 'agent-private-line';
+      if (ag.full_name) {
+        const fnSpan = document.createElement('span');
+        fnSpan.textContent = `👤 ${ag.full_name}`;
+        privLine.append(fnSpan);
+      }
+      if (ag.birth_date) {
+        const bInfo = formatBirthdayInfo(ag.birth_date);
+        if (bInfo) {
+          const dobSpan = document.createElement('span');
+          dobSpan.textContent = `🎂 ${bInfo.label}`;
+          privLine.append(dobSpan);
+          if (bInfo.isToday) {
+            const pill = document.createElement('span');
+            pill.className = 'bday-pill today';
+            pill.textContent = '🎉 วันเกิดวันนี้! Happy Birthday';
+            privLine.append(pill);
+          } else if (bInfo.daysUntil > 0 && bInfo.daysUntil <= 7) {
+            const pill = document.createElement('span');
+            pill.className = 'bday-pill';
+            pill.textContent = `🎂 อีก ${bInfo.daysUntil} วันถึงวันเกิด`;
+            privLine.append(pill);
+          }
+        }
+      }
+      info.append(privLine);
+    }
+
+    info.append(perms);
 
     const actions = document.createElement('div');
     actions.className = 'qr-manage-actions';
@@ -4587,12 +4656,51 @@ function bindEvents() {
     pendingTotpSetupToken = null;
   };
 
-  els.openChangePwBtn.addEventListener('click', () => {
+  const openOwnProfileModal = () => {
     els.changePwForm.reset();
     els.totpEnableForm?.reset();
     els.totpDisableForm?.reset();
+    if (els.profileDisplayNameInput) els.profileDisplayNameInput.value = state.currentUser?.display_name || '';
+    if (els.profileFullNameInput) els.profileFullNameInput.value = state.currentUser?.full_name || '';
+    if (els.profileBirthDateInput) els.profileBirthDateInput.value = state.currentUser?.birth_date || '';
     renderSecurityModalState();
     els.changePwDialog.showModal();
+  };
+
+  els.openChangePwBtn.addEventListener('click', openOwnProfileModal);
+
+  const sidebarUserCard = document.querySelector('.sidebar-footer .user-card');
+  if (sidebarUserCard) {
+    sidebarUserCard.style.cursor = 'pointer';
+    sidebarUserCard.title = 'คลิกเพื่อแก้ไขข้อมูลส่วนตัว 2FA และรหัสผ่านของฉัน';
+    sidebarUserCard.addEventListener('click', () => {
+      if (els.appShell.classList.contains('sidebar-collapsed')) return;
+      openOwnProfileModal();
+    });
+  }
+
+  els.selfProfileForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (els.saveProfileBtn) els.saveProfileBtn.disabled = true;
+    try {
+      const res = await api('/api/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          displayName: els.profileDisplayNameInput?.value.trim() || '',
+          fullName: els.profileFullNameInput?.value.trim() || '',
+          birthDate: els.profileBirthDateInput?.value.trim() || '',
+        }),
+      });
+      if (res.user) {
+        state.currentUser = res.user;
+        renderCurrentUserCard();
+      }
+      showToast('บันทึกข้อมูลส่วนตัวเรียบร้อยแล้ว');
+    } catch (err) {
+      showToast(`บันทึกไม่สำเร็จ: ${err.message}`);
+    } finally {
+      if (els.saveProfileBtn) els.saveProfileBtn.disabled = false;
+    }
   });
 
   if (els.startTotpSetupBtn) {
@@ -4841,6 +4949,10 @@ function bindEvents() {
       department: els.agDeptSelect ? els.agDeptSelect.value : '',
       channelIds: checkedChannels,
     };
+    if (state.currentUser?.is_super_admin) {
+      payload.fullName = els.agFullNameInput ? els.agFullNameInput.value.trim() : '';
+      payload.birthDate = els.agBirthDateInput ? els.agBirthDateInput.value.trim() : '';
+    }
     if (els.agPasswordInput.value) {
       payload.password = els.agPasswordInput.value;
     }

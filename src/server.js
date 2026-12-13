@@ -465,6 +465,26 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         });
       }
 
+      // Self-only profile update (display name, full name, birth date)
+      if (method === 'PATCH' && pathname === '/api/auth/profile') {
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const updatedUser = await repo.updateAgentProfile(authUser.id, {
+          displayName: body.displayName,
+          fullName: body.fullName,
+          birthDate: body.birthDate,
+        });
+        return sendJson(res, 200, { ok: true, user: updatedUser });
+      }
+
+      const redactPersonalInfoForViewer = (agent) => {
+        if (!agent) return agent;
+        if (authUser.is_super_admin || agent.id === authUser.id) return agent;
+        const copy = { ...agent };
+        delete copy.full_name;
+        delete copy.birth_date;
+        return copy;
+      };
+
       const workspaceId = activeWorkspaceId || 'ws_default';
       const hasPerm = (permKey) => Boolean(authUser.is_super_admin || authUser.permissions?.[permKey]);
       const assertPerm = (permKey, msg = 'คุณไม่มีสิทธิ์ใช้งานฟังก์ชันนี้ กรุณาติดต่อหัวหน้าทีม') => {
@@ -703,7 +723,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       // --- Authenticated Team Management Routes ---
       if (method === 'GET' && pathname === '/api/agents') {
         assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและฝ่าย');
-        return sendJson(res, 200, { agents: await repo.listAgents(workspaceId) });
+        const list = await repo.listAgents(workspaceId);
+        return sendJson(res, 200, { agents: list.map(redactPersonalInfoForViewer) });
       }
 
       if (method === 'POST' && pathname === '/api/agents') {
@@ -735,11 +756,13 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           roleId: body.roleId || null,
           department: body.department || '',
           jobTitle: body.jobTitle || '',
+          fullName: authUser.is_super_admin ? (body.fullName || '') : '',
+          birthDate: authUser.is_super_admin ? (body.birthDate || '') : '',
           permissions: body.permissions || {},
           avatarColor: body.avatarColor || '#2563eb',
           channelIds: Array.isArray(body.channelIds) ? body.channelIds : [],
         });
-        return sendJson(res, 201, { agent: created });
+        return sendJson(res, 201, { agent: redactPersonalInfoForViewer(created) });
       }
 
       const agentItemMatch = pathname.match(/^\/api\/agents\/([a-zA-Z0-9_-]+)$/);
@@ -790,6 +813,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             roleId: body.roleId,
             department: body.department,
             jobTitle: body.jobTitle,
+            fullName: authUser.is_super_admin ? body.fullName : undefined,
+            birthDate: authUser.is_super_admin ? body.birthDate : undefined,
             permissions: body.permissions,
             isActive: body.isActive,
             password: body.password,
@@ -807,7 +832,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             { workspaceId }
           );
         }
-        return sendJson(res, 200, { agent: updated });
+        return sendJson(res, 200, { agent: redactPersonalInfoForViewer(updated) });
       }
 
       // --- Real-time SSE Stream (Workspace Isolated) ---
@@ -877,7 +902,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           dbEngine,
           storageProvider: uploadService.storageProvider,
           channels: await repo.listChannelsWithStats(allowedChannelIds, workspaceId),
-          agents: await repo.listAgents(workspaceId),
+          agents: (await repo.listAgents(workspaceId)).map(redactPersonalInfoForViewer),
           roles: await repo.listRoles(workspaceId),
           departments: await repo.listDepartments(workspaceId),
           quickReplies: await repo.listQuickReplies(null, workspaceId),
