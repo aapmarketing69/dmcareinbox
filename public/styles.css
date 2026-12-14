@@ -37,6 +37,7 @@ body {
 .app-shell {
   display: grid;
   grid-template-columns: 215px 285px minmax(0, 1fr) 245px;
+  grid-template-rows: minmax(0, 1fr);
   width: 100%;
   max-width: 100vw;
   height: 100dvh;
@@ -57,7 +58,7 @@ body {
 }
 
 .app-shell.info-collapsed .info-panel {
-  display: none;
+  display: none !important;
 }
 
 .info-panel-backdrop {
@@ -119,8 +120,8 @@ body {
   .app-shell.sidebar-collapsed.info-collapsed {
     grid-template-columns: 58px 250px minmax(0, 1fr);
   }
-  .info-panel {
-    display: none;
+  .app-shell .info-panel:not(.drawer-open) {
+    display: none !important;
   }
   .info-panel.drawer-open {
     display: flex !important;
