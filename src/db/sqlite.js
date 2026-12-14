@@ -429,6 +429,9 @@ function ensureAgentAuthColumns(db) {
   if (annCols.length > 0 && !annCols.includes('target_department')) {
     db.exec('ALTER TABLE team_announcements ADD COLUMN target_department TEXT');
   }
+  if (annCols.length > 0 && !annCols.includes('attachments_json')) {
+    db.exec("ALTER TABLE team_announcements ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'");
+  }
 
   const taskCols = db.prepare('PRAGMA table_info(team_tasks)').all().map((c) => c.name);
   if (taskCols.length > 0 && !taskCols.includes('assigned_agent_ids')) {
@@ -436,6 +439,9 @@ function ensureAgentAuthColumns(db) {
   }
   if (taskCols.length > 0 && !taskCols.includes('assigned_department')) {
     db.exec('ALTER TABLE team_tasks ADD COLUMN assigned_department TEXT');
+  }
+  if (taskCols.length > 0 && !taskCols.includes('attachments_json')) {
+    db.exec("ALTER TABLE team_tasks ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'");
   }
 
   const custCols = db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name);

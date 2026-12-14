@@ -133,6 +133,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         if (!file) return sendJson(res, 404, { error: 'Image not found' });
         res.writeHead(200, {
           'Content-Type': file.mimeType,
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'public, max-age=31536000, immutable',
         });
         return fs.createReadStream(file.fullPath).pipe(res);
@@ -1004,10 +1005,16 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         return sendJson(res, 200, { presence: snapshot });
       }
 
-      // --- Image Upload (Authenticated — Cloudflare R2 or Local Disk) ---
+      // --- Image & File Upload (Authenticated — Cloudflare R2 or Local Disk) ---
       if (method === 'POST' && pathname === '/api/uploads') {
         const body = JSON.parse((await readRawBody(req, 8 * 1024 * 1024)).toString('utf8') || '{}');
         const saved = await uploadService.saveBase64Image(body);
+        return sendJson(res, 201, saved);
+      }
+
+      if (method === 'POST' && pathname === '/api/uploads/file') {
+        const body = JSON.parse((await readRawBody(req, 15 * 1024 * 1024)).toString('utf8') || '{}');
+        const saved = await uploadService.saveBase64Attachment(body);
         return sendJson(res, 201, saved);
       }
 
@@ -1075,6 +1082,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           priority: body.priority,
           targetDepartment: body.targetDepartment || null,
           isPinned: Boolean(body.isPinned),
+          attachments: Array.isArray(body.attachments) ? body.attachments : [],
           createdByAgentId: authUser.id,
         });
         sseHub.broadcast(
@@ -1144,6 +1152,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           assignedDepartment: body.assignedDepartment || null,
           priority: body.priority,
           dueAt: body.dueAt || null,
+          attachments: Array.isArray(body.attachments) ? body.attachments : [],
           createdByAgentId: authUser.id,
         });
         sseHub.broadcast(

@@ -1647,6 +1647,15 @@
               <span>กำหนดเสร็จ (ไม่บังคับ)</span>
               <input id="taskDueInput" type="text" class="text-input" placeholder="เช่น วันนี้ 18:00 / กะดึก" />
             </label>
+            <div class="field-group tb-attach-box" style="grid-column:1 / -1;">
+              <span>แนบรูปภาพ / เอกสาร (ไม่บังคับ)</span>
+              <div class="tb-attach-bar">
+                <input id="taskAttachFileInput" type="file" multiple class="hidden" accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.xlsx,.xls,.csv,.docx,.doc,.txt,.zip" />
+                <button type="button" id="taskAttachBtn" class="btn btn-secondary compact">📎 แนบรูป / ไฟล์</button>
+                <span class="tb-attach-hint">รองรับ PNG, JPG, PDF, Excel, Word, CSV, ZIP (สูงสุด 6 ไฟล์ · ไม่เกิน 10MB/ไฟล์ · วางรูป Ctrl/Cmd+V ได้)</span>
+              </div>
+              <div id="taskAttachPreview" class="tb-attach-preview hidden"></div>
+            </div>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
             <button type="button" id="cancelNewTaskBtn" class="btn btn-secondary compact">ยกเลิก</button>
@@ -1695,6 +1704,15 @@
                 <span>📌 ปักหมุดประกาศไว้ด้านบนสุด</span>
               </span>
             </label>
+            <div class="field-group tb-attach-box" style="grid-column:1 / -1;">
+              <span>แนบรูปภาพ / เอกสารประกอบประกาศ (ไม่บังคับ)</span>
+              <div class="tb-attach-bar">
+                <input id="annAttachFileInput" type="file" multiple class="hidden" accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.xlsx,.xls,.csv,.docx,.doc,.txt,.zip" />
+                <button type="button" id="annAttachBtn" class="btn btn-secondary compact">📎 แนบรูป / ไฟล์</button>
+                <span class="tb-attach-hint">รองรับ PNG, JPG, PDF, Excel, Word, CSV, ZIP (สูงสุด 6 ไฟล์ · ไม่เกิน 10MB/ไฟล์ · วางรูป Ctrl/Cmd+V ได้)</span>
+              </div>
+              <div id="annAttachPreview" class="tb-attach-preview hidden"></div>
+            </div>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
             <button type="button" id="cancelNewAnnBtn" class="btn btn-secondary compact">ยกเลิก</button>

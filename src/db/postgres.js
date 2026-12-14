@@ -319,8 +319,10 @@ const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS role_id TEXT`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS permissions TEXT NOT NULL DEFAULT '{}'`,
   `ALTER TABLE team_announcements ADD COLUMN IF NOT EXISTS target_department TEXT`,
+  `ALTER TABLE team_announcements ADD COLUMN IF NOT EXISTS attachments_json TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE team_tasks ADD COLUMN IF NOT EXISTS assigned_agent_ids TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE team_tasks ADD COLUMN IF NOT EXISTS assigned_department TEXT`,
+  `ALTER TABLE team_tasks ADD COLUMN IF NOT EXISTS attachments_json TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE channels ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE channels ADD COLUMN IF NOT EXISTS theme_color TEXT`,
   `ALTER TABLE quick_replies ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
@@ -2767,6 +2769,7 @@ export function createPgRepository(pool, encryptionKey) {
             ...row,
             target_department: row.target_department || null,
             is_pinned: Boolean(row.is_pinned),
+            attachments: safeJsonParse(row.attachments_json, []),
             acked_by: acks,
             ack_count: acks.length,
             acked_by_me: viewerAgentId ? acks.some((x) => x.agent_id === viewerAgentId) : false,
@@ -2781,6 +2784,7 @@ export function createPgRepository(pool, encryptionKey) {
       priority = 'normal',
       targetDepartment = null,
       isPinned = false,
+      attachments = [],
       createdByAgentId = null,
     }) {
       const cleanTitle = String(title || '').trim();
@@ -2791,12 +2795,24 @@ export function createPgRepository(pool, encryptionKey) {
       }
       const safePriority = ['normal', 'important', 'urgent'].includes(priority) ? priority : 'normal';
       const cleanDept = String(targetDepartment || '').trim().slice(0, 80) || null;
+      const cleanAtts = Array.isArray(attachments)
+        ? attachments
+            .filter((x) => x && typeof x.url === 'string' && x.url.trim())
+            .slice(0, 6)
+            .map((x) => ({
+              url: String(x.url).trim().slice(0, 500),
+              name: String(x.name || 'file').trim().slice(0, 120),
+              mimeType: String(x.mimeType || '').slice(0, 100),
+              size: Math.max(0, Number(x.size || 0)),
+              isImage: Boolean(x.isImage),
+            }))
+        : [];
       const id = `ann_${crypto.randomBytes(4).toString('hex')}`;
       const nowIso = new Date().toISOString();
       await pool.query(
-        `INSERT INTO team_announcements (id, workspace_id, title, body, priority, target_department, is_pinned, created_by_agent_id, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [id, workspaceId, cleanTitle.slice(0, 180), String(body || '').trim(), safePriority, cleanDept, isPinned ? 1 : 0, createdByAgentId, nowIso]
+        `INSERT INTO team_announcements (id, workspace_id, title, body, priority, target_department, is_pinned, attachments_json, created_by_agent_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [id, workspaceId, cleanTitle.slice(0, 180), String(body || '').trim(), safePriority, cleanDept, isPinned ? 1 : 0, JSON.stringify(cleanAtts), createdByAgentId, nowIso]
       );
       if (createdByAgentId) {
         await pool.query(
@@ -2907,6 +2923,7 @@ export function createPgRepository(pool, encryptionKey) {
             assigned_agent_ids: ids,
             assigned_agent_names: names,
             assigned_department: row.assigned_department || null,
+            attachments: safeJsonParse(row.attachments_json, []),
           };
         })
         .filter((task) => {
@@ -2931,6 +2948,7 @@ export function createPgRepository(pool, encryptionKey) {
       assignedDepartment = null,
       priority = 'normal',
       dueAt = null,
+      attachments = [],
       createdByAgentId = null,
     }) {
       const cleanTitle = String(title || '').trim();
@@ -2948,15 +2966,27 @@ export function createPgRepository(pool, encryptionKey) {
           : assignedAgentId
             ? [String(assignedAgentId).trim()]
             : [];
+      const cleanAtts = Array.isArray(attachments)
+        ? attachments
+            .filter((x) => x && typeof x.url === 'string' && x.url.trim())
+            .slice(0, 6)
+            .map((x) => ({
+              url: String(x.url).trim().slice(0, 500),
+              name: String(x.name || 'file').trim().slice(0, 120),
+              mimeType: String(x.mimeType || '').slice(0, 100),
+              size: Math.max(0, Number(x.size || 0)),
+              isImage: Boolean(x.isImage),
+            }))
+        : [];
       const primaryAgentId = cleanIds[0] || null;
       const id = `task_${crypto.randomBytes(4).toString('hex')}`;
       const nowIso = new Date().toISOString();
       await pool.query(
         `INSERT INTO team_tasks (
            id, workspace_id, title, description, channel_id, assigned_agent_id, assigned_agent_ids, assigned_department,
-           priority, status, due_at, created_by_agent_id, created_at, updated_at
+           priority, status, due_at, attachments_json, created_by_agent_id, created_at, updated_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'todo', $10, $11, $12, $13)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'todo', $10, $11, $12, $13, $14)`,
         [
           id,
           workspaceId,
@@ -2968,6 +2998,7 @@ export function createPgRepository(pool, encryptionKey) {
           cleanDept,
           safePriority,
           dueAt ? String(dueAt).trim() : null,
+          JSON.stringify(cleanAtts),
           createdByAgentId,
           nowIso,
           nowIso,

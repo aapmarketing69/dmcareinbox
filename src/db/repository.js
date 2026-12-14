@@ -2140,6 +2140,7 @@ export function createRepository(db, encryptionKey) {
             ...row,
             target_department: row.target_department || null,
             is_pinned: Boolean(row.is_pinned),
+            attachments: safeJsonParse(row.attachments_json, []),
             acked_by: acks,
             ack_count: acks.length,
             acked_by_me: viewerAgentId ? acks.some((x) => x.agent_id === viewerAgentId) : false,
@@ -2154,6 +2155,7 @@ export function createRepository(db, encryptionKey) {
       priority = 'normal',
       targetDepartment = null,
       isPinned = false,
+      attachments = [],
       createdByAgentId = null,
     }) {
       const cleanTitle = String(title || '').trim();
@@ -2164,12 +2166,24 @@ export function createRepository(db, encryptionKey) {
       }
       const safePriority = ['normal', 'important', 'urgent'].includes(priority) ? priority : 'normal';
       const cleanDept = String(targetDepartment || '').trim().slice(0, 80) || null;
+      const cleanAtts = Array.isArray(attachments)
+        ? attachments
+            .filter((x) => x && typeof x.url === 'string' && x.url.trim())
+            .slice(0, 6)
+            .map((x) => ({
+              url: String(x.url).trim().slice(0, 500),
+              name: String(x.name || 'file').trim().slice(0, 120),
+              mimeType: String(x.mimeType || '').slice(0, 100),
+              size: Math.max(0, Number(x.size || 0)),
+              isImage: Boolean(x.isImage),
+            }))
+        : [];
       const id = `ann_${crypto.randomBytes(4).toString('hex')}`;
       const nowIso = new Date().toISOString();
       db.prepare(`
-        INSERT INTO team_announcements (id, workspace_id, title, body, priority, target_department, is_pinned, created_by_agent_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, workspaceId, cleanTitle.slice(0, 180), String(body || '').trim(), safePriority, cleanDept, isPinned ? 1 : 0, createdByAgentId, nowIso);
+        INSERT INTO team_announcements (id, workspace_id, title, body, priority, target_department, is_pinned, attachments_json, created_by_agent_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, workspaceId, cleanTitle.slice(0, 180), String(body || '').trim(), safePriority, cleanDept, isPinned ? 1 : 0, JSON.stringify(cleanAtts), createdByAgentId, nowIso);
 
       if (createdByAgentId) {
         db.prepare(`
@@ -2274,6 +2288,7 @@ export function createRepository(db, encryptionKey) {
             assigned_agent_ids: ids,
             assigned_agent_names: names,
             assigned_department: row.assigned_department || null,
+            attachments: safeJsonParse(row.attachments_json, []),
           };
         })
         .filter((task) => {
@@ -2298,6 +2313,7 @@ export function createRepository(db, encryptionKey) {
       assignedDepartment = null,
       priority = 'normal',
       dueAt = null,
+      attachments = [],
       createdByAgentId = null,
     }) {
       const cleanTitle = String(title || '').trim();
@@ -2315,15 +2331,27 @@ export function createRepository(db, encryptionKey) {
           : assignedAgentId
             ? [String(assignedAgentId).trim()]
             : [];
+      const cleanAtts = Array.isArray(attachments)
+        ? attachments
+            .filter((x) => x && typeof x.url === 'string' && x.url.trim())
+            .slice(0, 6)
+            .map((x) => ({
+              url: String(x.url).trim().slice(0, 500),
+              name: String(x.name || 'file').trim().slice(0, 120),
+              mimeType: String(x.mimeType || '').slice(0, 100),
+              size: Math.max(0, Number(x.size || 0)),
+              isImage: Boolean(x.isImage),
+            }))
+        : [];
       const primaryAgentId = cleanIds[0] || null;
       const id = `task_${crypto.randomBytes(4).toString('hex')}`;
       const nowIso = new Date().toISOString();
       db.prepare(`
         INSERT INTO team_tasks (
           id, workspace_id, title, description, channel_id, assigned_agent_id, assigned_agent_ids, assigned_department,
-          priority, status, due_at, created_by_agent_id, created_at, updated_at
+          priority, status, due_at, attachments_json, created_by_agent_id, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)
       `).run(
         id,
         workspaceId,
@@ -2335,6 +2363,7 @@ export function createRepository(db, encryptionKey) {
         cleanDept,
         safePriority,
         dueAt ? String(dueAt).trim() : null,
+        JSON.stringify(cleanAtts),
         createdByAgentId,
         nowIso,
         nowIso

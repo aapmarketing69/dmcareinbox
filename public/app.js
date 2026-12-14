@@ -25,6 +25,8 @@ const state = {
   teamBoardTab: 'tasks',
   teamTaskFilter: 'active',
   taskAssignMode: 'all',
+  pendingTaskAttachments: [],
+  pendingAnnAttachments: [],
   geminiEnabled: false,
   liveDeliveryEnabled: false,
   publicBaseUrl: '',
@@ -482,6 +484,9 @@ const els = {
   taskChannelSelect: document.getElementById('taskChannelSelect'),
   taskPrioritySelect: document.getElementById('taskPrioritySelect'),
   taskDueInput: document.getElementById('taskDueInput'),
+  taskAttachFileInput: document.getElementById('taskAttachFileInput'),
+  taskAttachBtn: document.getElementById('taskAttachBtn'),
+  taskAttachPreview: document.getElementById('taskAttachPreview'),
   cancelNewTaskBtn: document.getElementById('cancelNewTaskBtn'),
   teamTasksList: document.getElementById('teamTasksList'),
   toggleNewAnnBtn: document.getElementById('toggleNewAnnBtn'),
@@ -491,6 +496,9 @@ const els = {
   annPrioritySelect: document.getElementById('annPrioritySelect'),
   annTargetDeptSelect: document.getElementById('annTargetDeptSelect'),
   annPinnedInput: document.getElementById('annPinnedInput'),
+  annAttachFileInput: document.getElementById('annAttachFileInput'),
+  annAttachBtn: document.getElementById('annAttachBtn'),
+  annAttachPreview: document.getElementById('annAttachPreview'),
   cancelNewAnnBtn: document.getElementById('cancelNewAnnBtn'),
   teamAnnouncementsList: document.getElementById('teamAnnouncementsList'),
   lightboxDialog: document.getElementById('lightboxDialog'),
@@ -4836,6 +4844,189 @@ function renderTeamBoard() {
   renderTeamAnnouncements();
 }
 
+function formatFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getAttachmentIcon(att) {
+  const name = String(att?.name || att?.url || '').toLowerCase();
+  const mime = String(att?.mimeType || '').toLowerCase();
+  if (mime.includes('pdf') || name.endsWith('.pdf')) return '📄';
+  if (mime.includes('spreadsheet') || mime.includes('excel') || name.endsWith('.xlsx') || name.endsWith('.xls') || name.endsWith('.csv')) return '📊';
+  if (mime.includes('word') || name.endsWith('.docx') || name.endsWith('.doc')) return '📝';
+  if (mime.includes('zip') || name.endsWith('.zip')) return '🗜';
+  if (mime.includes('text') || name.endsWith('.txt')) return '📃';
+  return '📎';
+}
+
+function renderPendingBoardAttachments(kind) {
+  const list = kind === 'ann' ? state.pendingAnnAttachments : state.pendingTaskAttachments;
+  const previewEl = kind === 'ann' ? els.annAttachPreview : els.taskAttachPreview;
+  if (!previewEl) return;
+  if (!list || list.length === 0) {
+    previewEl.classList.add('hidden');
+    previewEl.replaceChildren();
+    return;
+  }
+  previewEl.classList.remove('hidden');
+  const nodes = list.map((att, idx) => {
+    const item = document.createElement('div');
+    item.className = `tb-attach-item${att.isImage ? ' is-image' : ''}`;
+    if (att.isImage) {
+      const img = document.createElement('img');
+      img.src = att.url;
+      img.alt = att.name || 'รูปแนบ';
+      img.title = att.name || 'คลิกดูรูปใหญ่';
+      img.style.cursor = 'zoom-in';
+      img.addEventListener('click', () => openLightbox(att.url));
+      item.append(img);
+    } else {
+      const icon = document.createElement('span');
+      icon.className = 'tb-att-file-icon';
+      icon.textContent = getAttachmentIcon(att);
+      const meta = document.createElement('div');
+      meta.className = 'tb-attach-item-meta';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'tb-attach-item-name';
+      nameEl.textContent = att.name || 'ไฟล์แนบ';
+      nameEl.title = att.name || '';
+      const sizeEl = document.createElement('span');
+      sizeEl.className = 'tb-attach-item-size';
+      sizeEl.textContent = formatFileSize(att.size);
+      meta.append(nameEl, sizeEl);
+      item.append(icon, meta);
+    }
+    const rmBtn = document.createElement('button');
+    rmBtn.type = 'button';
+    rmBtn.className = 'tb-attach-remove';
+    rmBtn.setAttribute('aria-label', 'ลบไฟล์แนบ');
+    rmBtn.textContent = '×';
+    rmBtn.addEventListener('click', () => {
+      list.splice(idx, 1);
+      renderPendingBoardAttachments(kind);
+    });
+    item.append(rmBtn);
+    return item;
+  });
+  previewEl.replaceChildren(...nodes);
+}
+
+async function uploadBoardAttachmentFiles(fileList, kind) {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return;
+  const list = kind === 'ann' ? state.pendingAnnAttachments : state.pendingTaskAttachments;
+  const btn = kind === 'ann' ? els.annAttachBtn : els.taskAttachBtn;
+  const remaining = Math.max(0, 6 - list.length);
+  if (remaining === 0) {
+    showToast('แนบได้สูงสุด 6 ไฟล์ต่อรายการ');
+    return;
+  }
+  const toUpload = files.slice(0, remaining);
+  if (files.length > remaining) {
+    showToast(`เลือกได้อีกไม่เกิน ${remaining} ไฟล์ (สูงสุด 6 ไฟล์ต่อรายการ)`);
+  }
+
+  const origLabel = btn?.textContent || '📎 แนบรูป / ไฟล์';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ กำลังอัปโหลด...';
+  }
+  let uploadedCount = 0;
+  try {
+    for (const file of toUpload) {
+      if (file.size > 10 * 1024 * 1024) {
+        showToast(`ไฟล์ "${file.name}" ใหญ่เกิน 10 MB`);
+        continue;
+      }
+      const dataUrl = await fileToDataUrl(file);
+      const uploaded = await api('/api/uploads/file', {
+        method: 'POST',
+        body: JSON.stringify({
+          dataUrl,
+          filename: file.name || 'attachment',
+          mimeType: file.type || '',
+        }),
+      });
+      list.push({
+        url: uploaded.url,
+        name: uploaded.name || file.name || 'ไฟล์แนบ',
+        mimeType: uploaded.mimeType || file.type || '',
+        size: uploaded.size || file.size || 0,
+        isImage: Boolean(uploaded.isImage),
+      });
+      uploadedCount += 1;
+      renderPendingBoardAttachments(kind);
+    }
+    if (uploadedCount > 0) {
+      showToast(`แนบไฟล์สำเร็จ ${uploadedCount} รายการ 📎`);
+    }
+  } catch (err) {
+    showToast(`อัปโหลดไฟล์ไม่สำเร็จ: ${err.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+    }
+  }
+}
+
+function renderBoardAttachmentsOnCard(attachments) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'tb-card-attachments';
+
+  for (const att of attachments) {
+    if (!att || !att.url) continue;
+    const isImg = Boolean(att.isImage) || String(att.mimeType || '').startsWith('image/');
+    if (isImg) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tb-att-thumb-btn';
+      btn.title = att.name ? `${att.name} (คลิกดูภาพใหญ่)` : 'คลิกดูภาพใหญ่';
+      const img = document.createElement('img');
+      img.className = 'tb-att-thumb';
+      img.src = att.url;
+      img.alt = att.name || 'รูปแนบ';
+      img.loading = 'lazy';
+      btn.append(img);
+      btn.addEventListener('click', () => openLightbox(att.url));
+      wrap.append(btn);
+    } else {
+      const link = document.createElement('a');
+      link.className = 'tb-att-file';
+      link.href = att.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      if (att.name) link.download = att.name;
+      link.title = `เปิด / ดาวน์โหลด ${att.name || 'ไฟล์แนบ'}`;
+
+      const icon = document.createElement('span');
+      icon.className = 'tb-att-file-icon';
+      icon.textContent = getAttachmentIcon(att);
+
+      const textWrap = document.createElement('div');
+      textWrap.className = 'tb-att-file-text';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'tb-att-file-name';
+      nameEl.textContent = att.name || 'ไฟล์แนบ';
+
+      const sizeEl = document.createElement('span');
+      sizeEl.className = 'tb-att-file-size';
+      sizeEl.textContent = formatFileSize(att.size) || 'คลิกเพื่อเปิดไฟล์';
+
+      textWrap.append(nameEl, sizeEl);
+      link.append(icon, textWrap);
+      wrap.append(link);
+    }
+  }
+  return wrap.childNodes.length > 0 ? wrap : null;
+}
+
 function renderTeamTasks() {
   if (!els.teamTasksList) return;
   const isMgr = hasUserPerm(state.currentUser, 'can_manage_team_board');
@@ -4897,6 +5088,9 @@ function renderTeamTasks() {
       desc.textContent = task.description;
       card.append(desc);
     }
+
+    const taskAttsEl = renderBoardAttachmentsOnCard(task.attachments);
+    if (taskAttsEl) card.append(taskAttsEl);
 
     const meta = document.createElement('div');
     meta.className = 'team-card-meta';
@@ -5059,6 +5253,9 @@ function renderTeamAnnouncements() {
       bodyEl.textContent = ann.body;
       card.append(bodyEl);
     }
+
+    const annAttsEl = renderBoardAttachmentsOnCard(ann.attachments);
+    if (annAttsEl) card.append(annAttsEl);
 
     const meta = document.createElement('div');
     meta.className = 'team-card-meta';
@@ -6205,6 +6402,33 @@ function bindEvents() {
   document.querySelectorAll('#taskAssignModePills .team-filter-pill').forEach((btn) => {
     btn.addEventListener('click', () => setTaskAssignMode(btn.dataset.assignMode));
   });
+  els.taskAttachBtn?.addEventListener('click', () => els.taskAttachFileInput?.click());
+  els.taskAttachFileInput?.addEventListener('change', async () => {
+    await uploadBoardAttachmentFiles(els.taskAttachFileInput.files, 'task');
+    els.taskAttachFileInput.value = '';
+  });
+  els.taskDescInput?.addEventListener('paste', async (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgFiles = items.filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean);
+    if (imgFiles.length > 0) {
+      e.preventDefault();
+      await uploadBoardAttachmentFiles(imgFiles, 'task');
+    }
+  });
+  els.annAttachBtn?.addEventListener('click', () => els.annAttachFileInput?.click());
+  els.annAttachFileInput?.addEventListener('change', async () => {
+    await uploadBoardAttachmentFiles(els.annAttachFileInput.files, 'ann');
+    els.annAttachFileInput.value = '';
+  });
+  els.annBodyInput?.addEventListener('paste', async (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgFiles = items.filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean);
+    if (imgFiles.length > 0) {
+      e.preventDefault();
+      await uploadBoardAttachmentFiles(imgFiles, 'ann');
+    }
+  });
+
   els.toggleNewTaskBtn?.addEventListener('click', () => {
     populateTeamTaskSelectors();
     setTaskAssignMode('all');
@@ -6213,6 +6437,8 @@ function bindEvents() {
   });
   els.cancelNewTaskBtn?.addEventListener('click', () => {
     els.newTaskForm.reset();
+    state.pendingTaskAttachments = [];
+    renderPendingBoardAttachments('task');
     setTaskAssignMode('all');
     els.newTaskForm.classList.add('hidden');
   });
@@ -6247,9 +6473,12 @@ function bindEvents() {
           channelId: els.taskChannelSelect.value || null,
           priority: els.taskPrioritySelect.value || 'normal',
           dueAt: els.taskDueInput.value.trim() || null,
+          attachments: state.pendingTaskAttachments,
         }),
       });
       els.newTaskForm.reset();
+      state.pendingTaskAttachments = [];
+      renderPendingBoardAttachments('task');
       setTaskAssignMode('all');
       els.newTaskForm.classList.add('hidden');
       await loadTeamBoard();
@@ -6266,6 +6495,8 @@ function bindEvents() {
   });
   els.cancelNewAnnBtn?.addEventListener('click', () => {
     els.newAnnForm.reset();
+    state.pendingAnnAttachments = [];
+    renderPendingBoardAttachments('ann');
     els.newAnnForm.classList.add('hidden');
   });
   els.newAnnForm?.addEventListener('submit', async (e) => {
@@ -6279,9 +6510,12 @@ function bindEvents() {
           priority: els.annPrioritySelect.value || 'normal',
           targetDepartment: els.annTargetDeptSelect?.value || null,
           isPinned: Boolean(els.annPinnedInput.checked),
+          attachments: state.pendingAnnAttachments,
         }),
       });
       els.newAnnForm.reset();
+      state.pendingAnnAttachments = [];
+      renderPendingBoardAttachments('ann');
       els.annPinnedInput.checked = true;
       els.newAnnForm.classList.add('hidden');
       await loadTeamBoard();

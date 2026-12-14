@@ -16,7 +16,19 @@ const EXT_TO_MIME = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+  '.pdf': 'application/pdf',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.xls': 'application/vnd.ms-excel',
+  '.csv': 'text/csv; charset=utf-8',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.doc': 'application/msword',
+  '.txt': 'text/plain; charset=utf-8',
+  '.zip': 'application/zip',
 };
+
+const ALLOWED_ATTACHMENT_EXTS = new Set(Object.keys(EXT_TO_MIME));
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
 
 const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -187,6 +199,96 @@ export function createUploadService(uploadsDir, { r2Config = null, fetchImpl = f
         url: `/uploads/${filename}`,
         mimeType: normalizedMime,
         size: buf.length,
+        storage: 'local-disk',
+      };
+    },
+
+    async saveBase64Attachment({ dataUrl, mimeType, dataBase64, filename = '' }) {
+      let resolvedMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+      let rawBase64 = dataBase64;
+
+      if (typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
+        const commaIdx = dataUrl.indexOf(',');
+        if (commaIdx === -1) {
+          const err = new Error('Invalid file data URL');
+          err.statusCode = 400;
+          throw err;
+        }
+        const header = dataUrl.slice(5, commaIdx);
+        const mimePart = header.split(';')[0].trim().toLowerCase();
+        if (mimePart) resolvedMime = mimePart;
+        rawBase64 = dataUrl.slice(commaIdx + 1);
+      }
+
+      if (!rawBase64) {
+        const err = new Error('ไม่พบข้อมูลไฟล์ที่อัปโหลด');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const rawExt = path.extname(String(filename || '')).toLowerCase();
+      let ext = ALLOWED_ATTACHMENT_EXTS.has(rawExt) ? rawExt : (ALLOWED_MIME_EXT[resolvedMime] || '');
+      if (!ext && resolvedMime === 'application/pdf') ext = '.pdf';
+      if (!ext && resolvedMime === 'text/csv') ext = '.csv';
+      if (!ext && resolvedMime === 'text/plain') ext = '.txt';
+      if (!ext && resolvedMime === 'application/zip') ext = '.zip';
+      if (!ext && resolvedMime.includes('spreadsheetml')) ext = '.xlsx';
+      if (!ext && resolvedMime === 'application/vnd.ms-excel') ext = '.xls';
+      if (!ext && resolvedMime.includes('wordprocessingml')) ext = '.docx';
+      if (!ext && resolvedMime === 'application/msword') ext = '.doc';
+
+      if (!ext || !ALLOWED_ATTACHMENT_EXTS.has(ext)) {
+        const err = new Error('รองรับเฉพาะไฟล์รูปภาพ (PNG/JPG/WEBP/GIF) และเอกสาร (PDF/Excel/Word/CSV/TXT/ZIP) เท่านั้น');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const buf = Buffer.from(rawBase64, 'base64');
+      if (buf.length === 0 || buf.length > MAX_ATTACHMENT_BYTES) {
+        const err = new Error('ขนาดไฟล์ต้องไม่เกิน 10 MB');
+        err.statusCode = 413;
+        throw err;
+      }
+
+      const finalMime = (EXT_TO_MIME[ext] || resolvedMime || 'application/octet-stream').split(';')[0];
+      const safeOrigName = path.basename(String(filename || `file${ext}`)).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120) || `file${ext}`;
+      const storedName = `att_${Date.now()}_${crypto.randomBytes(5).toString('hex')}${ext}`;
+      const isImage = IMAGE_EXTS.has(ext);
+
+      if (r2Enabled) {
+        const objectKey = `uploads/${storedName}`;
+        await putObjectToR2({
+          accountId: r2Config.accountId,
+          accessKeyId: r2Config.accessKeyId,
+          secretAccessKey: r2Config.secretAccessKey,
+          bucket: r2Config.bucket,
+          key: objectKey,
+          buffer: buf,
+          contentType: finalMime,
+          fetchImpl,
+        });
+        const publicBase = r2Config.publicUrl.replace(/\/+$/, '');
+        return {
+          filename: storedName,
+          name: safeOrigName,
+          url: `${publicBase}/${objectKey}`,
+          mimeType: finalMime,
+          size: buf.length,
+          isImage,
+          storage: 'cloudflare-r2',
+        };
+      }
+
+      fs.mkdirSync(uploadsDir, { recursive: true });
+      const fullPath = path.join(uploadsDir, storedName);
+      fs.writeFileSync(fullPath, buf);
+      return {
+        filename: storedName,
+        name: safeOrigName,
+        url: `/uploads/${storedName}`,
+        mimeType: finalMime,
+        size: buf.length,
+        isImage,
         storage: 'local-disk',
       };
     },

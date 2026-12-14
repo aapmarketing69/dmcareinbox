@@ -2727,3 +2727,111 @@ test('v1.4 Dashboard & Staff KPI: LINE follow/unfollow/unblock stats, 24h Peak H
   assert.equal(customRes.json().range, 'custom');
   assert.equal(customRes.json().dailyTrends.length, 1);
 });
+
+test('Team Board Image & File Attachments: upload PNG/PDF, reject HTML, persist on Tasks & Announcements', async () => {
+  // 1. Upload a valid 1x1 PNG image via /api/uploads/file
+  const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const imgUpRes = await app.inject({
+    method: 'POST',
+    url: '/api/uploads/file',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      dataUrl: `data:image/png;base64,${tinyPngBase64}`,
+      filename: 'promo-banner.png',
+      mimeType: 'image/png',
+    },
+  });
+  assert.equal(imgUpRes.status, 201);
+  const imgAtt = imgUpRes.json();
+  assert.equal(imgAtt.isImage, true);
+  assert.equal(imgAtt.name, 'promo-banner.png');
+  assert.ok(imgAtt.url.startsWith('/uploads/att_') && imgAtt.url.endsWith('.png'));
+
+  // 2. Upload a valid PDF document via /api/uploads/file
+  const pdfBase64 = Buffer.from('%PDF-1.4\n% DmCare test guide\n').toString('base64');
+  const pdfUpRes = await app.inject({
+    method: 'POST',
+    url: '/api/uploads/file',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      dataUrl: `data:application/pdf;base64,${pdfBase64}`,
+      filename: 'คู่มือแจกสอยดาว.pdf',
+      mimeType: 'application/pdf',
+    },
+  });
+  assert.equal(pdfUpRes.status, 201);
+  const pdfAtt = pdfUpRes.json();
+  assert.equal(pdfAtt.isImage, false);
+  assert.equal(pdfAtt.name, 'คู่มือแจกสอยดาว.pdf');
+  assert.ok(pdfAtt.url.startsWith('/uploads/att_') && pdfAtt.url.endsWith('.pdf'));
+
+  // Verify uploaded PDF is served with proper Content-Type and nosniff header
+  const dlRes = await app.rawInject({ method: 'GET', url: pdfAtt.url });
+  assert.equal(dlRes.status, 200);
+  const dlHeaders = Object.fromEntries(Object.entries(dlRes.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+  assert.equal(dlHeaders['content-type'], 'application/pdf');
+  assert.equal(dlHeaders['x-content-type-options'], 'nosniff');
+
+  // 3. Reject unsafe HTML file upload
+  const htmlUpRes = await app.inject({
+    method: 'POST',
+    url: '/api/uploads/file',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      dataUrl: `data:text/html;base64,${Buffer.from('<script>alert(1)</script>').toString('base64')}`,
+      filename: 'evil.html',
+      mimeType: 'text/html',
+    },
+  });
+  assert.equal(htmlUpRes.status, 400);
+
+  // 4. Create Team Task & Announcement with both attachments
+  const attachments = [
+    { url: imgAtt.url, name: imgAtt.name, mimeType: imgAtt.mimeType, size: imgAtt.size, isImage: true },
+    { url: pdfAtt.url, name: pdfAtt.name, mimeType: pdfAtt.mimeType, size: pdfAtt.size, isImage: false },
+  ];
+
+  const taskRes = await app.inject({
+    method: 'POST',
+    url: '/api/team-board/tasks',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      title: 'ระบบแจก สอยดาว',
+      description: 'ดูคู่มือและรูปโปรโมตในไฟล์แนบได้เลย',
+      priority: 'high',
+      attachments,
+    },
+  });
+  assert.equal(taskRes.status, 201);
+
+  const annRes = await app.inject({
+    method: 'POST',
+    url: '/api/team-board/announcements',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      title: 'ประกาศกิจกรรมสอยดาวใหม่',
+      body: 'รายละเอียดอยู่ในไฟล์แนบครับ',
+      priority: 'important',
+      isPinned: true,
+      attachments,
+    },
+  });
+  assert.equal(annRes.status, 201);
+
+  // 5. Fetch Team Board and confirm attachments persist cleanly on both Task & Announcement
+  const boardRes = await app.inject({ method: 'GET', url: '/api/team-board' });
+  assert.equal(boardRes.status, 200);
+  const board = boardRes.json();
+
+  const savedTask = board.tasks.find((t) => t.title === 'ระบบแจก สอยดาว');
+  assert.ok(savedTask);
+  assert.equal(savedTask.attachments.length, 2);
+  assert.equal(savedTask.attachments[0].isImage, true);
+  assert.equal(savedTask.attachments[1].name, 'คู่มือแจกสอยดาว.pdf');
+
+  const savedAnn = board.announcements.find((a) => a.title === 'ประกาศกิจกรรมสอยดาวใหม่');
+  assert.ok(savedAnn);
+  assert.equal(savedAnn.attachments.length, 2);
+  assert.equal(savedAnn.attachments[0].url, imgAtt.url);
+  assert.equal(savedAnn.attachments[1].url, pdfAtt.url);
+});
