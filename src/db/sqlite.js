@@ -297,6 +297,19 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_ws ON audit_logs(workspace_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS channel_events (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL DEFAULT 'line',
+  external_user_id TEXT NOT NULL DEFAULT '',
+  event_type TEXT NOT NULL CHECK (event_type IN ('follow', 'unfollow', 'unblock')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_channel_events_ws ON channel_events(workspace_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_channel_events_ch ON channel_events(channel_id, created_at DESC);
 `;
 
 export function initDb(customDbPath, customEncryptionKey, options = {}) {

@@ -65,6 +65,34 @@ export function parseLineWebhookEvents(payload) {
 }
 
 /**
+ * Extracts LINE follow (new add / unblock) and unfollow (block) relationship events.
+ */
+export function parseLineRelationshipEvents(payload) {
+  const events = Array.isArray(payload?.events) ? payload.events : [];
+  const out = [];
+  for (const ev of events) {
+    if (!ev?.source?.userId) continue;
+    const timestampMs = ev.timestamp || Date.now();
+    if (ev.type === 'unfollow') {
+      out.push({
+        platform: 'line',
+        externalUserId: String(ev.source.userId),
+        eventType: 'unfollow',
+        timestampIso: new Date(timestampMs).toISOString(),
+      });
+    } else if (ev.type === 'follow') {
+      out.push({
+        platform: 'line',
+        externalUserId: String(ev.source.userId),
+        eventType: ev.follow?.isUnblocked ? 'unblock' : 'follow',
+        timestampIso: new Date(timestampMs).toISOString(),
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * Fetches real customer display name & avatar from LINE Profile API.
  */
 export async function fetchLineUserProfile({ accessToken, externalUserId, fetchImpl = fetch }) {

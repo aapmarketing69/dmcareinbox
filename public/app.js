@@ -415,8 +415,18 @@ const els = {
   dashHeading: document.getElementById('dashHeading'),
   dashSubheading: document.getElementById('dashSubheading'),
   dashRangeSelect: document.getElementById('dashRangeSelect'),
+  dashCustomDateWrap: document.getElementById('dashCustomDateWrap'),
+  dashStartDate: document.getElementById('dashStartDate'),
+  dashEndDate: document.getElementById('dashEndDate'),
+  dashApplyDateBtn: document.getElementById('dashApplyDateBtn'),
+  dashSlaSelect: document.getElementById('dashSlaSelect'),
+  dashExportCsvBtn: document.getElementById('dashExportCsvBtn'),
   dashKpiGrid: document.getElementById('dashKpiGrid'),
+  dashPeakSummary: document.getElementById('dashPeakSummary'),
+  dashPeakChart: document.getElementById('dashPeakChart'),
+  dashTrendChart: document.getElementById('dashTrendChart'),
   dashChannelsBody: document.getElementById('dashChannelsBody'),
+  dashTeamFilterPills: document.getElementById('dashTeamFilterPills'),
   dashAgentsBody: document.getElementById('dashAgentsBody'),
   dashVoucherStats: document.getElementById('dashVoucherStats'),
   saasAdminDialog: document.getElementById('saasAdminDialog'),
@@ -2819,36 +2829,322 @@ function makeKpiCard(label, value, sub = '', accent = '') {
 
 async function loadWorkspaceDashboard(range = els.dashRangeSelect.value || '30d') {
   try {
-    const data = await api(`/api/dashboard?range=${encodeURIComponent(range)}`);
+    const slaTargetMin = Number(els.dashSlaSelect?.value || localStorage.getItem('dmcare_sla_target') || 3);
+    const params = new URLSearchParams({ range, slaTargetMin: String(slaTargetMin) });
+    if (range === 'custom') {
+      if (els.dashStartDate?.value) params.set('startDate', els.dashStartDate.value);
+      if (els.dashEndDate?.value) params.set('endDate', els.dashEndDate.value);
+    }
+    const data = await api(`/api/dashboard?${params.toString()}`);
+    state.lastDashboardData = data;
+    if (els.dashStartDate && !els.dashStartDate.value && data.startDate) els.dashStartDate.value = data.startDate;
+    if (els.dashEndDate && !els.dashEndDate.value && data.endDate) els.dashEndDate.value = data.endDate;
     renderWorkspaceDashboard(data);
   } catch (err) {
     showToast(`โหลด Dashboard ไม่สำเร็จ: ${err.message}`);
   }
 }
 
+function renderDashPeakChart(peakData) {
+  if (!els.dashPeakChart) return;
+  const hours = peakData?.hours || [];
+  const peak = peakData?.peakHour || null;
+  if (els.dashPeakSummary) {
+    els.dashPeakSummary.textContent = peak
+      ? `🔥 พีคสุดช่วง ${peak.rangeLabel} (${peak.inbound.toLocaleString()} ข้อความเข้า) · เวลาไทย UTC+7`
+      : 'เวลาไทย UTC+7 · ยังไม่มีข้อมูลข้อความเข้าในช่วงเวลานี้';
+  }
+  const maxVal = Math.max(1, ...hours.map((h) => h.inbound || 0));
+  const cols = hours.map((h) => {
+    const col = document.createElement('div');
+    col.className = 'dash-bar-col';
+    col.title = `${h.rangeLabel}\nลูกค้าเข้า: ${h.inbound} ข้อความ\nแอดมินตอบ: ${h.outbound} ข้อความ`;
+
+    const barsWrap = document.createElement('div');
+    barsWrap.className = 'dash-bar-bars';
+
+    const bar = document.createElement('div');
+    const isPeak = Boolean(peak && h.hour === peak.hour && h.inbound > 0);
+    bar.className = `dash-bar${isPeak ? ' is-peak' : ''}`;
+    bar.style.height = h.inbound > 0 ? `${Math.max(8, Math.round((h.inbound / maxVal) * 100))}%` : '3px';
+    barsWrap.append(bar);
+
+    const lbl = document.createElement('span');
+    lbl.className = 'dash-bar-lbl mono';
+    lbl.textContent = h.hour % 3 === 0 || h.hour === 23 ? String(h.hour).padStart(2, '0') : '';
+
+    col.append(barsWrap, lbl);
+    return col;
+  });
+  els.dashPeakChart.replaceChildren(...cols);
+}
+
+function renderDashTrendChart(trends = []) {
+  if (!els.dashTrendChart) return;
+  if (!trends.length) {
+    els.dashTrendChart.textContent = 'ยังไม่มีข้อมูลแนวโน้มรายวัน';
+    return;
+  }
+  const maxVal = Math.max(1, ...trends.map((d) => Math.max(d.inbound || 0, d.outbound || 0, d.blocks || 0)));
+  const stepLabel = trends.length > 16 ? Math.ceil(trends.length / 8) : 1;
+  const cols = trends.map((d, idx) => {
+    const col = document.createElement('div');
+    col.className = 'dash-bar-col';
+    col.title = `${d.label} (${d.date})\nลูกค้าเข้า: ${d.inbound}\nแอดมินตอบ: ${d.outbound}\nแอดใหม่: ${d.follows} · บล็อก: ${d.blocks}`;
+
+    const barsWrap = document.createElement('div');
+    barsWrap.className = 'dash-bar-bars';
+
+    const bIn = document.createElement('div');
+    bIn.className = 'dash-bar in';
+    bIn.style.height = d.inbound > 0 ? `${Math.max(6, Math.round((d.inbound / maxVal) * 100))}%` : '2px';
+
+    const bOut = document.createElement('div');
+    bOut.className = 'dash-bar out';
+    bOut.style.height = d.outbound > 0 ? `${Math.max(6, Math.round((d.outbound / maxVal) * 100))}%` : '2px';
+
+    barsWrap.append(bIn, bOut);
+    if (d.blocks > 0) {
+      const bBlk = document.createElement('div');
+      bBlk.className = 'dash-bar blk';
+      bBlk.style.height = `${Math.max(10, Math.round((d.blocks / maxVal) * 100))}%`;
+      barsWrap.append(bBlk);
+    }
+
+    const lbl = document.createElement('span');
+    lbl.className = 'dash-bar-lbl';
+    lbl.textContent = idx % stepLabel === 0 || idx === trends.length - 1 ? d.label : '';
+
+    col.append(barsWrap, lbl);
+    return col;
+  });
+  els.dashTrendChart.replaceChildren(...cols);
+}
+
+function renderDashAgentsTable(data) {
+  const allAgents = data?.agents || [];
+  const slaTarget = data?.slaTargetMin || 3;
+  const UNASSIGNED = '__unassigned__';
+
+  // Build team filter pills dynamically from dashboard agents
+  const teamCounts = new Map();
+  for (const ag of allAgents) {
+    const clean = String(ag.department || '').trim();
+    const key = clean ? clean.toLowerCase() : UNASSIGNED;
+    const entry = teamCounts.get(key) || { key, label: clean || 'ยังไม่ระบุทีม', count: 0 };
+    entry.count += 1;
+    teamCounts.set(key, entry);
+  }
+  if (!state.dashTeamFilter) state.dashTeamFilter = 'all';
+  if (state.dashTeamFilter !== 'all' && !teamCounts.has(state.dashTeamFilter)) {
+    state.dashTeamFilter = 'all';
+  }
+
+  if (els.dashTeamFilterPills) {
+    const pills = [];
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = `ch-filter-pill${state.dashTeamFilter === 'all' ? ' active' : ''}`;
+    allBtn.textContent = `ทุกทีม (${allAgents.length})`;
+    allBtn.addEventListener('click', () => {
+      state.dashTeamFilter = 'all';
+      renderDashAgentsTable(data);
+    });
+    pills.push(allBtn);
+
+    for (const entry of teamCounts.values()) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ch-filter-pill${state.dashTeamFilter === entry.key ? ' active' : ''}`;
+      btn.textContent = `${entry.label} (${entry.count})`;
+      btn.addEventListener('click', () => {
+        state.dashTeamFilter = entry.key;
+        renderDashAgentsTable(data);
+      });
+      pills.push(btn);
+    }
+    els.dashTeamFilterPills.replaceChildren(...pills);
+  }
+
+  const filtered = allAgents.filter((ag) => {
+    if (state.dashTeamFilter === 'all') return true;
+    const clean = String(ag.department || '').trim();
+    const key = clean ? clean.toLowerCase() : UNASSIGNED;
+    return key === state.dashTeamFilter;
+  });
+
+  if (filtered.length === 0) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 8;
+    td.style.textAlign = 'center';
+    td.style.color = '#64748b';
+    td.textContent = 'ยังไม่มีรายชื่อแอดมินในทีมนี้';
+    tr.append(td);
+    els.dashAgentsBody.replaceChildren(tr);
+    return;
+  }
+
+  const medals = ['🥇', '🥈', '🥉'];
+  els.dashAgentsBody.replaceChildren(
+    ...filtered.map((ag, idx) => {
+      const tr = document.createElement('tr');
+
+      // Col 1: Rank & KPI Grade
+      const tdRank = document.createElement('td');
+      const hasWork = (ag.messages_sent || 0) > 0 || (ag.tasks_completed || 0) > 0;
+      const rankPrefix = hasWork && idx < 3 ? `${medals[idx]} ` : `#${idx + 1} `;
+      const grade = ag.kpi_grade || { code: 'inactive', label: 'ยังไม่มีข้อมูล' };
+      const gradePill = document.createElement('span');
+      gradePill.className = `kpi-grade-pill ${grade.code}`;
+      gradePill.textContent = `${rankPrefix}${grade.label}`;
+      tdRank.append(gradePill);
+
+      // Col 2: Name · Team · Real Role
+      const tdName = document.createElement('td');
+      const strong = document.createElement('strong');
+      strong.textContent = ag.display_name;
+      const subLine = document.createElement('div');
+      subLine.style.fontSize = '11px';
+      subLine.style.color = '#64748b';
+      const roleTxt = ag.role_name || (ag.role === 'agent' ? 'แอดมิน' : ag.role);
+      subLine.textContent = ag.department ? `${ag.department} · ${roleTxt}` : roleTxt;
+      tdName.append(strong, subLine);
+
+      // Col 3: Unique Chats Handled
+      const tdChats = document.createElement('td');
+      tdChats.style.fontWeight = '700';
+      tdChats.textContent = `${(ag.unique_chats ?? 0).toLocaleString()} แชท`;
+
+      // Col 4: Reply Turns / Outbound Messages
+      const tdReplies = document.createElement('td');
+      tdReplies.textContent = `${(ag.reply_turns ?? 0).toLocaleString()} รอบ · ${(ag.messages_sent ?? 0).toLocaleString()} ข้อความ`;
+
+      // Col 5: Avg Response Time
+      const tdAvg = document.createElement('td');
+      tdAvg.textContent = ag.avg_response_minutes != null ? `${ag.avg_response_minutes} นาที` : '-';
+
+      // Col 6: % On-Time SLA (Missed Count)
+      const tdSla = document.createElement('td');
+      if (ag.sla_rate_pct != null) {
+        const wrap = document.createElement('span');
+        wrap.className = 'kpi-sla-cell';
+        const pctEl = document.createElement('strong');
+        pctEl.style.color = ag.sla_rate_pct >= 90 ? '#059669' : ag.sla_rate_pct >= 75 ? '#d97706' : '#dc2626';
+        pctEl.textContent = `${ag.sla_rate_pct}%`;
+        wrap.append(pctEl);
+        if ((ag.sla_breached || 0) > 0) {
+          const miss = document.createElement('span');
+          miss.className = 'kpi-sla-miss';
+          miss.title = `ตอบช้าเกินเป้า ${slaTarget} นาที จำนวน ${ag.sla_breached} ครั้ง`;
+          miss.textContent = `(ช้า ${ag.sla_breached})`;
+          wrap.append(miss);
+        }
+        tdSla.append(wrap);
+      } else {
+        tdSla.textContent = '-';
+        tdSla.style.color = '#94a3b8';
+      }
+
+      // Col 7: To-Do Tasks Completed
+      const tdTasks = document.createElement('td');
+      tdTasks.textContent = `${(ag.tasks_completed ?? 0).toLocaleString()} งาน`;
+
+      // Col 8: Last Login
+      const tdLogin = document.createElement('td');
+      tdLogin.textContent = ag.last_login_at ? formatTime(ag.last_login_at) : '-';
+      tdLogin.style.color = '#64748b';
+
+      tr.append(tdRank, tdName, tdChats, tdReplies, tdAvg, tdSla, tdTasks, tdLogin);
+      return tr;
+    })
+  );
+}
+
+function exportDashboardKpiCsv() {
+  const data = state.lastDashboardData;
+  if (!data) {
+    showToast('ยังไม่มีข้อมูล Dashboard สำหรับส่งออก');
+    return;
+  }
+  const slaTarget = data.slaTargetMin || 3;
+  const rows = [
+    ['อันดับ', 'ชื่อแอดมิน', 'อีเมล', 'ทีม/ฝ่าย', 'Role', 'เกรด KPI', 'ลูกค้าที่ดูแล (แชท)', 'รอบตอบ', 'ข้อความที่ส่ง', 'เวลาตอบเฉลี่ย (นาที)', `% ตอบทันเป้า (≤${slaTarget} นาที)`, 'ตอบช้าเกินเป้า (ครั้ง)', 'งาน To-Do เสร็จ', 'เข้าระบบล่าสุด'],
+  ];
+  const filtered = (data.agents || []).filter((ag) => {
+    if (!state.dashTeamFilter || state.dashTeamFilter === 'all') return true;
+    const clean = String(ag.department || '').trim();
+    const key = clean ? clean.toLowerCase() : '__unassigned__';
+    return key === state.dashTeamFilter;
+  });
+  filtered.forEach((ag, idx) => {
+    rows.push([
+      idx + 1,
+      ag.display_name || '',
+      ag.email || '',
+      ag.department || 'ยังไม่ระบุทีม',
+      ag.role_name || ag.role || '',
+      ag.kpi_grade?.label || '-',
+      ag.unique_chats ?? 0,
+      ag.reply_turns ?? 0,
+      ag.messages_sent ?? 0,
+      ag.avg_response_minutes ?? '-',
+      ag.sla_rate_pct != null ? `${ag.sla_rate_pct}%` : '-',
+      ag.sla_breached ?? 0,
+      ag.tasks_completed ?? 0,
+      ag.last_login_at || '-',
+    ]);
+  });
+  const csv = '\uFEFF' + rows
+    .map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+    .join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `dmcare-kpi-${data.startDate || 'report'}_to_${data.endDate || 'now'}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast('ดาวน์โหลดไฟล์ KPI CSV เรียบร้อยแล้ว');
+}
+
 function renderWorkspaceDashboard(data) {
   const ws = data.workspace || state.workspace || {};
   const s = data.summary || {};
   const v = data.vouchers || {};
+  const slaTarget = data.slaTargetMin || 3;
 
   els.dashHeading.textContent = `📊 Dashboard — ${ws.name || 'DmCare'}`;
-  const aiTag = ws.ai_enabled ? 'AI Pro: เปิดใช้งาน' : 'AI Pro: ปิด (Starter)';
-  els.dashSubheading.textContent = `แพ็กเกจ ${(ws.plan_code || 'starter').toUpperCase()} · ร้านค้า ${ws.channels_used ?? 0}/${ws.max_channels ?? 0} · แอดมิน ${ws.agents_used ?? 0}/${ws.max_agents ?? 0} · ${aiTag}`;
+  const aiTag = ws.ai_enabled ? 'AI Pro: เปิดใช้งาน' : 'AI Pro: ปิด';
+  const dateRangeTxt = data.startDate && data.endDate ? ` · ช่วง ${data.startDate} ถึง ${data.endDate}` : '';
+  els.dashSubheading.textContent = `แพ็กเกจ ${(ws.plan_code || 'starter').toUpperCase()} · ร้านค้า ${ws.channels_used ?? 0}/${ws.max_channels ?? 0} · แอดมิน ${ws.agents_used ?? 0}/${ws.max_agents ?? 0} · ${aiTag}${dateRangeTxt}`;
 
   const avgSla = s.avgResponseMinutes != null ? `${s.avgResponseMinutes} นาที` : 'ยังไม่มีข้อมูล';
+  const slaSub = s.slaRatePct != null
+    ? `ทันเป้า ≤${slaTarget}น.: ${s.slaRatePct}% (ช้า ${s.slaBreachedReplies ?? 0})`
+    : `คำนวณจาก ${s.measuredReplies ?? 0} รอบตอบ`;
+  const blockSub = `แอดใหม่ +${s.followsCount ?? 0} · ปลดบล็อก +${s.unblocksCount ?? 0} · อัตราบล็อก ${s.blockRatePct ?? 0}%`;
+
   els.dashKpiGrid.replaceChildren(
-    makeKpiCard('ข้อความลูกค้าเข้า', s.inboundMessages ?? 0, `LINE ${s.lineInbound ?? 0} · FB ${s.fbInbound ?? 0}`, 'blue'),
+    makeKpiCard('ข้อความลูกค้าเข้า', (s.inboundMessages ?? 0).toLocaleString(), `LINE ${s.lineInbound ?? 0} · FB ${s.fbInbound ?? 0}`, 'blue'),
     makeKpiCard('รอตอบ / ต้องดำเนินการ', `${s.unreplied ?? 0} / ${s.pending ?? 0}`, `แชททั้งหมด ${s.all ?? 0} ห้อง`, 'amber'),
-    makeKpiCard('เวลาตอบเฉลี่ย (SLA)', avgSla, `คำนวณจาก ${s.measuredReplies ?? 0} รอบตอบ`, 'purple'),
-    makeKpiCard('ปิดงานแล้ว (Resolved)', s.resolved ?? 0, `แอดมินส่งออก ${s.outboundMessages ?? 0} ข้อความ`, 'green')
+    makeKpiCard(`เวลาตอบเฉลี่ย (เป้า ≤${slaTarget}น.)`, avgSla, slaSub, 'purple'),
+    makeKpiCard('ลูกค้าบล็อก (LINE)', (s.blocksCount ?? 0).toLocaleString(), blockSub, 'red'),
+    makeKpiCard('แอดมินตอบออก', (s.outboundMessages ?? 0).toLocaleString(), `วัดรอบตอบได้ ${s.measuredReplies ?? 0} รอบ`, 'green')
   );
 
-  // Channels + LINE Reply API 25,000 Quota Bars
+  // Render Peak Hours (00:00–23:59) & Daily Trend Charts
+  renderDashPeakChart(data.peakHours);
+  renderDashTrendChart(data.dailyTrends);
+
+  // Channels + Follow/Block Stats + LINE Reply API 25,000 Quota Bars
   const chList = data.channels || [];
   if (chList.length === 0) {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 6;
+    td.colSpan = 7;
     td.style.textAlign = 'center';
     td.style.color = '#64748b';
     td.textContent = 'ยังไม่มีร้านค้าในองค์กรนี้';
@@ -2872,6 +3168,26 @@ function renderWorkspaceDashboard(data) {
 
         const tdOut = document.createElement('td');
         tdOut.textContent = String(ch.outbound_count);
+
+        const tdBlock = document.createElement('td');
+        const bWrap = document.createElement('span');
+        bWrap.className = 'block-stat-pill';
+        const addSpan = document.createElement('span');
+        addSpan.className = 'add-num';
+        addSpan.textContent = `+${ch.follows_count ?? 0}`;
+        addSpan.title = `แอดใหม่ ${ch.follows_count ?? 0} · ปลดบล็อก ${ch.unblocks_count ?? 0}`;
+        const slash = document.createElement('span');
+        slash.style.color = '#94a3b8';
+        slash.textContent = '/';
+        const blkSpan = document.createElement('span');
+        blkSpan.className = 'blk-num';
+        blkSpan.textContent = `-${ch.blocks_count ?? 0}`;
+        const pctSpan = document.createElement('span');
+        pctSpan.style.color = '#64748b';
+        pctSpan.style.fontSize = '11px';
+        pctSpan.textContent = `(${ch.block_rate_pct ?? 0}%)`;
+        bWrap.append(addSpan, slash, blkSpan, pctSpan);
+        tdBlock.append(bWrap);
 
         const tdQuota = document.createElement('td');
         if (ch.platform === 'line') {
@@ -2899,33 +3215,14 @@ function renderWorkspaceDashboard(data) {
           ? `Push ${ch.line_push_month.toLocaleString()}`
           : `FB ส่งออก ${ch.fb_outbound_month.toLocaleString()}`;
 
-        tr.append(tdName, tdOpen, tdIn, tdOut, tdQuota, tdPush);
+        tr.append(tdName, tdOpen, tdIn, tdOut, tdBlock, tdQuota, tdPush);
         return tr;
       })
     );
   }
 
-  // Agents KPI table
-  const agList = data.agents || [];
-  els.dashAgentsBody.replaceChildren(
-    ...agList.map((ag) => {
-      const tr = document.createElement('tr');
-      const tdName = document.createElement('td');
-      tdName.textContent = ag.display_name;
-      const tdRole = document.createElement('td');
-      tdRole.textContent = ag.role.toUpperCase();
-      const tdSent = document.createElement('td');
-      tdSent.textContent = String(ag.messages_sent);
-      const tdRes = document.createElement('td');
-      tdRes.textContent = String(ag.resolved_conversations);
-      const tdSla = document.createElement('td');
-      tdSla.textContent = ag.avg_response_minutes != null ? `${ag.avg_response_minutes} นาที` : '-';
-      const tdLogin = document.createElement('td');
-      tdLogin.textContent = ag.last_login_at ? formatTime(ag.last_login_at) : '-';
-      tr.append(tdName, tdRole, tdSent, tdRes, tdSla, tdLogin);
-      return tr;
-    })
-  );
+  // Staff KPI table (with Team Filter Pills & Ranking)
+  renderDashAgentsTable(data);
 
   // Vouchers & Anti-Fraud Summary
   els.dashVoucherStats.replaceChildren(
@@ -5994,14 +6291,30 @@ function bindEvents() {
     }
   });
 
-  // Workspace Dashboard (Tier 1 & Tier 2 Only)
+  // Workspace Dashboard (Tier 0/1/2 Analytics & Staff KPI)
+  const savedSla = localStorage.getItem('dmcare_sla_target');
+  if (savedSla && els.dashSlaSelect) {
+    els.dashSlaSelect.value = savedSla;
+  }
   els.openDashboardBtn.addEventListener('click', async () => {
     openWorkspacePage(els.dashboardDialog, els.openDashboardBtn);
     await loadWorkspaceDashboard(els.dashRangeSelect.value || '30d');
   });
   els.dashRangeSelect.addEventListener('change', () => {
-    loadWorkspaceDashboard(els.dashRangeSelect.value);
+    const isCustom = els.dashRangeSelect.value === 'custom';
+    els.dashCustomDateWrap?.classList.toggle('hidden', !isCustom);
+    if (!isCustom) {
+      loadWorkspaceDashboard(els.dashRangeSelect.value);
+    }
   });
+  els.dashApplyDateBtn?.addEventListener('click', () => {
+    loadWorkspaceDashboard('custom');
+  });
+  els.dashSlaSelect?.addEventListener('change', () => {
+    localStorage.setItem('dmcare_sla_target', els.dashSlaSelect.value);
+    loadWorkspaceDashboard(els.dashRangeSelect.value || '30d');
+  });
+  els.dashExportCsvBtn?.addEventListener('click', () => exportDashboardKpiCsv());
 
   // Super Admin SaaS Console & Workspace Switcher (Tier 1 Only)
   els.workspaceSwitcher.addEventListener('change', () => {

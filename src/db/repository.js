@@ -11,6 +11,9 @@ import {
 } from '../services/auth.service.js';
 import {
   LINE_REPLY_FREE_QUOTA,
+  computeAgentKpiGrade,
+  computeDailyTrends,
+  computePeakHours,
   computeResponseMetrics,
   normalizeWorkspace,
   resolveDashboardRange,
@@ -1816,11 +1819,29 @@ export function createRepository(db, encryptionKey) {
     // -------------------------------------------------------------------------
     // Dashboards (Tier 2 Workspace Owner/Supervisor & Tier 1 Super Admin)
     // -------------------------------------------------------------------------
-    getWorkspaceDashboard(workspaceId = 'ws_default', { range = '30d' } = {}) {
-      const { range: normalizedRange, startIso, monthStartIso } = resolveDashboardRange(range);
-      const workspace = this.getWorkspaceById(workspaceId);
+    recordChannelEvent({ workspaceId = 'ws_default', channelId, platform = 'line', externalUserId = '', eventType, createdAt = null }) {
+      if (!channelId || !['follow', 'unfollow', 'unblock'].includes(eventType)) return null;
+      const id = `chev_${crypto.randomBytes(6).toString('hex')}`;
+      const ts = createdAt || new Date().toISOString();
+      db.prepare(`
+        INSERT INTO channel_events (id, workspace_id, channel_id, platform, external_user_id, event_type, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(id, workspaceId || 'ws_default', channelId, platform, String(externalUserId || ''), eventType, ts);
+      return { id, workspace_id: workspaceId, channel_id: channelId, event_type: eventType, created_at: ts };
+    },
 
+    getWorkspaceDashboard(workspaceId = 'ws_default', { range = '30d', startDate = '', endDate = '', slaTargetMin = 3 } = {}) {
+      const {
+        range: normalizedRange,
+        startIso,
+        endIso,
+        startDate: resolvedStartDate,
+        endDate: resolvedEndDate,
+        monthStartIso,
+      } = resolveDashboardRange(range, { startDate, endDate });
+      const workspace = this.getWorkspaceById(workspaceId);
       const convCounts = this.getConversationCounts({ workspaceId });
+
       const msgTotals = db.prepare(`
         SELECT
           SUM(CASE WHEN m.sender_type = 'customer' THEN 1 ELSE 0 END) AS inbound_messages,
@@ -1829,17 +1850,46 @@ export function createRepository(db, encryptionKey) {
           SUM(CASE WHEN m.sender_type = 'customer' AND c.platform = 'facebook' THEN 1 ELSE 0 END) AS fb_inbound
         FROM messages m
         JOIN channels c ON c.id = m.channel_id
-        WHERE c.workspace_id = ? AND m.created_at >= ?
-      `).get(workspaceId, startIso);
+        WHERE c.workspace_id = ? AND m.created_at >= ? AND m.created_at <= ?
+      `).get(workspaceId, startIso, endIso);
 
       const msgRowsForSla = db.prepare(`
         SELECT m.conversation_id, m.sender_type, m.sender_agent_id, m.created_at
         FROM messages m
         JOIN channels c ON c.id = m.channel_id
-        WHERE c.workspace_id = ? AND m.created_at >= ?
+        WHERE c.workspace_id = ? AND m.created_at >= ? AND m.created_at <= ?
         ORDER BY m.conversation_id ASC, m.created_at ASC
-      `).all(workspaceId, startIso);
-      const sla = computeResponseMetrics(msgRowsForSla);
+      `).all(workspaceId, startIso, endIso);
+
+      const channelEventRows = db.prepare(`
+        SELECT channel_id, event_type, created_at
+        FROM channel_events
+        WHERE workspace_id = ? AND created_at >= ? AND created_at <= ?
+      `).all(workspaceId, startIso, endIso);
+
+      const sla = computeResponseMetrics(msgRowsForSla, { slaTargetMin });
+      const peakHours = computePeakHours(msgRowsForSla);
+      const dailyTrends = computeDailyTrends(msgRowsForSla, channelEventRows, { startIso, endIso });
+
+      // Aggregate follows / unblocks / blocks overall and per channel
+      let totalFollows = 0;
+      let totalUnblocks = 0;
+      let totalBlocks = 0;
+      const chEventsMap = new Map();
+      for (const ev of channelEventRows) {
+        const cur = chEventsMap.get(ev.channel_id) || { follows: 0, unblocks: 0, blocks: 0 };
+        if (ev.event_type === 'unfollow') {
+          cur.blocks += 1;
+          totalBlocks += 1;
+        } else if (ev.event_type === 'unblock') {
+          cur.unblocks += 1;
+          totalUnblocks += 1;
+        } else if (ev.event_type === 'follow') {
+          cur.follows += 1;
+          totalFollows += 1;
+        }
+        chEventsMap.set(ev.channel_id, cur);
+      }
 
       const channelRows = db.prepare(`
         SELECT
@@ -1850,15 +1900,15 @@ export function createRepository(db, encryptionKey) {
           c.is_active,
           (SELECT COUNT(*) FROM conversations cv WHERE cv.channel_id = c.id AND cv.status != 'resolved') AS open_conversations,
           (SELECT COALESCE(SUM(CASE WHEN cv.status != 'resolved' THEN cv.unread_count ELSE 0 END), 0) FROM conversations cv WHERE cv.channel_id = c.id) AS unread_count,
-          (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.sender_type = 'customer' AND m.created_at >= ?) AS inbound_count,
-          (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.sender_type = 'agent' AND m.created_at >= ?) AS outbound_count,
+          (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.sender_type = 'customer' AND m.created_at >= ? AND m.created_at <= ?) AS inbound_count,
+          (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.sender_type = 'agent' AND m.created_at >= ? AND m.created_at <= ?) AS outbound_count,
           (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.delivery_method = 'line_reply' AND m.created_at >= ?) AS line_reply_month,
           (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.delivery_method = 'line_push' AND m.created_at >= ?) AS line_push_month,
           (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.delivery_method IN ('fb_standard', 'fb_human_agent') AND m.created_at >= ?) AS fb_outbound_month
         FROM channels c
         WHERE c.workspace_id = ?
         ORDER BY c.platform DESC, c.shop_code ASC
-      `).all(startIso, startIso, monthStartIso, monthStartIso, monthStartIso, workspaceId);
+      `).all(startIso, endIso, startIso, endIso, monthStartIso, monthStartIso, monthStartIso, workspaceId);
 
       const agentRows = db.prepare(`
         SELECT
@@ -1866,14 +1916,21 @@ export function createRepository(db, encryptionKey) {
           a.display_name,
           a.email,
           a.role,
+          a.role_id,
+          a.department,
           a.is_active,
           a.last_login_at,
-          (SELECT COUNT(*) FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.workspace_id = a.workspace_id AND m.sender_agent_id = a.id AND m.created_at >= ?) AS messages_sent,
+          wr.name AS role_name,
+          wr.color AS role_color,
+          (SELECT COUNT(*) FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.workspace_id = a.workspace_id AND m.sender_agent_id = a.id AND m.created_at >= ? AND m.created_at <= ?) AS messages_sent,
+          (SELECT COUNT(DISTINCT m.conversation_id) FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.workspace_id = a.workspace_id AND m.sender_agent_id = a.id AND m.created_at >= ? AND m.created_at <= ?) AS unique_chats,
+          (SELECT COUNT(*) FROM team_tasks t WHERE t.workspace_id = a.workspace_id AND t.completed_by_agent_id = a.id AND t.status = 'done' AND t.completed_at >= ? AND t.completed_at <= ?) AS tasks_completed,
           (SELECT COUNT(*) FROM conversations cv JOIN channels c ON c.id = cv.channel_id WHERE c.workspace_id = a.workspace_id AND cv.assigned_agent_id = a.id AND cv.status = 'resolved') AS resolved_conversations
         FROM agents a
+        LEFT JOIN workspace_roles wr ON wr.id = a.role_id
         WHERE a.workspace_id = ?
         ORDER BY messages_sent DESC, a.id ASC
-      `).all(startIso, workspaceId);
+      `).all(startIso, endIso, startIso, endIso, startIso, endIso, workspaceId);
 
       const voucherRow = db.prepare(`
         SELECT
@@ -1892,11 +1949,53 @@ export function createRepository(db, encryptionKey) {
           SUM(CASE WHEN s.ai_verdict = 'fraud' THEN 1 ELSE 0 END) AS fraud_blocked_count
         FROM campaign_submissions s
         JOIN campaigns camp ON camp.id = s.campaign_id
-        WHERE camp.workspace_id = ? AND s.created_at >= ?
-      `).get(workspaceId, startIso);
+        WHERE camp.workspace_id = ? AND s.created_at >= ? AND s.created_at <= ?
+      `).get(workspaceId, startIso, endIso);
+
+      const totalBlockDenom = totalFollows + totalUnblocks + totalBlocks;
+      const agentsFormatted = agentRows.map((a) => {
+        const det = sla.byAgentDetailed.get(a.id) || null;
+        const messagesSent = Number(a.messages_sent || 0);
+        const uniqueChats = Number(a.unique_chats || 0);
+        const tasksCompleted = Number(a.tasks_completed || 0);
+        const replyTurns = det ? det.replyTurns : 0;
+        const slaRatePct = det ? det.slaRatePct : null;
+        const slaBreached = det ? det.slaBreachedReplies : 0;
+        const avgResp = det ? det.avgResponseMinutes : null;
+        const kpiGrade = computeAgentKpiGrade({ messagesSent, replyTurns, slaRatePct, tasksCompleted });
+        return {
+          id: a.id,
+          display_name: a.display_name,
+          email: a.email,
+          role: a.role,
+          role_name: a.role === 'super_admin' ? 'เจ้าของระบบ' : (a.role_name || (a.role === 'agent' ? 'แอดมิน' : a.role)),
+          role_color: a.role === 'super_admin' ? '#7c3aed' : (a.role_color || null),
+          department: a.department || '',
+          is_active: Boolean(a.is_active),
+          last_login_at: a.last_login_at,
+          messages_sent: messagesSent,
+          unique_chats: uniqueChats,
+          reply_turns: replyTurns,
+          tasks_completed: tasksCompleted,
+          resolved_conversations: Number(a.resolved_conversations || 0),
+          avg_response_minutes: avgResp,
+          sla_rate_pct: slaRatePct,
+          sla_breached: slaBreached,
+          kpi_grade: kpiGrade,
+        };
+      });
+
+      agentsFormatted.sort((a, b) => {
+        if (b.unique_chats !== a.unique_chats) return b.unique_chats - a.unique_chats;
+        if (b.messages_sent !== a.messages_sent) return b.messages_sent - a.messages_sent;
+        return (b.sla_rate_pct ?? -1) - (a.sla_rate_pct ?? -1);
+      });
 
       return {
         range: normalizedRange,
+        startDate: resolvedStartDate,
+        endDate: resolvedEndDate,
+        slaTargetMin: sla.slaTargetMin,
         workspace: {
           ...workspace,
           channels_used: channelRows.length,
@@ -1910,33 +2009,40 @@ export function createRepository(db, encryptionKey) {
           fbInbound: Number(msgTotals?.fb_inbound || 0),
           avgResponseMinutes: sla.avgResponseMinutes,
           measuredReplies: sla.measuredReplies,
+          onTimeReplies: sla.onTimeReplies,
+          slaBreachedReplies: sla.slaBreachedReplies,
+          slaRatePct: sla.slaRatePct,
+          followsCount: totalFollows,
+          unblocksCount: totalUnblocks,
+          blocksCount: totalBlocks,
+          blockRatePct: totalBlockDenom > 0 ? Number(((totalBlocks / totalBlockDenom) * 100).toFixed(1)) : 0,
         },
-        channels: channelRows.map((c) => ({
-          id: c.id,
-          shop_code: c.shop_code,
-          name: c.name,
-          platform: c.platform,
-          is_active: Boolean(c.is_active),
-          open_conversations: Number(c.open_conversations || 0),
-          unread_count: Number(c.unread_count || 0),
-          inbound_count: Number(c.inbound_count || 0),
-          outbound_count: Number(c.outbound_count || 0),
-          line_reply_month: Number(c.line_reply_month || 0),
-          line_reply_quota: LINE_REPLY_FREE_QUOTA,
-          line_push_month: Number(c.line_push_month || 0),
-          fb_outbound_month: Number(c.fb_outbound_month || 0),
-        })),
-        agents: agentRows.map((a) => ({
-          id: a.id,
-          display_name: a.display_name,
-          email: a.email,
-          role: a.role,
-          is_active: Boolean(a.is_active),
-          last_login_at: a.last_login_at,
-          messages_sent: Number(a.messages_sent || 0),
-          resolved_conversations: Number(a.resolved_conversations || 0),
-          avg_response_minutes: sla.byAgent.has(a.id) ? sla.byAgent.get(a.id) : null,
-        })),
+        peakHours,
+        dailyTrends,
+        channels: channelRows.map((c) => {
+          const ev = chEventsMap.get(c.id) || { follows: 0, unblocks: 0, blocks: 0 };
+          const denom = ev.follows + ev.unblocks + ev.blocks;
+          return {
+            id: c.id,
+            shop_code: c.shop_code,
+            name: c.name,
+            platform: c.platform,
+            is_active: Boolean(c.is_active),
+            open_conversations: Number(c.open_conversations || 0),
+            unread_count: Number(c.unread_count || 0),
+            inbound_count: Number(c.inbound_count || 0),
+            outbound_count: Number(c.outbound_count || 0),
+            follows_count: ev.follows,
+            unblocks_count: ev.unblocks,
+            blocks_count: ev.blocks,
+            block_rate_pct: denom > 0 ? Number(((ev.blocks / denom) * 100).toFixed(1)) : 0,
+            line_reply_month: Number(c.line_reply_month || 0),
+            line_reply_quota: LINE_REPLY_FREE_QUOTA,
+            line_push_month: Number(c.line_push_month || 0),
+            fb_outbound_month: Number(c.fb_outbound_month || 0),
+          };
+        }),
+        agents: agentsFormatted,
         vouchers: {
           totalVouchers: Number(voucherRow?.total_vouchers || 0),
           availableVouchers: Number(voucherRow?.available_vouchers || 0),

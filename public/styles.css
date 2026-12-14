@@ -4424,3 +4424,218 @@ dialog.page-view-panel .modal-footer {
     padding: 14px 14px 20px;
   }
 }
+
+/* ============================================================================
+   Dashboard v1.4: Controls, 5-Card KPI Grid, Peak Hours & Daily Trend Charts
+   ============================================================================ */
+.dash-header-bar {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.dash-controls-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dash-custom-dates {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dash-kpi-grid-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+@media (max-width: 1180px) {
+  .dash-kpi-grid-5 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .dash-kpi-grid-5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dash-kpi-card.accent-red strong {
+  color: #dc2626;
+}
+
+.dash-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 960px) {
+  .dash-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dash-chart-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dash-chart-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dash-chart-head strong {
+  display: block;
+  font-size: 13.5px;
+  color: #0f172a;
+}
+
+.dash-chart-sub {
+  display: block;
+  font-size: 11.5px;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.dash-chart-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+  color: #64748b;
+  margin-top: 3px;
+}
+
+.dash-chart-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lg-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.lg-dot.in { background: #3b82f6; }
+.lg-dot.out { background: #10b981; }
+.lg-dot.blk { background: #ef4444; }
+
+.dash-bar-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 150px;
+  padding: 10px 4px 2px;
+  border-bottom: 1px solid #f1f5f9;
+  overflow-x: auto;
+}
+
+.dash-bar-col {
+  flex: 1 1 0;
+  min-width: 14px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  cursor: default;
+}
+
+.dash-bar-bars {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+}
+
+.dash-bar {
+  width: 100%;
+  max-width: 14px;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  background: #93c5fd;
+  transition: height 0.2s ease, background 0.15s ease;
+}
+
+.dash-bar.is-peak {
+  background: linear-gradient(180deg, #f97316, #ef4444);
+}
+
+.dash-bar.in { background: #3b82f6; max-width: 8px; }
+.dash-bar.out { background: #10b981; max-width: 8px; }
+.dash-bar.blk { background: #ef4444; max-width: 6px; }
+
+.dash-bar-col:hover .dash-bar:not(.is-peak):not(.out):not(.blk) {
+  background: #2563eb;
+}
+
+.dash-bar-lbl {
+  font-size: 9.5px;
+  color: #94a3b8;
+  white-space: nowrap;
+  line-height: 1;
+}
+
+.kpi-grade-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.kpi-grade-pill.excellent { background: #ecfdf5; color: #059669; }
+.kpi-grade-pill.good { background: #eff6ff; color: #1d4ed8; }
+.kpi-grade-pill.needs_improvement { background: #fef2f2; color: #dc2626; }
+.kpi-grade-pill.inactive { background: #f1f5f9; color: #64748b; }
+
+.kpi-sla-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.kpi-sla-miss {
+  font-size: 11px;
+  color: #dc2626;
+  font-weight: 600;
+}
+
+.block-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.block-stat-pill .blk-num {
+  color: #dc2626;
+  font-weight: 700;
+}
+
+.block-stat-pill .add-num {
+  color: #059669;
+  font-weight: 600;
+}

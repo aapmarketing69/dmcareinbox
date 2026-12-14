@@ -2668,3 +2668,62 @@ test('v1.3 CRM Customer Directory & Audit Log RBAC (Tier 0/1/2 allowed, Tier 3 �
   const boyAuditBlocked = await app.rawInject({ method: 'GET', url: '/api/audit-logs', headers: { Cookie: boyCookie } });
   assert.equal(boyAuditBlocked.status, 403);
 });
+
+test('v1.4 Dashboard & Staff KPI: LINE follow/unfollow/unblock stats, 24h Peak Hours, Daily Trends, SLA Target & Unique Chats', async () => {
+  // 1. Send signed LINE webhook with follow (new add), unfollow (block), and unblock events on shop a1
+  const linePayload = {
+    events: [
+      { type: 'follow', timestamp: Date.now(), source: { type: 'user', userId: 'U_rel_1' } },
+      { type: 'unfollow', timestamp: Date.now(), source: { type: 'user', userId: 'U_rel_2' } },
+      { type: 'follow', timestamp: Date.now(), source: { type: 'user', userId: 'U_rel_2' }, follow: { isUnblocked: true } },
+    ],
+  };
+  const rawBody = Buffer.from(JSON.stringify(linePayload));
+  const sig = signLinePayload(rawBody, 'mock_line_secret_a1');
+  const whRes = await app.rawInject({
+    method: 'POST',
+    url: '/webhooks/line/a1',
+    headers: { 'Content-Type': 'application/json', 'x-line-signature': sig },
+    body: rawBody,
+  });
+  assert.equal(whRes.status, 200);
+  assert.equal(whRes.json().relationshipEvents, 3);
+
+  // 2. Fetch Dashboard with custom SLA Target (slaTargetMin=5) & check all v1.4 metrics
+  const dashRes = await app.inject({ method: 'GET', url: '/api/dashboard?range=7d&slaTargetMin=5' });
+  assert.equal(dashRes.status, 200);
+  const d = dashRes.json();
+  assert.equal(d.slaTargetMin, 5);
+  assert.equal(d.summary.followsCount, 1);
+  assert.equal(d.summary.blocksCount, 1);
+  assert.equal(d.summary.unblocksCount, 1);
+  assert.ok(d.summary.blockRatePct > 0);
+  assert.equal(d.peakHours.hours.length, 24);
+  assert.equal(d.peakHours.hours[0].rangeLabel, '00:00–00:59');
+  assert.equal(d.peakHours.hours[23].rangeLabel, '23:00–23:59');
+  assert.ok(Array.isArray(d.dailyTrends) && d.dailyTrends.length >= 7);
+
+  const chA1 = d.channels.find((c) => c.shop_code === 'a1');
+  assert.equal(chA1.follows_count, 1);
+  assert.equal(chA1.blocks_count, 1);
+  assert.equal(chA1.unblocks_count, 1);
+
+  // 3. Verify Staff KPI fields (unique_chats, reply_turns, tasks_completed, kpi_grade, real role_name)
+  const mayKpi = d.agents.find((a) => a.id === 'agent_1');
+  assert.ok(mayKpi);
+  assert.equal(typeof mayKpi.unique_chats, 'number');
+  assert.equal(typeof mayKpi.reply_turns, 'number');
+  assert.equal(typeof mayKpi.tasks_completed, 'number');
+  assert.ok(mayKpi.kpi_grade && typeof mayKpi.kpi_grade.label === 'string');
+  assert.equal(mayKpi.role_name, 'เจ้าของระบบ');
+
+  // 4. Verify custom date range query works cleanly
+  const todayYmd = d.endDate;
+  const customRes = await app.inject({
+    method: 'GET',
+    url: `/api/dashboard?range=custom&startDate=${todayYmd}&endDate=${todayYmd}&slaTargetMin=3`,
+  });
+  assert.equal(customRes.status, 200);
+  assert.equal(customRes.json().range, 'custom');
+  assert.equal(customRes.json().dailyTrends.length, 1);
+});

@@ -710,7 +710,15 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       if (method === 'GET' && pathname === '/api/dashboard') {
         assertPerm('can_view_dashboard', 'คุณไม่มีสิทธิ์เข้าดู Dashboard');
         const range = url.searchParams.get('range') || '30d';
-        const dashboard = await repo.getWorkspaceDashboard(workspaceId, { range });
+        const startDate = url.searchParams.get('startDate') || '';
+        const endDate = url.searchParams.get('endDate') || '';
+        const slaTargetMin = Number(url.searchParams.get('slaTargetMin') || 3);
+        const dashboard = await repo.getWorkspaceDashboard(workspaceId, {
+          range,
+          startDate,
+          endDate,
+          slaTargetMin,
+        });
         return sendJson(res, 200, dashboard);
       }
 

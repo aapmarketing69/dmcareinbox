@@ -2,6 +2,7 @@ import { decryptSecret } from './crypto.service.js';
 import {
   downloadLineMessageContent,
   fetchLineUserProfile,
+  parseLineRelationshipEvents,
   parseLineWebhookEvents,
   sendLineMessage,
   signLinePayload,
@@ -165,9 +166,24 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
       }
 
       const events = parseLineWebhookEvents(parsedBody);
+      const relEvents = parseLineRelationshipEvents(parsedBody);
       const results = [];
       for (const ev of events) {
         results.push(await ingestNormalizedEvent(channel, ev));
+      }
+      for (const rel of relEvents) {
+        try {
+          await repo.recordChannelEvent({
+            workspaceId: channel.workspace_id || 'ws_default',
+            channelId: channel.id,
+            platform: 'line',
+            externalUserId: rel.externalUserId,
+            eventType: rel.eventType,
+            createdAt: rel.timestampIso,
+          });
+        } catch {
+          // non-fatal
+        }
       }
 
       await repo.logWebhookEvent({
@@ -177,7 +193,7 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
         payload: parsedBody,
       });
 
-      return { received: events.length, results };
+      return { received: events.length, relationshipEvents: relEvents.length, results };
     },
 
     async handleFacebookWebhook({ rawBody, signature, parsedBody }) {

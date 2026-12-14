@@ -1301,30 +1301,74 @@
     </div>
   </dialog>
 
-  <!-- Modal 9: Workspace Dashboard (Tier 1 Super Admin & Tier 2 Owner/Supervisor Only) -->
+  <!-- Modal 9: Workspace Dashboard (Full-Tab Analytics & Staff KPI) -->
   <dialog id="dashboardDialog" class="modal modal-2xl page-view-panel">
     <div class="modal-body">
-      <div class="modal-header">
+      <div class="modal-header dash-header-bar">
         <div>
           <h3 id="dashHeading">📊 Dashboard ภาพรวมองค์กร</h3>
           <span id="dashSubheading" style="font-size:12px;color:#64748b;">-</span>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;">
+        <div class="dash-controls-bar">
           <select id="dashRangeSelect" class="select-input compact" aria-label="เลือกช่วงเวลา">
             <option value="today">วันนี้</option>
             <option value="7d">7 วันล่าสุด</option>
             <option value="month">เดือนนี้</option>
             <option value="30d" selected>30 วันล่าสุด</option>
+            <option value="custom">กำหนดวันที่เอง</option>
           </select>
+          <div id="dashCustomDateWrap" class="dash-custom-dates hidden">
+            <input id="dashStartDate" type="date" class="text-input compact" aria-label="วันที่เริ่มต้น" />
+            <span style="font-size:12px;color:#64748b;">–</span>
+            <input id="dashEndDate" type="date" class="text-input compact" aria-label="วันที่สิ้นสุด" />
+            <button type="button" id="dashApplyDateBtn" class="btn btn-primary compact">ดูข้อมูล</button>
+          </div>
+          <select id="dashSlaSelect" class="select-input compact" aria-label="เป้าหมาย SLA">
+            <option value="1">เป้า SLA ≤ 1 นาที</option>
+            <option value="2">เป้า SLA ≤ 2 นาที</option>
+            <option value="3" selected>เป้า SLA ≤ 3 นาที</option>
+            <option value="5">เป้า SLA ≤ 5 นาที</option>
+            <option value="10">เป้า SLA ≤ 10 นาที</option>
+          </select>
+          <button type="button" id="dashExportCsvBtn" class="btn btn-secondary compact" title="ดาวน์โหลดตาราง KPI พนักงานเป็นไฟล์ CSV (เปิดใน Excel ได้ทันที)">
+            📥 Export CSV
+          </button>
           <button type="button" class="icon-btn" data-close-dialog="dashboardDialog" aria-label="ปิด">&times;</button>
         </div>
       </div>
 
-      <div id="dashKpiGrid" class="dash-kpi-grid"></div>
+      <div id="dashKpiGrid" class="dash-kpi-grid dash-kpi-grid-5"></div>
+
+      <!-- Visual Analytics Charts: Peak Hours (24h) + Daily Trend -->
+      <div class="dash-charts-grid">
+        <div class="dash-chart-card">
+          <div class="dash-chart-head">
+            <div>
+              <strong>🔥 ช่วงเวลาพีค (Peak Hours · 00:00–23:59 ครบ 24 ชม.)</strong>
+              <span id="dashPeakSummary" class="dash-chart-sub">เวลาไทย UTC+7 · ช่วยวางแผนจัดกะแอดมิน</span>
+            </div>
+          </div>
+          <div id="dashPeakChart" class="dash-bar-chart peak-24"></div>
+        </div>
+
+        <div class="dash-chart-card">
+          <div class="dash-chart-head">
+            <div>
+              <strong>📈 แนวโน้มรายวัน (ข้อความเข้า · แอดมินตอบ · ยอดบล็อก)</strong>
+              <span class="dash-chart-legend">
+                <span><i class="lg-dot in"></i>ลูกค้าเข้า</span>
+                <span><i class="lg-dot out"></i>แอดมินตอบ</span>
+                <span><i class="lg-dot blk"></i>บล็อก</span>
+              </span>
+            </div>
+          </div>
+          <div id="dashTrendChart" class="dash-bar-chart trend-daily"></div>
+        </div>
+      </div>
 
       <div>
         <div class="dash-section-title">
-          <span>🏪 สถิติรายร้าน &amp; โควตา LINE Reply API เดือนนี้ (เกณฑ์ฟรี 25,000 ข้อความ/ร้าน)</span>
+          <span>🏪 สถิติรายร้าน · แอดใหม่ / บล็อก &amp; โควตา LINE Reply API เดือนนี้ (ฟรี 25,000 ข้อความ/ร้าน)</span>
         </div>
         <div class="voucher-table-wrap">
           <table class="voucher-table">
@@ -1332,8 +1376,9 @@
               <tr>
                 <th>ร้านค้า</th>
                 <th>แชทเปิดอยู่</th>
-                <th>ลูกค้าทัก (ช่วงเวลา)</th>
+                <th>ลูกค้าทัก</th>
                 <th>แอดมินตอบ</th>
+                <th>แอดใหม่ / บล็อก (% บล็อก)</th>
                 <th>โควตา LINE Reply (เดือนนี้)</th>
                 <th>LINE Push / FB</th>
               </tr>
@@ -1344,18 +1389,21 @@
       </div>
 
       <div>
-        <div class="dash-section-title">
+        <div class="dash-section-title" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
           <span>👥 ผลงานทีมแอดมิน (KPI)</span>
+          <div id="dashTeamFilterPills" class="ch-filter-pills"></div>
         </div>
         <div class="voucher-table-wrap">
           <table class="voucher-table">
             <thead>
               <tr>
-                <th>ชื่อแอดมิน</th>
-                <th>บทบาท</th>
-                <th>ส่งข้อความตอบ</th>
-                <th>ปิดงานแล้ว</th>
-                <th>เวลาตอบเฉลี่ย (SLA)</th>
+                <th>อันดับ / เกรด</th>
+                <th>ชื่อแอดมิน · ทีม · Role</th>
+                <th>ลูกค้าที่ดูแล</th>
+                <th>รอบตอบ / ข้อความ</th>
+                <th>เวลาตอบเฉลี่ย</th>
+                <th>% ตอบทันเป้า (ช้า)</th>
+                <th>งาน To-Do เสร็จ</th>
                 <th>เข้าระบบล่าสุด</th>
               </tr>
             </thead>
