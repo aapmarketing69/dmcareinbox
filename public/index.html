@@ -1079,25 +1079,33 @@
 
       <div class="team-board-tabs" role="tablist">
         <button type="button" id="agTabStaffBtn" class="team-tab-btn active" data-ag-tab="staff">
-          👤 พนักงาน
+          👤 รายชื่อทีม
         </button>
         <button type="button" id="agTabRolesBtn" class="team-tab-btn" data-ag-tab="roles">
           🛡 จัดการ Role <span id="agTabRolesCount" class="tab-count">3</span>
         </button>
         <button type="button" id="agTabDeptsBtn" class="team-tab-btn" data-ag-tab="departments">
-          🏢 จัดการฝ่าย / แผนก <span id="agTabDeptsCount" class="tab-count">0</span>
+          🏢 จัดการทีม / ฝ่าย <span id="agTabDeptsCount" class="tab-count">0</span>
         </button>
       </div>
 
-      <!-- Tab 1: Staff -->
+      <!-- Tab 1: Staff (Grouped Cleanly by Team / Department) -->
       <div id="agStaffPanel" class="team-tab-panel">
-        <div class="camp-top-bar">
-          <span style="font-size:12.5px;color:#64748b;">เลือก Role เพื่อกำหนดสิทธิ์ และเลือกฝ่ายที่สังกัด (จัดการได้ในแท็บถัดไป)</span>
-          <span id="agentsQuotaPill" class="quota-summary-pill">0 / 0 คน</span>
-          <button type="button" id="openNewAgentFormBtn" class="btn btn-primary compact">+ เพิ่มแอดมินใหม่</button>
+        <div class="ch-toolbar" style="margin-bottom:4px;">
+          <div class="ch-filter-pills" id="agTeamFilterPills"></div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="ch-search-wrap" style="max-width:210px;min-width:150px;">
+              <svg class="ch-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+              </svg>
+              <input id="agSearchInput" type="search" class="ch-search-input" placeholder="ค้นหาชื่อ, อีเมล, Role..." />
+            </div>
+            <span id="agentsQuotaPill" class="ch-quota-pill">0 / 0 คน</span>
+            <button type="button" id="openNewAgentFormBtn" class="btn btn-primary compact">+ เพิ่มแอดมินใหม่</button>
+          </div>
         </div>
 
-        <form id="agentEditorForm" class="new-camp-box hidden">
+        <form id="agentEditorForm" class="new-camp-box ch-edit-card hidden">
           <strong id="agentEditorTitle" style="font-size:13px;">เพิ่มบัญชีแอดมินใหม่</strong>
           <div class="agent-form-grid">
             <label class="field-group">
@@ -1146,7 +1154,7 @@
           </div>
         </form>
 
-        <div id="agentsListContainer" class="qr-manage-list"></div>
+        <div id="agentsListContainer" class="ag-teams-stack"></div>
       </div>
 
       <!-- Tab 2: Custom Workspace Roles (Tier 0 & Tier 1) -->

@@ -33,6 +33,9 @@ const state = {
   editingChannelId: null,
   manageChFilterPlatform: 'all',
   manageChSearch: '',
+  agTeamFilter: 'all',
+  agSearch: '',
+  collapsedAgentTeams: new Set(),
   sseSource: null,
   presence: {}, // { [conversationId]: [{ clientId, agentId, agentName, isTyping }] }
   conversations: [],
@@ -345,6 +348,8 @@ const els = {
   cancelTotpDisableBtn: document.getElementById('cancelTotpDisableBtn'),
   agentsDialog: document.getElementById('agentsDialog'),
   agentsQuotaPill: document.getElementById('agentsQuotaPill'),
+  agTeamFilterPills: document.getElementById('agTeamFilterPills'),
+  agSearchInput: document.getElementById('agSearchInput'),
   openNewAgentFormBtn: document.getElementById('openNewAgentFormBtn'),
   agentEditorForm: document.getElementById('agentEditorForm'),
   agentEditorTitle: document.getElementById('agentEditorTitle'),
@@ -1699,7 +1704,7 @@ function toggleAgentShopsVisibility() {
   els.agShopsSection.classList.toggle('hidden', seesAll);
 }
 
-function openAgentEditor(agent = null) {
+function openAgentEditor(agent = null, presetDepartment = '') {
   state.editingAgentId = agent ? agent.id : null;
   els.agentEditorForm.classList.remove('hidden');
   const isSuper = Boolean(state.currentUser?.is_super_admin);
@@ -1714,26 +1719,27 @@ function openAgentEditor(agent = null) {
     els.agPwHint.textContent = 'ปล่อยว่างถ้าไม่เปลี่ยน';
     populateAgentRoleSelect(agent.role_id);
     els.agRoleSelect.disabled = Boolean(agent.is_super_admin);
-    if (els.agJobTitleInput) els.agJobTitleInput.value = agent.job_title || '';
     if (els.agFullNameInput) els.agFullNameInput.value = isSuper ? (agent.full_name || '') : '';
     if (els.agBirthDateInput) els.agBirthDateInput.value = isSuper ? (agent.birth_date || '') : '';
     populateAgentDepartmentSelect(agent.department || '');
     renderAgentShopCheckboxes(agent.channel_ids || []);
   } else {
-    els.agentEditorTitle.textContent = 'เพิ่มบัญชีแอดมินใหม่';
+    els.agentEditorTitle.textContent = presetDepartment
+      ? `เพิ่มแอดมินใหม่เข้าทีม "${presetDepartment}"`
+      : 'เพิ่มบัญชีแอดมินใหม่';
     els.agentEditorForm.reset();
     els.agEmailInput.disabled = false;
     els.agRoleSelect.disabled = false;
     els.agPasswordInput.required = true;
     els.agPwHint.textContent = 'อย่างน้อย 6 ตัว';
     populateAgentRoleSelect(null);
-    if (els.agJobTitleInput) els.agJobTitleInput.value = '';
     if (els.agFullNameInput) els.agFullNameInput.value = '';
     if (els.agBirthDateInput) els.agBirthDateInput.value = '';
-    populateAgentDepartmentSelect('');
+    populateAgentDepartmentSelect(presetDepartment || '');
     renderAgentShopCheckboxes([]);
   }
   toggleAgentShopsVisibility();
+  els.agentEditorForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function switchAgentsDialogTab(tab) {
@@ -2004,213 +2010,398 @@ async function loadAgentsManagementList() {
   state.agents = data.agents || [];
   renderAgents();
   if (els.agentsQuotaPill && state.workspace) {
-    els.agentsQuotaPill.textContent = `ใช้ไป ${state.agents.length} / ${state.workspace.max_agents} คน`;
+    els.agentsQuotaPill.textContent = `${state.agents.length} / ${state.workspace.max_agents} คน`;
+  }
+  renderAgentsManagementList();
+}
+
+function renderAgentsManagementList() {
+  const allAgents = state.agents || [];
+  const chMap = new Map(state.channels.map((c) => [c.id, c]));
+  const deptColorMap = new Map(
+    (state.departments || []).map((d) => [String(d.name || '').trim().toLowerCase(), d.color || '#7c3aed'])
+  );
+
+  // Build ordered team/department buckets (preserving workspace department order + Unassigned)
+  const UNASSIGNED_KEY = '__unassigned__';
+  const groupOrder = [];
+  const groupMeta = new Map();
+
+  for (const d of (state.departments || [])) {
+    const clean = String(d.name || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!groupMeta.has(key)) {
+      groupOrder.push(key);
+      groupMeta.set(key, { key, label: clean, deptValue: clean, color: d.color || '#7c3aed', total: 0 });
+    }
+  }
+  for (const ag of allAgents) {
+    const clean = String(ag.department || '').trim();
+    const key = clean ? clean.toLowerCase() : UNASSIGNED_KEY;
+    if (!groupMeta.has(key)) {
+      groupOrder.push(key);
+      groupMeta.set(key, {
+        key,
+        label: clean || 'ยังไม่ระบุทีม / ฝ่าย',
+        deptValue: clean,
+        color: clean ? (ag.department_color || deptColorMap.get(key) || '#7c3aed') : '#94a3b8',
+        total: 0,
+      });
+    }
+    groupMeta.get(key).total += 1;
+  }
+  // Keep Unassigned at the end
+  const sortedGroupKeys = groupOrder.filter((k) => k !== UNASSIGNED_KEY);
+  if (groupMeta.has(UNASSIGNED_KEY)) sortedGroupKeys.push(UNASSIGNED_KEY);
+
+  // Reset team filter if active team no longer exists
+  if (state.agTeamFilter !== 'all' && !groupMeta.has(state.agTeamFilter)) {
+    state.agTeamFilter = 'all';
   }
 
-  const chMap = new Map(state.channels.map((c) => [c.id, c]));
-  const nodes = state.agents.map((ag) => {
-    const row = document.createElement('div');
-    row.className = 'qr-manage-item';
+  // Render Team Filter Pills
+  if (els.agTeamFilterPills) {
+    const pills = [];
+    const allPill = document.createElement('button');
+    allPill.type = 'button';
+    allPill.className = `ch-filter-pill${state.agTeamFilter === 'all' ? ' active' : ''}`;
+    allPill.textContent = `ทั้งหมด (${allAgents.length})`;
+    allPill.addEventListener('click', () => {
+      state.agTeamFilter = 'all';
+      renderAgentsManagementList();
+    });
+    pills.push(allPill);
 
-    const av = document.createElement('div');
-    av.className = 'user-mini-avatar';
-    av.style.background = ag.avatar_color || '#2563eb';
-    av.textContent = (ag.display_name || '?').slice(0, 2);
-
-    const info = document.createElement('div');
-    info.className = 'qr-manage-info';
-
-    const head = document.createElement('div');
-    head.className = 'qr-manage-head';
-    const nameEl = document.createElement('strong');
-    nameEl.textContent = ag.display_name;
-    const roleTag = document.createElement('span');
-    roleTag.className = 'dept-chip';
-    const rankNum = getClientAgentRank(ag);
-    const tierPrefix = rankNum === 4 ? 'Tier 0 · ' : rankNum === 3 ? 'Tier 1 · ' : rankNum === 2 ? 'Tier 2 · ' : 'Tier 3 · ';
-    const displayRoleName = ag.is_super_admin ? 'เจ้าของระบบ' : (ag.role_name || (ag.role === 'agent' ? 'แอดมิน' : ag.role));
-    roleTag.textContent = `🛡 ${tierPrefix}${displayRoleName}`;
-    if (ag.role_color) {
-      roleTag.style.background = `color-mix(in srgb, ${ag.role_color} 14%, #ffffff)`;
-      roleTag.style.color = ag.role_color;
-      roleTag.style.borderColor = `color-mix(in srgb, ${ag.role_color} 38%, #ffffff)`;
+    for (const key of sortedGroupKeys) {
+      const gm = groupMeta.get(key);
+      if (!gm || gm.total === 0) continue;
+      const p = document.createElement('button');
+      p.type = 'button';
+      p.className = `ch-filter-pill${state.agTeamFilter === key ? ' active' : ''}`;
+      p.textContent = `${gm.label} (${gm.total})`;
+      p.addEventListener('click', () => {
+        state.agTeamFilter = key;
+        renderAgentsManagementList();
+      });
+      pills.push(p);
     }
-    const statusTag = document.createElement('span');
-    statusTag.className = `vch-status ${ag.is_active ? 'available' : 'claimed'}`;
-    statusTag.textContent = ag.is_active ? 'เปิดใช้งาน' : 'ระงับแล้ว';
-    head.append(nameEl, roleTag, statusTag);
-    if (ag.department) {
-      const deptTag = document.createElement('span');
-      deptTag.className = 'dept-chip';
-      deptTag.textContent = `🏢 ${ag.department}`;
-      if (ag.department_color) {
-        deptTag.style.background = `color-mix(in srgb, ${ag.department_color} 14%, #ffffff)`;
-        deptTag.style.color = ag.department_color;
-        deptTag.style.borderColor = `color-mix(in srgb, ${ag.department_color} 38%, #ffffff)`;
-      }
-      head.append(deptTag);
+    els.agTeamFilterPills.replaceChildren(...pills);
+  }
+
+  // Filter agents by selected team & search text
+  const q = (state.agSearch || '').trim().toLowerCase();
+  const filtered = allAgents.filter((ag) => {
+    const cleanDept = String(ag.department || '').trim();
+    const key = cleanDept ? cleanDept.toLowerCase() : UNASSIGNED_KEY;
+    if (state.agTeamFilter !== 'all' && key !== state.agTeamFilter) return false;
+    if (q) {
+      const hay = `${ag.display_name} ${ag.email} ${ag.role_name || ag.role} ${cleanDept} ${ag.full_name || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
     }
-    if (ag.totp_enabled) {
-      const totpTag = document.createElement('span');
-      totpTag.className = 'totp-status-pill on';
-      totpTag.textContent = '🛡 2FA';
-      head.append(totpTag);
-    }
-
-    const sub = document.createElement('div');
-    sub.className = 'qr-manage-text';
-    sub.textContent = `${ag.email}${ag.last_login_at ? ` · เข้าระบบล่าสุด ${formatTime(ag.last_login_at)}` : ''}`;
-
-    const perms = document.createElement('div');
-    perms.className = 'agent-perm-pills';
-    if (hasUserPerm(ag, 'can_see_all_channels')) {
-      const p = document.createElement('span');
-      p.className = 'qr-shop-tag';
-      p.textContent = 'เข้าถึงทุกร้านค้า (Full Access)';
-      perms.append(p);
-    } else if ((ag.channel_ids || []).length === 0) {
-      const p = document.createElement('span');
-      p.className = 'qr-global-tag';
-      p.textContent = 'ยังไม่กำหนดสิทธิ์ร้านค้า';
-      perms.append(p);
-    } else {
-      for (const cid of ag.channel_ids) {
-        const ch = chMap.get(cid);
-        if (!ch) continue;
-        const p = document.createElement('span');
-        p.className = `channel-pill ${ch.platform}`;
-        p.textContent = `${ch.platform === 'line' ? 'LINE' : 'FB'} ${ch.shop_code}`;
-        perms.append(p);
-      }
-    }
-
-    info.append(head, sub);
-
-    // Personal info (Full Name & Birth Date) is strictly visible to Tier 1 Super Admin only
-    if (state.currentUser?.is_super_admin && (ag.full_name || ag.birth_date)) {
-      const privLine = document.createElement('div');
-      privLine.className = 'agent-private-line';
-      if (ag.full_name) {
-        const fnSpan = document.createElement('span');
-        fnSpan.textContent = `👤 ${ag.full_name}`;
-        privLine.append(fnSpan);
-      }
-      if (ag.birth_date) {
-        const bInfo = formatBirthdayInfo(ag.birth_date);
-        if (bInfo) {
-          const dobSpan = document.createElement('span');
-          dobSpan.textContent = `🎂 ${bInfo.label}`;
-          privLine.append(dobSpan);
-          if (bInfo.isToday) {
-            const pill = document.createElement('span');
-            pill.className = 'bday-pill today';
-            pill.textContent = '🎉 วันเกิดวันนี้! Happy Birthday';
-            privLine.append(pill);
-          } else if (bInfo.daysUntil > 0 && bInfo.daysUntil <= 7) {
-            const pill = document.createElement('span');
-            pill.className = 'bday-pill';
-            pill.textContent = `🎂 อีก ${bInfo.daysUntil} วันถึงวันเกิด`;
-            privLine.append(pill);
-          }
-        }
-      }
-      info.append(privLine);
-    }
-
-    info.append(perms);
-
-    const actions = document.createElement('div');
-    actions.className = 'qr-manage-actions';
-
-    const actorRank = getClientAgentRank(state.currentUser);
-    const targetRank = getClientAgentRank(ag);
-    const isProtectedHigher =
-      (Boolean(ag.is_super_admin) && !state.currentUser?.is_super_admin)
-      || targetRank > actorRank;
-
-    if (isProtectedHigher) {
-      const lockBadge = document.createElement('span');
-      lockBadge.className = 'perm-pill';
-      lockBadge.textContent = ag.is_super_admin
-        ? '🔒 Tier 0 เจ้าของระบบ'
-        : '🔒 บัญชีระดับสูงกว่า';
-      lockBadge.title = 'บัญชีที่มีระดับสิทธิ์สูงกว่าไม่สามารถถูกแก้ไข เตะออก หรือระงับได้';
-      actions.append(lockBadge);
-    } else {
-      const editBtn = document.createElement('button');
-      editBtn.type = 'button';
-      editBtn.className = 'btn btn-secondary compact';
-      editBtn.textContent = 'แก้ไขสิทธิ์';
-      editBtn.addEventListener('click', () => openAgentEditor(ag));
-      actions.append(editBtn);
-
-      if (ag.totp_enabled && ag.id !== state.currentUser?.id) {
-        const reset2faBtn = document.createElement('button');
-        reset2faBtn.type = 'button';
-        reset2faBtn.className = 'btn btn-secondary compact';
-        reset2faBtn.textContent = 'ปลดล็อก 2FA';
-        reset2faBtn.title = 'รีเซ็ต 2FA กรณีแอดมินทำมือถือหาย';
-        reset2faBtn.addEventListener('click', async () => {
-          if (!window.confirm(`ยืนยันปลดล็อก 2FA ให้ ${ag.display_name} ใช่หรือไม่?`)) return;
-          try {
-            await api(`/api/agents/${ag.id}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ resetTotp: true }),
-            });
-            await loadAgentsManagementList();
-            showToast(`ปลดล็อก 2FA ให้ ${ag.display_name} เรียบร้อยแล้ว`);
-          } catch (err) {
-            showToast(`ปลดล็อก 2FA ไม่สำเร็จ: ${err.message}`);
-          }
-        });
-        actions.append(reset2faBtn);
-      }
-
-      if (ag.id !== state.currentUser?.id) {
-        const kickBtn = document.createElement('button');
-        kickBtn.type = 'button';
-        kickBtn.className = 'btn btn-secondary compact';
-        kickBtn.textContent = '🚪 เตะออก';
-        kickBtn.title = 'บังคับออกจากระบบทุกเครื่องทันที';
-        kickBtn.addEventListener('click', async () => {
-          if (!window.confirm(`บังคับออกจากระบบบัญชี "${ag.display_name}" ทุกเครื่องทันทีใช่หรือไม่?`)) return;
-          try {
-            await api(`/api/agents/${ag.id}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ forceLogout: true }),
-            });
-            showToast(`บังคับออกจากระบบบัญชี ${ag.display_name} เรียบร้อยแล้ว`);
-          } catch (err) {
-            showToast(`ทำรายการไม่สำเร็จ: ${err.message}`);
-          }
-        });
-        actions.append(kickBtn);
-
-        const toggleBtn = document.createElement('button');
-        toggleBtn.type = 'button';
-        toggleBtn.className = ag.is_active ? 'btn btn-danger compact' : 'btn btn-voucher compact';
-        toggleBtn.textContent = ag.is_active ? 'ระงับ' : 'เปิดใช้';
-        toggleBtn.addEventListener('click', async () => {
-          try {
-            await api(`/api/agents/${ag.id}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ isActive: !ag.is_active }),
-            });
-            await loadAgentsManagementList();
-            showToast(ag.is_active ? `ระงับบัญชี ${ag.display_name} แล้ว` : `เปิดใช้งาน ${ag.display_name} แล้ว`);
-          } catch (err) {
-            showToast(err.message);
-          }
-        });
-        actions.append(toggleBtn);
-      }
-    }
-
-    row.append(av, info, actions);
-    return row;
+    return true;
   });
 
-  els.agentsListContainer.replaceChildren(...nodes);
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'ch-table-card';
+    const inner = document.createElement('div');
+    inner.className = 'ch-empty-state';
+    inner.textContent = allAgents.length === 0
+      ? 'ยังไม่มีบัญชีทีมงานในองค์กรนี้'
+      : 'ไม่พบรายชื่อที่ตรงกับทีมหรือคำค้นหา';
+    empty.appendChild(inner);
+    els.agentsListContainer.replaceChildren(empty);
+    return;
+  }
+
+  // Group filtered members into their team buckets & sort cleanly by Tier Rank -> Name
+  const grouped = new Map();
+  for (const ag of filtered) {
+    const cleanDept = String(ag.department || '').trim();
+    const key = cleanDept ? cleanDept.toLowerCase() : UNASSIGNED_KEY;
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(ag);
+  }
+
+  const actorRank = getClientAgentRank(state.currentUser);
+  const sectionNodes = [];
+
+  for (const key of sortedGroupKeys) {
+    const members = grouped.get(key);
+    if (!members || members.length === 0) continue;
+    const gm = groupMeta.get(key);
+
+    members.sort((a, b) => {
+      const rankDiff = getClientAgentRank(b) - getClientAgentRank(a);
+      if (rankDiff !== 0) return rankDiff;
+      return String(a.display_name || '').localeCompare(String(b.display_name || ''), 'th');
+    });
+
+    const card = document.createElement('section');
+    const isCollapsed = state.collapsedAgentTeams?.has(key) && state.agTeamFilter === 'all' && !q;
+    card.className = `ag-team-group${isCollapsed ? ' collapsed' : ''}`;
+
+    const header = document.createElement('div');
+    header.className = 'ag-team-header';
+
+    const hLeft = document.createElement('div');
+    hLeft.className = 'ag-team-header-left';
+    const dot = document.createElement('span');
+    dot.className = 'ag-team-dot';
+    dot.style.background = gm.color;
+    const title = document.createElement('span');
+    title.className = 'ag-team-title';
+    title.textContent = gm.label;
+    const countPill = document.createElement('span');
+    countPill.className = 'ag-team-count';
+    countPill.textContent = `${members.length} คน`;
+    hLeft.append(dot, title, countPill);
+
+    const hRight = document.createElement('div');
+    hRight.className = 'ag-team-header-right';
+    if (gm.deptValue) {
+      const quickAddBtn = document.createElement('button');
+      quickAddBtn.type = 'button';
+      quickAddBtn.className = 'ag-team-add-btn';
+      quickAddBtn.textContent = '+ เพิ่มเข้าทีมนี้';
+      quickAddBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openAgentEditor(null, gm.deptValue);
+      });
+      hRight.append(quickAddBtn);
+    }
+
+    const ns = 'http://www.w3.org/2000/svg';
+    const chev = document.createElementNS(ns, 'svg');
+    chev.setAttribute('class', 'ag-team-chevron');
+    chev.setAttribute('width', '15');
+    chev.setAttribute('height', '15');
+    chev.setAttribute('viewBox', '0 0 16 16');
+    chev.setAttribute('fill', 'none');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M4 6L8 10L12 6');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.7');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    chev.appendChild(path);
+    hRight.append(chev);
+
+    header.append(hLeft, hRight);
+    header.addEventListener('click', () => {
+      const willCollapse = !card.classList.contains('collapsed');
+      card.classList.toggle('collapsed', willCollapse);
+      if (willCollapse) state.collapsedAgentTeams.add(key);
+      else state.collapsedAgentTeams.delete(key);
+    });
+
+    const body = document.createElement('div');
+    body.className = 'ag-team-body';
+
+    for (const ag of members) {
+      const row = document.createElement('div');
+      row.className = `ag-member-row${ag.is_active ? '' : ' is-suspended'}`;
+
+      const left = document.createElement('div');
+      left.className = 'ag-member-left';
+
+      const av = document.createElement('div');
+      av.className = 'user-mini-avatar';
+      av.style.background = ag.avatar_color || '#2563eb';
+      av.textContent = (ag.display_name || '?').slice(0, 2);
+
+      const info = document.createElement('div');
+      info.className = 'ag-member-info';
+
+      const head = document.createElement('div');
+      head.className = 'ag-member-head';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'ag-member-name';
+      nameEl.textContent = ag.display_name;
+
+      const roleTag = document.createElement('span');
+      roleTag.className = 'dept-chip';
+      const rankNum = getClientAgentRank(ag);
+      const tierPrefix = rankNum === 4 ? 'Tier 0 · ' : rankNum === 3 ? 'Tier 1 · ' : rankNum === 2 ? 'Tier 2 · ' : 'Tier 3 · ';
+      const displayRoleName = ag.is_super_admin ? 'เจ้าของระบบ' : (ag.role_name || (ag.role === 'agent' ? 'แอดมิน' : ag.role));
+      roleTag.textContent = `${tierPrefix}${displayRoleName}`;
+      if (ag.role_color) {
+        roleTag.style.background = `color-mix(in srgb, ${ag.role_color} 13%, #ffffff)`;
+        roleTag.style.color = ag.role_color;
+        roleTag.style.borderColor = `color-mix(in srgb, ${ag.role_color} 35%, #ffffff)`;
+      }
+
+      head.append(nameEl, roleTag);
+
+      if (!ag.is_active) {
+        const suspTag = document.createElement('span');
+        suspTag.className = 'vch-status claimed';
+        suspTag.textContent = 'ระงับแล้ว';
+        head.append(suspTag);
+      }
+      if (ag.totp_enabled) {
+        const totpTag = document.createElement('span');
+        totpTag.className = 'totp-status-pill on';
+        totpTag.textContent = '🛡 2FA';
+        head.append(totpTag);
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'ag-member-meta';
+      const shopScopeText = hasUserPerm(ag, 'can_see_all_channels')
+        ? 'เห็นทุกร้าน'
+        : (ag.channel_ids || []).length === 0
+          ? 'ยังไม่กำหนดร้าน'
+          : `${(ag.channel_ids || []).length} ร้าน`;
+      const loginText = ag.last_login_at ? ` · ล่าสุด ${formatTime(ag.last_login_at)}` : '';
+      const metaText = document.createElement('span');
+      metaText.textContent = `${ag.email} · ${shopScopeText}${loginText}`;
+      meta.append(metaText);
+
+      if (!hasUserPerm(ag, 'can_see_all_channels') && (ag.channel_ids || []).length > 0) {
+        for (const cid of ag.channel_ids) {
+          const ch = chMap.get(cid);
+          if (!ch) continue;
+          const p = document.createElement('span');
+          p.className = `channel-pill ${ch.platform}`;
+          p.textContent = `${ch.platform === 'line' ? 'LINE' : 'FB'} ${ch.shop_code}`;
+          meta.append(p);
+        }
+      }
+
+      info.append(head, meta);
+
+      // Personal info (Full Name & Birth Date) strictly visible to Tier 0 Super Admin only
+      if (state.currentUser?.is_super_admin && (ag.full_name || ag.birth_date)) {
+        const privLine = document.createElement('div');
+        privLine.className = 'agent-private-line';
+        if (ag.full_name) {
+          const fnSpan = document.createElement('span');
+          fnSpan.textContent = `👤 ${ag.full_name}`;
+          privLine.append(fnSpan);
+        }
+        if (ag.birth_date) {
+          const bInfo = formatBirthdayInfo(ag.birth_date);
+          if (bInfo) {
+            const dobSpan = document.createElement('span');
+            dobSpan.textContent = `🎂 ${bInfo.label}`;
+            privLine.append(dobSpan);
+            if (bInfo.isToday) {
+              const pill = document.createElement('span');
+              pill.className = 'bday-pill today';
+              pill.textContent = '🎉 วันเกิดวันนี้! Happy Birthday';
+              privLine.append(pill);
+            } else if (bInfo.daysUntil > 0 && bInfo.daysUntil <= 7) {
+              const pill = document.createElement('span');
+              pill.className = 'bday-pill';
+              pill.textContent = `🎂 อีก ${bInfo.daysUntil} วันถึงวันเกิด`;
+              privLine.append(pill);
+            }
+          }
+        }
+        info.append(privLine);
+      }
+
+      left.append(av, info);
+
+      const actions = document.createElement('div');
+      actions.className = 'ag-member-actions';
+
+      const targetRank = getClientAgentRank(ag);
+      const isProtectedHigher =
+        (Boolean(ag.is_super_admin) && !state.currentUser?.is_super_admin)
+        || targetRank > actorRank;
+
+      if (isProtectedHigher) {
+        const lockBadge = document.createElement('span');
+        lockBadge.className = 'perm-pill';
+        lockBadge.textContent = ag.is_super_admin
+          ? '🔒 Tier 0 เจ้าของระบบ'
+          : '🔒 บัญชีระดับสูงกว่า';
+        lockBadge.title = 'บัญชีที่มีระดับสิทธิ์สูงกว่าไม่สามารถถูกแก้ไข เตะออก หรือระงับได้';
+        actions.append(lockBadge);
+      } else {
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'ch-ghost-btn edit';
+        editBtn.textContent = 'แก้ไข';
+        editBtn.addEventListener('click', () => openAgentEditor(ag));
+        actions.append(editBtn);
+
+        if (ag.totp_enabled && ag.id !== state.currentUser?.id) {
+          const reset2faBtn = document.createElement('button');
+          reset2faBtn.type = 'button';
+          reset2faBtn.className = 'ch-ghost-btn';
+          reset2faBtn.textContent = 'ปลด 2FA';
+          reset2faBtn.title = 'รีเซ็ต 2FA กรณีแอดมินทำมือถือหาย';
+          reset2faBtn.addEventListener('click', async () => {
+            if (!window.confirm(`ยืนยันปลดล็อก 2FA ให้ ${ag.display_name} ใช่หรือไม่?`)) return;
+            try {
+              await api(`/api/agents/${ag.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ resetTotp: true }),
+              });
+              await loadAgentsManagementList();
+              showToast(`ปลดล็อก 2FA ให้ ${ag.display_name} เรียบร้อยแล้ว`);
+            } catch (err) {
+              showToast(`ปลดล็อก 2FA ไม่สำเร็จ: ${err.message}`);
+            }
+          });
+          actions.append(reset2faBtn);
+        }
+
+        if (ag.id !== state.currentUser?.id) {
+          const kickBtn = document.createElement('button');
+          kickBtn.type = 'button';
+          kickBtn.className = 'ch-ghost-btn';
+          kickBtn.textContent = '🚪 เตะออก';
+          kickBtn.title = 'บังคับออกจากระบบทุกเครื่องทันที';
+          kickBtn.addEventListener('click', async () => {
+            if (!window.confirm(`บังคับออกจากระบบบัญชี "${ag.display_name}" ทุกเครื่องทันทีใช่หรือไม่?`)) return;
+            try {
+              await api(`/api/agents/${ag.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ forceLogout: true }),
+              });
+              showToast(`บังคับออกจากระบบบัญชี ${ag.display_name} เรียบร้อยแล้ว`);
+            } catch (err) {
+              showToast(`ทำรายการไม่สำเร็จ: ${err.message}`);
+            }
+          });
+          actions.append(kickBtn);
+
+          const toggleBtn = document.createElement('button');
+          toggleBtn.type = 'button';
+          toggleBtn.className = ag.is_active ? 'ch-ghost-btn danger' : 'ch-ghost-btn copied';
+          toggleBtn.style.padding = '6px 9px';
+          toggleBtn.textContent = ag.is_active ? 'ระงับ' : 'เปิดใช้';
+          toggleBtn.addEventListener('click', async () => {
+            try {
+              await api(`/api/agents/${ag.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ isActive: !ag.is_active }),
+              });
+              await loadAgentsManagementList();
+              showToast(ag.is_active ? `ระงับบัญชี ${ag.display_name} แล้ว` : `เปิดใช้งาน ${ag.display_name} แล้ว`);
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+          actions.append(toggleBtn);
+        }
+      }
+
+      row.append(left, actions);
+      body.append(row);
+    }
+
+    card.append(header, body);
+    sectionNodes.push(card);
+  }
+
+  els.agentsListContainer.replaceChildren(...sectionNodes);
 }
 
 // -----------------------------------------------------------------------------
@@ -5223,6 +5414,10 @@ function bindEvents() {
     }
   });
   els.openNewAgentFormBtn.addEventListener('click', () => openAgentEditor(null));
+  els.agSearchInput?.addEventListener('input', () => {
+    state.agSearch = els.agSearchInput.value;
+    renderAgentsManagementList();
+  });
   els.cancelAgentEditorBtn.addEventListener('click', () => els.agentEditorForm.classList.add('hidden'));
   els.agRoleSelect.addEventListener('change', toggleAgentShopsVisibility);
 
