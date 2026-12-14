@@ -254,6 +254,7 @@ export function normalizeWorkspace(row) {
     session_ttl_hours: Math.max(1, Math.min(72, Number(row.session_ttl_hours ?? 15) || 15)),
     require_2fa_onboarding: row.require_2fa_onboarding === undefined || row.require_2fa_onboarding === null ? true : Boolean(row.require_2fa_onboarding),
     bundle_enter_enabled: Boolean(row.bundle_enter_enabled),
+    bundle_delay_sec: Math.max(0, Math.min(30, Number(row.bundle_delay_sec || 0) || 0)),
     is_active: isActive,
     is_expired: isExpired,
     expires_at: expiresAt,

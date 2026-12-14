@@ -3326,18 +3326,20 @@ test('Multi-Bubble 1-Coupon Reply (up to 5 bubbles) & LINE Quick Reply Buttons s
     assert.equal(agentMsgs.length, 3);
     assert.ok(agentMsgs.every((m) => m.delivery_method === 'line_reply'));
 
-    // 3. Verify per-organization Double-Enter Bundle feature toggle persists on workspace
+    // 3. Verify per-organization Smart Auto-Batch (10s) feature toggle persists on workspace
     const toggleOnRes = await liveApp.inject({
       method: 'PATCH',
       url: '/api/admin/workspaces/ws_default',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
-      body: { bundleEnterEnabled: true },
+      body: { bundleEnterEnabled: true, bundleDelaySec: 10 },
     });
     assert.equal(toggleOnRes.status, 200);
     assert.equal(toggleOnRes.json().workspace.bundle_enter_enabled, true);
+    assert.equal(toggleOnRes.json().workspace.bundle_delay_sec, 10);
 
     const bootAfter = await liveApp.inject({ method: 'GET', url: '/api/bootstrap', headers: { Cookie: cookie } });
     assert.equal(bootAfter.json().workspace.bundle_enter_enabled, true);
+    assert.equal(bootAfter.json().workspace.bundle_delay_sec, 10);
   } finally {
     await liveApp.close();
   }

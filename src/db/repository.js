@@ -203,6 +203,7 @@ export function createRepository(db, encryptionKey) {
       sessionTtlHours,
       require2faOnboarding,
       bundleEnterEnabled,
+      bundleDelaySec,
       ownerName,
       ownerEmail,
       isActive,
@@ -237,6 +238,10 @@ export function createRepository(db, encryptionKey) {
       }
       if (typeof bundleEnterEnabled === 'boolean') {
         db.prepare('UPDATE workspaces SET bundle_enter_enabled = ? WHERE id = ?').run(bundleEnterEnabled ? 1 : 0, id);
+      }
+      if (bundleDelaySec !== undefined && bundleDelaySec !== null && Number.isFinite(Number(bundleDelaySec))) {
+        const clampedSec = Math.max(0, Math.min(30, Math.round(Number(bundleDelaySec))));
+        db.prepare('UPDATE workspaces SET bundle_delay_sec = ? WHERE id = ?').run(clampedSec, id);
       }
       if (typeof isActive === 'boolean') {
         if (id === 'ws_default' && !isActive) {

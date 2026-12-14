@@ -260,6 +260,7 @@ const els = {
   replyForm: document.getElementById('replyForm'),
   pendingBundleBar: document.getElementById('pendingBundleBar'),
   pendingBundleTitle: document.getElementById('pendingBundleTitle'),
+  flushPendingBundleNowBtn: document.getElementById('flushPendingBundleNowBtn'),
   clearPendingBundleBtn: document.getElementById('clearPendingBundleBtn'),
   pendingBundleItems: document.getElementById('pendingBundleItems'),
   pendingQuickButtonsWrap: document.getElementById('pendingQuickButtonsWrap'),
@@ -502,7 +503,7 @@ const els = {
   editWsMaxAgents: document.getElementById('editWsMaxAgents'),
   editWsAiEnabled: document.getElementById('editWsAiEnabled'),
   editWsRequire2fa: document.getElementById('editWsRequire2fa'),
-  editWsBundleEnter: document.getElementById('editWsBundleEnter'),
+  editWsBundleMode: document.getElementById('editWsBundleMode'),
   editWsContactNotes: document.getElementById('editWsContactNotes'),
   cancelEditWsBtn: document.getElementById('cancelEditWsBtn'),
   saasCredsBanner: document.getElementById('saasCredsBanner'),
@@ -1013,19 +1014,153 @@ function countAtomicBubbles(items) {
   return n;
 }
 
+let bundleCountdownInterval = null;
+let bundleCountdownRemaining = 0;
+let bundleTargetConvId = null;
+
+function getOrgBundleConfig() {
+  const enabled = Boolean(state.workspace?.bundle_enter_enabled);
+  const delaySec = Math.max(0, Math.min(30, Number(state.workspace?.bundle_delay_sec || 0) || 0));
+  return {
+    enabled,
+    delaySec,
+    mode: !enabled ? 'off' : delaySec > 0 ? 'auto' : 'double_enter',
+  };
+}
+
 function isBundleEnterModeEnabled() {
-  return Boolean(state.workspace?.bundle_enter_enabled);
+  return getOrgBundleConfig().enabled;
+}
+
+function stopBundleCountdown() {
+  if (bundleCountdownInterval) {
+    clearInterval(bundleCountdownInterval);
+    bundleCountdownInterval = null;
+  }
+  bundleCountdownRemaining = 0;
+}
+
+function startOrResetBundleCountdown() {
+  const cfg = getOrgBundleConfig();
+  if (cfg.mode !== 'auto' || (state.pendingQueuedBubbles || []).length === 0) {
+    stopBundleCountdown();
+    return;
+  }
+  bundleCountdownRemaining = cfg.delaySec;
+  if (!bundleCountdownInterval) {
+    bundleCountdownInterval = setInterval(() => {
+      if ((state.pendingQueuedBubbles || []).length === 0) {
+        stopBundleCountdown();
+        renderPendingBundleBar();
+        return;
+      }
+      // Pause countdown while admin is actively typing the next bubble
+      if (els.replyInput && els.replyInput.value.trim().length > 0) {
+        bundleCountdownRemaining = cfg.delaySec;
+        renderPendingBundleBar();
+        return;
+      }
+      bundleCountdownRemaining -= 1;
+      if (bundleCountdownRemaining <= 0) {
+        stopBundleCountdown();
+        flushPendingBundleNow({ includeComposer: false });
+      } else {
+        renderPendingBundleBar();
+      }
+    }, 1000);
+  }
+}
+
+async function flushPendingBundleNow({ includeComposer = true, targetConvId = null } = {}) {
+  stopBundleCountdown();
+  const convId = targetConvId || bundleTargetConvId || state.activeConversationId;
+  if (!convId) return;
+
+  const text = includeComposer ? els.replyInput.value.trim() : '';
+  const pendingImg = includeComposer ? state.pendingImage : null;
+  const queuedBubbles = [...(state.pendingQueuedBubbles || [])];
+  const quickButtons = [...(state.pendingQuickButtons || [])];
+  if (!text && !pendingImg && queuedBubbles.length === 0) return;
+
+  const allBubbles = [...queuedBubbles];
+  if (text || pendingImg) {
+    allBubbles.push({ text, mediaUrl: pendingImg ? pendingImg.url : null });
+  }
+  const useBundle = queuedBubbles.length > 0 || quickButtons.length > 0;
+
+  // Clear queue atomically before async network call
+  if (includeComposer) {
+    els.replyInput.value = '';
+    state.pendingImage = null;
+    renderPendingImage();
+  }
+  state.pendingQueuedBubbles = [];
+  state.pendingQuickButtons = [];
+  bundleTargetConvId = null;
+  renderPendingBundleBar();
+  hideSlashMenu();
+  clearTimeout(typingIdleTimer);
+  reportPresence({ conversationId: convId, isTyping: false });
+
+  try {
+    await api(`/api/conversations/${convId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(
+        useBundle
+          ? {
+              text,
+              agentId: state.currentAgentId,
+              bubbles: allBubbles,
+              quickReplyButtons: quickButtons,
+            }
+          : {
+              text,
+              agentId: state.currentAgentId,
+              messageType: pendingImg ? 'image' : 'text',
+              mediaUrl: pendingImg ? pendingImg.url : null,
+            }
+      ),
+    });
+    await loadConversations();
+    showToast(
+      allBubbles.length > 1
+        ? `ส่งครบ ${allBubbles.length} บอลลูนใน 1 คูปองฟรีเรียบร้อย! 🎉`
+        : 'ส่งข้อความสำเร็จ — ย้ายไปกล่อง "ตอบแล้ว"'
+    );
+  } catch (err) {
+    // Restore into active composer if still on the same conversation
+    if (state.activeConversationId === convId) {
+      if (includeComposer) {
+        els.replyInput.value = text;
+        state.pendingImage = pendingImg;
+        renderPendingImage();
+      }
+      state.pendingQueuedBubbles = queuedBubbles;
+      state.pendingQuickButtons = quickButtons;
+      bundleTargetConvId = convId;
+      renderPendingBundleBar();
+    }
+    showToast(`ส่งไม่สำเร็จ: ${err.message}`);
+  }
 }
 
 function syncComposerBundleModeUI() {
-  const bundleOn = isBundleEnterModeEnabled();
+  const cfg = getOrgBundleConfig();
   const queued = state.pendingQueuedBubbles || [];
   const queuedAtomic = countAtomicBubbles(queued);
   const currentAtomic = (state.pendingImage?.url ? 1 : 0) + (els.replyInput?.value.trim() ? 1 : 0);
   const totalAtomic = Math.min(5, queuedAtomic + currentAtomic);
 
+  if (els.flushPendingBundleNowBtn) {
+    els.flushPendingBundleNowBtn.classList.toggle('hidden', queued.length === 0);
+  }
+
   if (els.replyInput) {
-    if (bundleOn) {
+    if (cfg.mode === 'auto') {
+      els.replyInput.placeholder = queued.length > 0
+        ? `พิมพ์บอลลูนถัดไปเพื่อมัดรวมฟรี (หรือกด Enter / ส่งทันที) — กำลังส่งใน ${bundleCountdownRemaining || cfg.delaySec} วิ`
+        : `พิมพ์ข้อความตามปกติ (โหมดมัดรวมอัตโนมัติ ${cfg.delaySec} วิ · สูงสุด 5 บอลลูนใน 1 คูปองฟรี)`;
+    } else if (cfg.mode === 'double_enter') {
       els.replyInput.placeholder = queued.length > 0
         ? `พิมพ์บอลลูนถัดไป หรือกด Enter อีกครั้งเพื่อส่งทั้ง ${queuedAtomic} บอลลูนทันที 🚀`
         : 'พิมพ์ข้อความ... (กด Enter เพิ่มบอลลูน · กด Enter 2 ทีเพื่อส่งฟรี · Shift+Enter ขึ้นบรรทัดใหม่)';
@@ -1045,6 +1180,7 @@ function renderPendingBundleBar() {
   const queued = state.pendingQueuedBubbles || [];
   const qbs = state.pendingQuickButtons || [];
   if (queued.length === 0 && qbs.length === 0) {
+    stopBundleCountdown();
     els.pendingBundleBar.classList.add('hidden');
     els.pendingBundleItems?.replaceChildren();
     els.pendingQuickButtonsWrap?.classList.add('hidden');
@@ -1054,15 +1190,23 @@ function renderPendingBundleBar() {
   }
 
   els.pendingBundleBar.classList.remove('hidden');
+  const cfg = getOrgBundleConfig();
   const currentAtomic = (state.pendingImage?.url ? 1 : 0) + (els.replyInput?.value.trim() ? 1 : 0);
   const queuedAtomic = countAtomicBubbles(queued);
   const totalAtomic = Math.min(5, queuedAtomic + currentAtomic);
   if (els.pendingBundleTitle) {
-    els.pendingBundleTitle.textContent = queued.length > 0
-      ? (isBundleEnterModeEnabled()
-          ? `📦 มัดรวมส่งฟรี (${totalAtomic || queuedAtomic}/5 บอลลูน · กด Enter ตอนช่องว่างเพื่อส่งทั้งหมด 🚀)`
-          : `📦 มัดรวมส่งใน 1 คูปองฟรี (${totalAtomic || queuedAtomic}/5 บอลลูน — พิมพ์เพิ่มด้านล่างแล้วกดส่งทีเดียว)`)
-      : `⚡ แนบปุ่มให้ลูกค้ากดท้ายข้อความ (${qbs.length} ปุ่ม — ลูกค้ากดแล้วได้คูปองตอบฟรีใหม่ทันที)`;
+    if (queued.length > 0 && cfg.mode === 'auto') {
+      const typingPause = els.replyInput && els.replyInput.value.trim().length > 0;
+      els.pendingBundleTitle.textContent = typingPause
+        ? `📦 รอมัดรวมฟรี (${totalAtomic || queuedAtomic}/5 บอลลูน · หยุดนับเวลาขณะกำลังพิมพ์...)`
+        : `⏳ กำลังส่งรวมฟรีใน ${bundleCountdownRemaining || cfg.delaySec} วิ... (${queuedAtomic}/5 บอลลูน)`;
+    } else if (queued.length > 0) {
+      els.pendingBundleTitle.textContent = cfg.mode === 'double_enter'
+        ? `📦 มัดรวมส่งฟรี (${totalAtomic || queuedAtomic}/5 บอลลูน · กด Enter ตอนช่องว่างเพื่อส่งทั้งหมด 🚀)`
+        : `📦 มัดรวมส่งใน 1 คูปองฟรี (${totalAtomic || queuedAtomic}/5 บอลลูน — พิมพ์เพิ่มด้านล่างแล้วกดส่งทีเดียว)`;
+    } else {
+      els.pendingBundleTitle.textContent = `⚡ แนบปุ่มให้ลูกค้ากดท้ายข้อความ (${qbs.length} ปุ่ม — ลูกค้ากดแล้วได้คูปองตอบฟรีใหม่ทันที)`;
+    }
   }
 
   if (els.pendingBundleItems) {
@@ -3786,7 +3930,12 @@ function openWorkspaceEditor(ws) {
   els.editWsMaxAgents.value = String(ws.max_agents ?? 5);
   els.editWsAiEnabled.checked = Boolean(ws.ai_enabled);
   if (els.editWsRequire2fa) els.editWsRequire2fa.checked = ws.require_2fa_onboarding !== false;
-  if (els.editWsBundleEnter) els.editWsBundleEnter.checked = Boolean(ws.bundle_enter_enabled);
+  if (els.editWsBundleMode) {
+    if (!ws.bundle_enter_enabled) els.editWsBundleMode.value = 'off';
+    else if (Number(ws.bundle_delay_sec || 0) >= 10) els.editWsBundleMode.value = 'auto_10';
+    else if (Number(ws.bundle_delay_sec || 0) > 0) els.editWsBundleMode.value = 'auto_5';
+    else els.editWsBundleMode.value = 'double_enter';
+  }
   els.editWsContactNotes.value = ws.contact_notes || '';
   els.editWorkspaceForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -3824,7 +3973,9 @@ function renderSaasAdminOverview(data) {
     if (ws.bundle_enter_enabled) {
       const bTag = document.createElement('span');
       bTag.className = 'vch-status available';
-      bTag.textContent = '📦 มัดรวมบอลลูน';
+      bTag.textContent = Number(ws.bundle_delay_sec || 0) > 0
+        ? `⚡ มัดรวมอัตโนมัติ ${ws.bundle_delay_sec} วิ`
+        : '📦 มัดรวม Enter 2 ที';
       head.append(bTag);
     }
     head.append(stTag);
@@ -5109,13 +5260,25 @@ function closeActiveConversation() {
 }
 
 async function selectConversation(conversationId) {
+  // If Auto-Batch countdown has queued bubbles for the previous chat, flush them safely before switching!
+  if (
+    state.activeConversationId &&
+    state.activeConversationId !== conversationId &&
+    getOrgBundleConfig().mode === 'auto' &&
+    (state.pendingQueuedBubbles || []).length > 0
+  ) {
+    flushPendingBundleNow({ includeComposer: false, targetConvId: bundleTargetConvId || state.activeConversationId });
+  } else {
+    stopBundleCountdown();
+    state.pendingQueuedBubbles = [];
+    state.pendingQuickButtons = [];
+    bundleTargetConvId = null;
+    renderPendingBundleBar();
+  }
   state.activeConversationId = conversationId;
   state.forceScrollBottom = true;
   state.pendingImage = null;
-  state.pendingQueuedBubbles = [];
-  state.pendingQuickButtons = [];
   renderPendingImage();
-  renderPendingBundleBar();
   hideSlashMenu();
   els.jumpNewMsgBtn.classList.add('hidden');
   renderConversations();
@@ -7994,28 +8157,31 @@ function bindEvents() {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (e.isComposing) return;
-      if (isBundleEnterModeEnabled()) {
+      const cfg = getOrgBundleConfig();
+      if (cfg.enabled) {
         const text = els.replyInput.value.trim();
         const imgUrl = state.pendingImage?.url || null;
         const hasCurrent = Boolean(text || imgUrl);
         const queuedCount = countAtomicBubbles(state.pendingQueuedBubbles);
 
-        // 1) Empty input + queued bubbles -> 2nd Enter SENDS ALL AT ONCE in 1 free Reply!
+        // 1) Empty input + queued bubbles -> send all immediately!
         if (!hasCurrent && queuedCount > 0) {
-          els.replyForm.requestSubmit();
+          flushPendingBundleNow({ includeComposer: false });
           return;
         }
-        // 2) Input has content -> queue into bundle (or auto-send immediately if hitting LINE's 5-bubble max)
+        // 2) Input has content -> queue into bundle (auto-send immediately if hitting LINE's 5-bubble cap)
         if (hasCurrent) {
           const addingCount = (imgUrl ? 1 : 0) + (text ? 1 : 0);
           if (queuedCount + addingCount >= 5) {
-            els.replyForm.requestSubmit();
+            flushPendingBundleNow({ includeComposer: true });
             return;
           }
           state.pendingQueuedBubbles.push({ text, mediaUrl: imgUrl });
+          bundleTargetConvId = state.activeConversationId;
           els.replyInput.value = '';
           state.pendingImage = null;
           renderPendingImage();
+          startOrResetBundleCountdown();
           renderPendingBundleBar();
           return;
         }
@@ -8048,10 +8214,16 @@ function bindEvents() {
     els.replyInput?.focus();
     showToast(`เพิ่มเข้าชุดส่งฟรีแล้ว (${countAtomicBubbles(state.pendingQueuedBubbles)}/5 บอลลูน) — พิมพ์บอลลูนถัดไปหรือกดส่งได้เลย!`);
   });
+  els.flushPendingBundleNowBtn?.addEventListener('click', () => {
+    flushPendingBundleNow({ includeComposer: true });
+  });
   els.clearPendingBundleBtn?.addEventListener('click', () => {
+    stopBundleCountdown();
     state.pendingQueuedBubbles = [];
     state.pendingQuickButtons = [];
+    bundleTargetConvId = null;
     renderPendingBundleBar();
+    showToast('ยกเลิกคิวส่งข้อความแล้ว');
   });
   els.addQrExtraBubbleBtn?.addEventListener('click', () => {
     if (state.qrModalExtraBubbles.length >= 4) {
@@ -8067,62 +8239,7 @@ function bindEvents() {
   els.replyForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!state.activeConversationId) return;
-    const text = els.replyInput.value.trim();
-    const pendingImg = state.pendingImage;
-    const queuedBubbles = [...(state.pendingQueuedBubbles || [])];
-    const quickButtons = [...(state.pendingQuickButtons || [])];
-    if (!text && !pendingImg && queuedBubbles.length === 0) return;
-
-    const allBubbles = [...queuedBubbles];
-    if (text || pendingImg) {
-      allBubbles.push({ text, mediaUrl: pendingImg ? pendingImg.url : null });
-    }
-    const useBundle = queuedBubbles.length > 0 || quickButtons.length > 0;
-
-    try {
-      els.replyInput.value = '';
-      state.pendingImage = null;
-      state.pendingQueuedBubbles = [];
-      state.pendingQuickButtons = [];
-      renderPendingImage();
-      renderPendingBundleBar();
-      hideSlashMenu();
-      clearTimeout(typingIdleTimer);
-      reportPresence({ conversationId: state.activeConversationId, isTyping: false });
-
-      await api(`/api/conversations/${state.activeConversationId}/messages`, {
-        method: 'POST',
-        body: JSON.stringify(
-          useBundle
-            ? {
-                text,
-                agentId: state.currentAgentId,
-                bubbles: allBubbles,
-                quickReplyButtons: quickButtons,
-              }
-            : {
-                text,
-                agentId: state.currentAgentId,
-                messageType: pendingImg ? 'image' : 'text',
-                mediaUrl: pendingImg ? pendingImg.url : null,
-              }
-        ),
-      });
-      await loadConversations();
-      showToast(
-        allBubbles.length > 1
-          ? `ส่งครบ ${allBubbles.length} บอลลูนในรอบเดียวเรียบร้อย! 🎉`
-          : 'ส่งข้อความสำเร็จ — ย้ายไปกล่อง "ตอบแล้ว"'
-      );
-    } catch (err) {
-      els.replyInput.value = text;
-      state.pendingImage = pendingImg;
-      state.pendingQueuedBubbles = queuedBubbles;
-      state.pendingQuickButtons = quickButtons;
-      renderPendingImage();
-      renderPendingBundleBar();
-      showToast(`ส่งไม่สำเร็จ: ${err.message}`);
-    }
+    await flushPendingBundleNow({ includeComposer: true });
   });
 
   // Tags & Notes
@@ -8834,7 +8951,10 @@ function bindEvents() {
           sessionTtlHours: Number(els.editWsSessionHours?.value || 15),
           aiEnabled: els.editWsAiEnabled.checked,
           require2faOnboarding: els.editWsRequire2fa ? els.editWsRequire2fa.checked : true,
-          bundleEnterEnabled: els.editWsBundleEnter ? els.editWsBundleEnter.checked : false,
+          bundleEnterEnabled: els.editWsBundleMode ? els.editWsBundleMode.value !== 'off' : false,
+          bundleDelaySec: els.editWsBundleMode
+            ? (els.editWsBundleMode.value === 'auto_10' ? 10 : els.editWsBundleMode.value === 'auto_5' ? 5 : 0)
+            : 0,
           expiresAt: els.editWsExpires.value ? `${els.editWsExpires.value}T23:59:59.000Z` : null,
           contactNotes: els.editWsContactNotes.value.trim(),
         }),

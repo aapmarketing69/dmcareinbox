@@ -585,7 +585,10 @@
           <div id="pendingBundleBar" class="pending-bundle-bar hidden" aria-live="polite">
             <div class="pending-bundle-head">
               <strong id="pendingBundleTitle">📦 มัดรวมส่งใน 1 คูปองฟรี</strong>
-              <button type="button" id="clearPendingBundleBtn" class="bulk-link-btn" style="color:#dc2626;">ล้างทั้งหมด</button>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <button type="button" id="flushPendingBundleNowBtn" class="btn btn-approve compact hidden">🚀 ส่งทันที</button>
+                <button type="button" id="clearPendingBundleBtn" class="bulk-link-btn" style="color:#dc2626;">ยกเลิกทั้งหมด</button>
+              </div>
             </div>
             <div id="pendingBundleItems" class="pending-bundle-items"></div>
             <div id="pendingQuickButtonsWrap" class="pending-qb-wrap hidden"></div>
@@ -1625,9 +1628,14 @@
               <input id="editWsRequire2fa" type="checkbox" checked />
               🛡 บังคับตั้งค่า 2FA ครั้งแรก
             </label>
-            <label style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:12px;cursor:pointer;" title="ฟีเจอร์พิเศษประหยัด LINE Push: กด Enter จะเพิ่มบอลลูนเข้าชุดส่งฟรี (สูงสุด 5 บอลลูน) กด Enter ครั้งที่ 2 ตอนช่องว่างเพื่อส่งทั้งหมดพร้อมกันใน 1 คูปองฟรี">
-              <input id="editWsBundleEnter" type="checkbox" />
-              📦 โหมดประหยัด Push (Enter = เพิ่มบอลลูน · Enter 2 ที = ส่ง)
+            <label style="display:flex;flex-direction:column;gap:4px;font-weight:600;font-size:12px;margin-top:4px;">
+              <span>📦 โหมดประหยัด LINE Push (มัดรวมสูงสุด 5 บอลลูน)</span>
+              <select id="editWsBundleMode" class="select-input compact">
+                <option value="off">ปิด — ส่งทันทีทุกครั้ง (ปกติ)</option>
+                <option value="auto_10">⚡ อัตโนมัติ รอมัดรวม 10 วินาที (แนะนำ · Professional)</option>
+                <option value="auto_5">⚡ อัตโนมัติ รอมัดรวม 5 วินาที</option>
+                <option value="double_enter">⌨️ กด Enter เพิ่มบอลลูน · กด Enter 2 ทีเพื่อส่ง</option>
+              </select>
             </label>
           </div>
         </div>
