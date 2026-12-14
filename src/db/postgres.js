@@ -1526,32 +1526,25 @@ export function createPgRepository(pool, encryptionKey) {
     },
 
     async upsertCustomer({ channelId, externalUserId, displayName, avatarUrl = null }) {
-      const res = await pool.query(
-        'SELECT * FROM customers WHERE channel_id = $1 AND external_user_id = $2',
-        [channelId, String(externalUserId)]
-      );
-      const existing = res.rows[0];
-      if (existing) {
-        if (displayName && existing.display_name.startsWith('ลูกค้า ')) {
-          await pool.query('UPDATE customers SET display_name = $1 WHERE id = $2', [displayName, existing.id]);
-          existing.display_name = displayName;
-        }
-        if (avatarUrl && !existing.avatar_url) {
-          await pool.query('UPDATE customers SET avatar_url = $1 WHERE id = $2', [avatarUrl, existing.id]);
-          existing.avatar_url = avatarUrl;
-        }
-        return normalizeCustomer(existing);
-      }
-
+      const extId = String(externalUserId);
       const id = `cust_${crypto.randomBytes(6).toString('hex')}`;
-      const fallbackName = displayName || `ลูกค้า ${String(externalUserId).slice(-6)}`;
-      await pool.query(
+      const fallbackName = displayName || `ลูกค้า ${extId.slice(-6)}`;
+      const res = await pool.query(
         `INSERT INTO customers (id, channel_id, external_user_id, display_name, avatar_url, tags, notes, created_at)
-         VALUES ($1, $2, $3, $4, $5, '[]', '', $6)`,
-        [id, channelId, String(externalUserId), fallbackName, avatarUrl, new Date().toISOString()]
+         VALUES ($1, $2, $3, $4, $5, '[]', '', $6)
+         ON CONFLICT (channel_id, external_user_id) DO UPDATE SET
+           display_name = CASE
+             WHEN $7::text IS NOT NULL AND $7::text != '' AND customers.display_name LIKE 'ลูกค้า %' THEN $7::text
+             ELSE customers.display_name
+           END,
+           avatar_url = CASE
+             WHEN $5::text IS NOT NULL AND $5::text != '' AND (customers.avatar_url IS NULL OR customers.avatar_url = '') THEN $5::text
+             ELSE customers.avatar_url
+           END
+         RETURNING *`,
+        [id, channelId, extId, fallbackName, avatarUrl || null, new Date().toISOString(), displayName || null]
       );
-      const inserted = await pool.query('SELECT * FROM customers WHERE id = $1', [id]);
-      return normalizeCustomer(inserted.rows[0]);
+      return normalizeCustomer(res.rows[0]);
     },
 
     async findOrCreateConversation({ channelId, customerId, preview, timestampIso, replyToken, replyExpiresAt }) {
@@ -1625,28 +1618,36 @@ export function createPgRepository(pool, encryptionKey) {
       createdAt = new Date().toISOString(),
     }) {
       const id = `msg_${crypto.randomBytes(6).toString('hex')}`;
-      await pool.query(
-        `INSERT INTO messages (
-          id, conversation_id, channel_id, platform_message_id,
-          sender_type, sender_agent_id, message_type, content_text,
-          media_url, delivery_status, delivery_method, raw_payload, created_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-        [
-          id,
-          conversationId,
-          channelId,
-          platformMessageId ? String(platformMessageId) : null,
-          senderType,
-          senderAgentId,
-          messageType,
-          contentText,
-          mediaUrl,
-          deliveryStatus,
-          deliveryMethod,
-          rawPayload ? JSON.stringify(rawPayload) : null,
-          createdAt,
-        ]
-      );
+      try {
+        await pool.query(
+          `INSERT INTO messages (
+            id, conversation_id, channel_id, platform_message_id,
+            sender_type, sender_agent_id, message_type, content_text,
+            media_url, delivery_status, delivery_method, raw_payload, created_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+          [
+            id,
+            conversationId,
+            channelId,
+            platformMessageId ? String(platformMessageId) : null,
+            senderType,
+            senderAgentId,
+            messageType,
+            contentText,
+            mediaUrl,
+            deliveryStatus,
+            deliveryMethod,
+            rawPayload ? JSON.stringify(rawPayload) : null,
+            createdAt,
+          ]
+        );
+      } catch (err) {
+        if (err?.code === '23505' && platformMessageId) {
+          const dup = await this.findMessageByPlatformId(channelId, platformMessageId);
+          if (dup) return dup;
+        }
+        throw err;
+      }
       const res = await pool.query('SELECT * FROM messages WHERE id = $1', [id]);
       return res.rows[0] || null;
     },

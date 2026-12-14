@@ -933,30 +933,39 @@ export function createRepository(db, encryptionKey) {
     },
 
     upsertCustomer({ channelId, externalUserId, displayName, avatarUrl = null }) {
-      const existing = db
-        .prepare('SELECT * FROM customers WHERE channel_id = ? AND external_user_id = ?')
-        .get(channelId, String(externalUserId));
-
-      if (existing) {
-        if (displayName && existing.display_name.startsWith('ลูกค้า ')) {
-          db.prepare('UPDATE customers SET display_name = ? WHERE id = ?').run(displayName, existing.id);
-          existing.display_name = displayName;
-        }
-        if (avatarUrl && !existing.avatar_url) {
-          db.prepare('UPDATE customers SET avatar_url = ? WHERE id = ?').run(avatarUrl, existing.id);
-          existing.avatar_url = avatarUrl;
-        }
-        return normalizeCustomer(existing);
-      }
-
+      const extId = String(externalUserId);
       const id = `cust_${crypto.randomBytes(6).toString('hex')}`;
-      const fallbackName = displayName || `ลูกค้า ${String(externalUserId).slice(-6)}`;
+      const fallbackName = displayName || `ลูกค้า ${extId.slice(-6)}`;
       db.prepare(`
         INSERT INTO customers (id, channel_id, external_user_id, display_name, avatar_url, tags, notes)
         VALUES (?, ?, ?, ?, ?, '[]', '')
-      `).run(id, channelId, String(externalUserId), fallbackName, avatarUrl);
+        ON CONFLICT(channel_id, external_user_id) DO UPDATE SET
+          display_name = CASE
+            WHEN ? IS NOT NULL AND ? != '' AND customers.display_name LIKE 'ลูกค้า %' THEN ?
+            ELSE customers.display_name
+          END,
+          avatar_url = CASE
+            WHEN ? IS NOT NULL AND ? != '' AND (customers.avatar_url IS NULL OR customers.avatar_url = '') THEN ?
+            ELSE customers.avatar_url
+          END
+      `).run(
+        id,
+        channelId,
+        extId,
+        fallbackName,
+        avatarUrl || null,
+        displayName || null,
+        displayName || null,
+        displayName || null,
+        avatarUrl || null,
+        avatarUrl || null,
+        avatarUrl || null
+      );
 
-      return normalizeCustomer(db.prepare('SELECT * FROM customers WHERE id = ?').get(id));
+      const row = db
+        .prepare('SELECT * FROM customers WHERE channel_id = ? AND external_user_id = ?')
+        .get(channelId, extId);
+      return normalizeCustomer(row);
     },
 
     findOrCreateConversation({ channelId, customerId, preview, timestampIso, replyToken, replyExpiresAt }) {
