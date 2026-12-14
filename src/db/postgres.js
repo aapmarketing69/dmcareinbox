@@ -299,6 +299,36 @@ const PG_SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_channel_events_ws ON channel_events(workspace_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_channel_events_ch ON channel_events(channel_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS slip_checks (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+    conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+    channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL,
+    customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL,
+    customer_name TEXT NOT NULL DEFAULT '',
+    customer_username TEXT NOT NULL DEFAULT '',
+    image_url TEXT NOT NULL,
+    image_sha256 TEXT NOT NULL DEFAULT '',
+    qr_raw TEXT NOT NULL DEFAULT '',
+    bank_code TEXT NOT NULL DEFAULT '',
+    bank_name TEXT NOT NULL DEFAULT '',
+    trans_ref TEXT NOT NULL DEFAULT '',
+    claimed_amount DOUBLE PRECISION,
+    admin_note TEXT NOT NULL DEFAULT '',
+    duplicate_of_id TEXT,
+    duplicate_reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    submitted_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    submitted_by_name TEXT NOT NULL DEFAULT '',
+    reviewed_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    reviewed_by_name TEXT NOT NULL DEFAULT '',
+    review_note TEXT NOT NULL DEFAULT '',
+    reviewed_at TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_slip_checks_ws ON slip_checks(workspace_id, status, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_slip_checks_ref ON slip_checks(workspace_id, bank_code, trans_ref)`,
+  `CREATE INDEX IF NOT EXISTS idx_slip_checks_sha ON slip_checks(workspace_id, image_sha256)`,
 ];
 
 const PG_MIGRATION_STATEMENTS = [
@@ -3414,6 +3444,192 @@ export function createPgRepository(pool, encryptionKey) {
         throw err;
       }
       await pool.query('DELETE FROM workspace_roles WHERE id = $1', [id]);
+      return { deleted: true, id };
+    },
+
+    // ---- Slip Verification Queue & Anti-Fraud Duplicate Detection ----
+    async findDuplicateSlipCheck({ workspaceId = 'ws_default', bankCode = '', transRef = '', imageSha256 = '', excludeId = null } = {}) {
+      const cleanRef = String(transRef || '').trim();
+      const cleanBank = String(bankCode || '').trim();
+      const cleanSha = String(imageSha256 || '').trim();
+
+      if (cleanRef) {
+        const res = await pool.query(`
+          SELECT s.*, ch.shop_code AS channel_shop_code, ch.name AS channel_name, ch.platform AS channel_platform
+          FROM slip_checks s
+          LEFT JOIN channels ch ON ch.id = s.channel_id
+          WHERE s.workspace_id = $1
+            AND s.trans_ref = $2
+            AND ($3 = '' OR s.bank_code = $3)
+            AND ($4::text IS NULL OR s.id != $4)
+          ORDER BY s.created_at ASC
+          LIMIT 1
+        `, [workspaceId, cleanRef, cleanBank, excludeId || null]);
+        if (res.rows[0]) return { matchType: 'qr_trans_ref', existing: res.rows[0] };
+      }
+
+      if (cleanSha) {
+        const res = await pool.query(`
+          SELECT s.*, ch.shop_code AS channel_shop_code, ch.name AS channel_name, ch.platform AS channel_platform
+          FROM slip_checks s
+          LEFT JOIN channels ch ON ch.id = s.channel_id
+          WHERE s.workspace_id = $1
+            AND s.image_sha256 = $2
+            AND ($3::text IS NULL OR s.id != $3)
+          ORDER BY s.created_at ASC
+          LIMIT 1
+        `, [workspaceId, cleanSha, excludeId || null]);
+        if (res.rows[0]) return { matchType: 'image_sha256', existing: res.rows[0] };
+      }
+
+      return null;
+    },
+
+    async createSlipCheck({
+      workspaceId = 'ws_default',
+      conversationId = null,
+      channelId = null,
+      customerId = null,
+      customerName = '',
+      customerUsername = '',
+      imageUrl,
+      imageSha256 = '',
+      qrRaw = '',
+      bankCode = '',
+      bankName = '',
+      transRef = '',
+      claimedAmount = null,
+      adminNote = '',
+      duplicateOfId = null,
+      duplicateReason = '',
+      submittedByAgentId = null,
+      submittedByName = '',
+    }) {
+      const id = `slip_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      const amtNum = claimedAmount !== null && claimedAmount !== '' && Number.isFinite(Number(claimedAmount))
+        ? Number(claimedAmount)
+        : null;
+      await pool.query(`
+        INSERT INTO slip_checks (
+          id, workspace_id, conversation_id, channel_id, customer_id,
+          customer_name, customer_username, image_url, image_sha256,
+          qr_raw, bank_code, bank_name, trans_ref, claimed_amount,
+          admin_note, duplicate_of_id, duplicate_reason, status,
+          submitted_by_agent_id, submitted_by_name, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 'pending', $18, $19, $20)
+      `, [
+        id,
+        workspaceId,
+        conversationId || null,
+        channelId || null,
+        customerId || null,
+        String(customerName || '').trim().slice(0, 120),
+        String(customerUsername || '').trim().slice(0, 120),
+        String(imageUrl || '').trim(),
+        String(imageSha256 || '').trim(),
+        String(qrRaw || '').trim().slice(0, 500),
+        String(bankCode || '').trim().slice(0, 16),
+        String(bankName || '').trim().slice(0, 120),
+        String(transRef || '').trim().slice(0, 120),
+        amtNum,
+        String(adminNote || '').trim().slice(0, 500),
+        duplicateOfId || null,
+        String(duplicateReason || '').trim().slice(0, 300),
+        submittedByAgentId || null,
+        String(submittedByName || '').trim().slice(0, 120),
+        nowIso,
+      ]);
+      return this.getSlipCheckById(id);
+    },
+
+    async getSlipCheckById(id) {
+      const res = await pool.query(`
+        SELECT s.*, ch.shop_code AS channel_shop_code, ch.name AS channel_name,
+               ch.platform AS channel_platform, ch.theme_color AS channel_theme_color
+        FROM slip_checks s
+        LEFT JOIN channels ch ON ch.id = s.channel_id
+        WHERE s.id = $1
+      `, [id]);
+      return res.rows[0] || null;
+    },
+
+    async listSlipChecks({ workspaceId = 'ws_default', status = 'all', q = '', limit = 100 } = {}) {
+      const clauses = ['s.workspace_id = $1'];
+      const params = [workspaceId];
+      let idx = 2;
+      if (status && ['pending', 'approved', 'rejected'].includes(status)) {
+        clauses.push(`s.status = $${idx++}`);
+        params.push(status);
+      }
+      const cleanQ = String(q || '').trim().toLowerCase();
+      if (cleanQ) {
+        const like = `%${cleanQ}%`;
+        clauses.push(`(
+          LOWER(s.customer_name) LIKE $${idx}
+          OR LOWER(s.customer_username) LIKE $${idx}
+          OR LOWER(s.trans_ref) LIKE $${idx}
+          OR LOWER(s.bank_name) LIKE $${idx}
+          OR LOWER(s.admin_note) LIKE $${idx}
+          OR LOWER(s.submitted_by_name) LIKE $${idx}
+        )`);
+        params.push(like);
+        idx += 1;
+      }
+      params.push(Math.min(200, Math.max(10, Number(limit) || 100)));
+      const res = await pool.query(`
+        SELECT s.*, ch.shop_code AS channel_shop_code, ch.name AS channel_name,
+               ch.platform AS channel_platform, ch.theme_color AS channel_theme_color
+        FROM slip_checks s
+        LEFT JOIN channels ch ON ch.id = s.channel_id
+        WHERE ${clauses.join(' AND ')}
+        ORDER BY CASE s.status WHEN 'pending' THEN 0 ELSE 1 END, s.created_at DESC
+        LIMIT $${idx}
+      `, params);
+      return res.rows;
+    },
+
+    async countPendingSlipChecks(workspaceId = 'ws_default') {
+      const res = await pool.query(
+        "SELECT COUNT(*)::int AS cnt FROM slip_checks WHERE workspace_id = $1 AND status = 'pending'",
+        [workspaceId]
+      );
+      return Number(res.rows[0]?.cnt || 0);
+    },
+
+    async reviewSlipCheck({ id, workspaceId = 'ws_default', status, reviewNote = '', reviewerId = null, reviewerName = '' }) {
+      const existing = await this.getSlipCheckById(id);
+      if (!existing || existing.workspace_id !== workspaceId) return null;
+      if (!['approved', 'rejected', 'pending'].includes(status)) {
+        const err = new Error('สถานะไม่ถูกต้อง');
+        err.statusCode = 400;
+        throw err;
+      }
+      const nowIso = status === 'pending' ? null : new Date().toISOString();
+      await pool.query(`
+        UPDATE slip_checks
+        SET status = $1,
+            review_note = $2,
+            reviewed_by_agent_id = $3,
+            reviewed_by_name = $4,
+            reviewed_at = $5
+        WHERE id = $6 AND workspace_id = $7
+      `, [
+        status,
+        String(reviewNote || '').trim().slice(0, 500),
+        status === 'pending' ? null : reviewerId,
+        status === 'pending' ? '' : String(reviewerName || '').trim().slice(0, 120),
+        nowIso,
+        id,
+        workspaceId,
+      ]);
+      return this.getSlipCheckById(id);
+    },
+
+    async deleteSlipCheck(id, workspaceId = 'ws_default') {
+      const existing = await this.getSlipCheckById(id);
+      if (!existing || existing.workspace_id !== workspaceId) return null;
+      await pool.query('DELETE FROM slip_checks WHERE id = $1 AND workspace_id = $2', [id, workspaceId]);
       return { deleted: true, id };
     },
   };

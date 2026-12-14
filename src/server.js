@@ -1,4 +1,5 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -11,6 +12,7 @@ import { createChatService } from './services/chat.service.js';
 import { createPresenceService } from './services/presence.service.js';
 import { createUploadService } from './services/upload.service.js';
 import { createSoidaoService } from './services/soidao.service.js';
+import { parseThaiSlipQr } from './services/slip-qr.service.js';
 import { parseVoucherUpload, buildSpreadsheetXls, buildSampleVouchersXls } from './services/xls.service.js';
 import { verifyEvidenceBundle, createManualEvidenceSubmission } from './services/fraud-ai.service.js';
 import {
@@ -105,6 +107,82 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
     fetchImpl,
   });
   const publicDir = path.join(ROOT_DIR, 'public');
+
+  const allowedMediaOrigins = new Set();
+  for (const candidate of [config.r2PublicUrl, config.publicBaseUrl]) {
+    if (!candidate) continue;
+    try {
+      allowedMediaOrigins.add(new URL(candidate).origin);
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  async function readAllowedMediaBuffer(rawUrl) {
+    const clean = String(rawUrl || '').trim();
+    if (!clean) {
+      const err = new Error('ไม่พบ URL รูปภาพ');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // 1. Local upload path (/uploads/...)
+    const localMatch = clean.match(/^\/uploads\/([a-zA-Z0-9._-]+)$/);
+    if (localMatch) {
+      const file = uploadService.resolveUpload(localMatch[1]);
+      if (!file) {
+        const err = new Error('ไม่พบไฟล์รูปภาพในระบบ');
+        err.statusCode = 404;
+        throw err;
+      }
+      return {
+        buffer: fs.readFileSync(file.fullPath),
+        mimeType: file.mimeType,
+        filename: localMatch[1],
+      };
+    }
+
+    // 2. Trusted Cloudflare R2 / Public origin only (strict SSRF protection)
+    let parsed;
+    try {
+      parsed = new URL(clean);
+    } catch {
+      const err = new Error('รูปแบบ URL รูปภาพไม่ถูกต้อง');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!['https:', 'http:'].includes(parsed.protocol) || !allowedMediaOrigins.has(parsed.origin)) {
+      const err = new Error('ไม่อนุญาตให้ดาวน์โหลดไฟล์จากโดเมนภายนอกนี้');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const upstream = await fetchImpl(parsed.toString(), { signal: AbortSignal.timeout(10_000) });
+    if (!upstream.ok) {
+      const err = new Error(`โหลดรูปภาพไม่สำเร็จ (${upstream.status})`);
+      err.statusCode = 502;
+      throw err;
+    }
+    const arr = await upstream.arrayBuffer();
+    const buf = Buffer.from(arr);
+    if (buf.length > 12 * 1024 * 1024) {
+      const err = new Error('ไฟล์มีขนาดใหญ่เกิน 12 MB');
+      err.statusCode = 413;
+      throw err;
+    }
+    const mimeType = String(upstream.headers.get('content-type') || 'image/png').split(';')[0].trim();
+    const baseName = path.basename(parsed.pathname || 'image.png').replace(/[^a-zA-Z0-9._-]/g, '_') || 'image.png';
+    return { buffer: buf, mimeType, filename: baseName };
+  }
+
+  async function computeMediaSha256Safe(imageUrl) {
+    try {
+      const { buffer } = await readAllowedMediaBuffer(imageUrl);
+      return crypto.createHash('sha256').update(buffer).digest('hex');
+    } catch {
+      return '';
+    }
+  }
 
   const runWebhookCleanup = () => {
     Promise.resolve(repo.cleanupOldWebhookEvents?.(14)).catch(() => {});
@@ -1024,6 +1102,27 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         return sendJson(res, 201, saved);
       }
 
+      // --- Authenticated Same-Origin Media Proxy (Download / Clipboard Copy / QR Canvas Scan) ---
+      if (method === 'GET' && pathname === '/api/media/download') {
+        const targetUrl = url.searchParams.get('url') || '';
+        const isInline = url.searchParams.get('inline') === '1';
+        const customName = String(url.searchParams.get('name') || '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+        const media = await readAllowedMediaBuffer(targetUrl);
+        const dlName = customName || media.filename || 'slip.png';
+        const headers = {
+          'Content-Type': media.mimeType || 'application/octet-stream',
+          'Content-Length': media.buffer.length,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'private, max-age=3600',
+        };
+        if (!isInline) {
+          headers['Content-Disposition'] = `attachment; filename="${dlName}"`;
+        }
+        res.writeHead(200, headers);
+        res.end(media.buffer);
+        return;
+      }
+
       // --- REST API: Bootstrap metadata (Workspace Scoped) ---
       if (method === 'GET' && pathname === '/api/bootstrap') {
         const workspaces = authUser.is_super_admin ? await repo.listWorkspacesWithStats() : undefined;
@@ -1059,7 +1158,146 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           geminiEnabled: Boolean(config.geminiApiKey),
           soidaoEnabled: soidaoService.isConfigured,
           soidaoBaseUrl: soidaoService.baseUrl,
+          pendingSlipChecks: await repo.countPendingSlipChecks(workspaceId),
         });
+      }
+
+      // --- REST API: Slip Verification Queue & BOT MiniQR Duplicate Detection ---
+      if (method === 'POST' && pathname === '/api/slip-checks/precheck') {
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const imageUrl = String(body.imageUrl || '').trim();
+        const qrInfo = parseThaiSlipQr(body.qrRaw || '');
+        const imageSha256 = imageUrl ? await computeMediaSha256Safe(imageUrl) : '';
+        const dup = await repo.findDuplicateSlipCheck({
+          workspaceId,
+          bankCode: qrInfo.valid ? qrInfo.bankCode : '',
+          transRef: qrInfo.valid ? qrInfo.transRef : '',
+          imageSha256,
+        });
+        return sendJson(res, 200, {
+          qrInfo,
+          imageSha256,
+          duplicate: dup
+            ? {
+                matchType: dup.matchType,
+                existingId: dup.existing.id,
+                existingStatus: dup.existing.status,
+                existingCustomerName: dup.existing.customer_name,
+                existingShopCode: dup.existing.channel_shop_code || '',
+                existingCreatedAt: dup.existing.created_at,
+                existingAmount: dup.existing.claimed_amount,
+                message: dup.matchType === 'qr_trans_ref'
+                  ? `⛔ สลิปซ้ำ (เลขอ้างอิง QR ตรงกัน)! เคยส่งตรวจแล้วเมื่อ ${dup.existing.created_at.slice(0, 16).replace('T', ' ')} (${dup.existing.customer_name || 'ลูกค้าเดิม'}${dup.existing.channel_shop_code ? ` · ร้าน ${dup.existing.channel_shop_code}` : ''})`
+                  : `⛔ รูปสลิปซ้ำ (ไฟล์ภาพเดียวกันเป๊ะ)! เคยส่งตรวจแล้วเมื่อ ${dup.existing.created_at.slice(0, 16).replace('T', ' ')} (${dup.existing.customer_name || 'ลูกค้าเดิม'}${dup.existing.channel_shop_code ? ` · ร้าน ${dup.existing.channel_shop_code}` : ''})`,
+              }
+            : null,
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/slip-checks') {
+        const status = url.searchParams.get('status') || 'all';
+        const q = url.searchParams.get('q') || '';
+        const [slips, pendingCount] = await Promise.all([
+          repo.listSlipChecks({ workspaceId, status, q }),
+          repo.countPendingSlipChecks(workspaceId),
+        ]);
+        return sendJson(res, 200, {
+          slips,
+          pendingCount,
+          canReview: getAgentRank(authUser) >= 2,
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/slip-checks') {
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const imageUrl = String(body.imageUrl || '').trim();
+        if (!imageUrl) {
+          return sendJson(res, 400, { error: 'กรุณาระบุรูปสลิปที่ต้องการส่งตรวจ' });
+        }
+        const qrInfo = parseThaiSlipQr(body.qrRaw || '');
+        const imageSha256 = await computeMediaSha256Safe(imageUrl);
+        const dup = await repo.findDuplicateSlipCheck({
+          workspaceId,
+          bankCode: qrInfo.valid ? qrInfo.bankCode : '',
+          transRef: qrInfo.valid ? qrInfo.transRef : '',
+          imageSha256,
+        });
+        const duplicateReason = dup
+          ? (dup.matchType === 'qr_trans_ref'
+              ? `สลิปซ้ำ (QR Ref ${qrInfo.transRef} เคยใช้แล้วกับ ${dup.existing.customer_name || 'ลูกค้าเดิม'})`
+              : `รูปสลิปซ้ำ (ไฟล์เดียวกับที่ส่งตรวจให้ ${dup.existing.customer_name || 'ลูกค้าเดิม'})`)
+          : '';
+
+        const slip = await repo.createSlipCheck({
+          workspaceId,
+          conversationId: body.conversationId || null,
+          channelId: body.channelId || null,
+          customerId: body.customerId || null,
+          customerName: body.customerName || '',
+          customerUsername: body.customerUsername || '',
+          imageUrl,
+          imageSha256,
+          qrRaw: qrInfo.valid ? qrInfo.raw : String(body.qrRaw || '').trim(),
+          bankCode: qrInfo.valid ? qrInfo.bankCode : '',
+          bankName: qrInfo.valid ? qrInfo.bankName : '',
+          transRef: qrInfo.valid ? qrInfo.transRef : '',
+          claimedAmount: body.claimedAmount,
+          adminNote: body.adminNote || '',
+          duplicateOfId: dup ? dup.existing.id : null,
+          duplicateReason,
+          submittedByAgentId: authUser.id,
+          submittedByName: authUser.display_name || authUser.email,
+        });
+        const pendingCount = await repo.countPendingSlipChecks(workspaceId);
+        await recordAudit({
+          category: 'chat_crm',
+          action: 'slip_check_submitted',
+          targetType: 'slip_check',
+          targetId: slip.id,
+          summary: `ส่งสลิปให้หัวหน้าตรวจ (${slip.customer_name || 'ลูกค้า'}${slip.claimed_amount ? ` · ${slip.claimed_amount}฿` : ''}${dup ? ' · ⚠️ สลิปซ้ำ' : ''})`,
+          details: { bankName: slip.bank_name, transRef: slip.trans_ref, claimedAmount: slip.claimed_amount, duplicate: Boolean(dup) },
+        });
+        sseHub.broadcast('slip_check_updated', { workspaceId, action: 'created', slip, pendingCount });
+        return sendJson(res, 201, { slip, pendingCount });
+      }
+
+      const slipIdMatch = pathname.match(/^\/api\/slip-checks\/([a-zA-Z0-9_-]+)$/);
+      if (slipIdMatch && method === 'PATCH') {
+        if (getAgentRank(authUser) < 2) {
+          return sendJson(res, 403, { error: 'สิทธิ์เฉพาะหัวหน้าทีมขึ้นไป (Tier 0–2) เท่านั้นที่ยืนยันผลตรวจสลิปได้' });
+        }
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const updated = await repo.reviewSlipCheck({
+          id: slipIdMatch[1],
+          workspaceId,
+          status: body.status,
+          reviewNote: body.reviewNote || '',
+          reviewerId: authUser.id,
+          reviewerName: authUser.display_name || authUser.email,
+        });
+        if (!updated) return sendJson(res, 404, { error: 'ไม่พบรายการตรวจสลิปนี้' });
+        const pendingCount = await repo.countPendingSlipChecks(workspaceId);
+        await recordAudit({
+          category: 'chat_crm',
+          action: 'slip_check_reviewed',
+          targetType: 'slip_check',
+          targetId: updated.id,
+          summary: `ตรวจสลิป ${updated.customer_name || ''} → ${updated.status === 'approved' ? '✅ ยอดเข้าจริง' : updated.status === 'rejected' ? '❌ ไม่ผ่าน/ไม่พบยอด' : 'รอตรวจใหม่'}`,
+          details: { status: updated.status, reviewNote: updated.review_note, transRef: updated.trans_ref },
+        });
+        sseHub.broadcast('slip_check_updated', { workspaceId, action: 'reviewed', slip: updated, pendingCount });
+        return sendJson(res, 200, { slip: updated, pendingCount });
+      }
+
+      if (slipIdMatch && method === 'DELETE') {
+        if (getAgentRank(authUser) < 2) {
+          return sendJson(res, 403, { error: 'สิทธิ์เฉพาะหัวหน้าทีมขึ้นไป (Tier 0–2) เท่านั้นที่ลบรายการตรวจสลิปได้' });
+        }
+        const deleted = await repo.deleteSlipCheck(slipIdMatch[1], workspaceId);
+        if (!deleted) return sendJson(res, 404, { error: 'ไม่พบรายการตรวจสลิปนี้' });
+        const pendingCount = await repo.countPendingSlipChecks(workspaceId);
+        sseHub.broadcast('slip_check_updated', { workspaceId, action: 'deleted', id: slipIdMatch[1], pendingCount });
+        return sendJson(res, 200, { ...deleted, pendingCount });
       }
 
       // --- REST API: Soi Dao Credit Bridge (Popup Lookup / Lock / Pay / Reconciliation) ---

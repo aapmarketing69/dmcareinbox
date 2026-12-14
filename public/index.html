@@ -235,6 +235,9 @@
         </button>
         <button type="button" id="miniCrmBtn" class="mini-rail-btn" title="ลูกค้า CRM">📇</button>
         <button type="button" id="miniSoidaoBtn" class="mini-rail-btn" title="เช็ค &amp; เติมเครดิตสอยดาว">🌟</button>
+        <button type="button" id="miniSlipQueueBtn" class="mini-rail-btn" title="คิวตรวจสลิป &amp; ยืนยันยอด">
+          🧾<span id="miniSlipQueueDot" class="mini-badge hidden"></span>
+        </button>
         <button type="button" id="miniDashboardBtn" class="mini-rail-btn hidden" title="Dashboard">📊</button>
         <button type="button" id="miniAuditLogBtn" class="mini-rail-btn hidden" title="ประวัติงาน (Audit Log)">📜</button>
         <button type="button" id="miniAgentsBtn" class="mini-rail-btn hidden" title="ทีม &amp; สิทธิ์">👥</button>
@@ -270,6 +273,15 @@
             <span class="menu-item-left">
               <span class="menu-icon" aria-hidden="true">🌟</span>
               <span class="menu-label">เช็คสอยดาว</span>
+            </span>
+          </button>
+          <button type="button" id="openSlipQueueBtn" class="sidebar-menu-item" title="คิวส่งสลิปให้หัวหน้าเช็ค Statement + สแกน QR กันสลิปซ้ำ">
+            <span class="menu-item-left">
+              <span class="menu-icon" aria-hidden="true">🧾</span>
+              <span class="menu-label">ตรวจสลิป</span>
+            </span>
+            <span class="menu-item-right">
+              <span id="slipQueueBadge" class="badge hidden">0</span>
             </span>
           </button>
           <button type="button" id="openAuditLogBtn" class="sidebar-menu-item hidden" title="ประวัติการทำงานในองค์กร (Audit Log)">
@@ -866,9 +878,25 @@
 
   <!-- Modal 4: Image Lightbox -->
   <dialog id="lightboxDialog" class="lightbox-modal">
-    <div class="lightbox-inner">
-      <button type="button" class="lightbox-close" data-close-dialog="lightboxDialog" aria-label="ปิดรูปภาพ">&times;</button>
-      <img id="lightboxImg" alt="รูปภาพขนาดเต็ม" />
+    <div class="lightbox-shell">
+      <div class="lightbox-toolbar">
+        <div class="lightbox-tool-group">
+          <button type="button" id="lightboxZoomOutBtn" class="lb-tool-btn" title="ซูมออก">🔍−</button>
+          <span id="lightboxZoomLabel" class="lb-zoom-label">100%</span>
+          <button type="button" id="lightboxZoomInBtn" class="lb-tool-btn" title="ซูมเข้า">🔍+</button>
+          <button type="button" id="lightboxRotateBtn" class="lb-tool-btn" title="หมุนรูป 90°">↻ หมุน</button>
+          <button type="button" id="lightboxResetBtn" class="lb-tool-btn" title="รีเซ็ตขนาด">รีเซ็ต</button>
+        </div>
+        <div class="lightbox-tool-group">
+          <button type="button" id="lightboxCopyBtn" class="lb-tool-btn primary" title="คัดลอกรูปเข้าคลิปบอร์ด แล้วกด Cmd/Ctrl+V วางส่งหัวหน้าได้เลย">📋 คัดลอกรูป</button>
+          <button type="button" id="lightboxDownloadBtn" class="lb-tool-btn success" title="บันทึกรูปภาพลงเครื่อง">⬇️ บันทึกรูป</button>
+          <button type="button" id="lightboxSendSlipBtn" class="lb-tool-btn warn hidden" title="ส่งสลิปใบนี้ให้หัวหน้าตรวจยอด &amp; สแกน QR กันสลิปซ้ำ">📌 ส่งตรวจสลิป</button>
+          <button type="button" class="lb-tool-btn close" data-close-dialog="lightboxDialog" aria-label="ปิดรูปภาพ">&times;</button>
+        </div>
+      </div>
+      <div id="lightboxStage" class="lightbox-stage">
+        <img id="lightboxImg" alt="รูปภาพขนาดเต็ม" />
+      </div>
     </div>
   </dialog>
 
@@ -1917,6 +1945,89 @@
 
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-close-dialog="soidaoDialog">ปิดหน้าต่าง (Esc)</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal 15: Quick Submit Slip to Supervisor (with Auto QR Scan & Duplicate Check) -->
+  <dialog id="submitSlipDialog" class="modal modal-md">
+    <form id="submitSlipForm" class="modal-body">
+      <div class="modal-header">
+        <div>
+          <h3>📌 ส่งสลิปให้หัวหน้าตรวจยอด</h3>
+          <span style="font-size:12px;color:#64748b;">สแกน QR สลิปไทย &amp; เช็คสลิปซ้ำอัตโนมัติ ก่อนส่งเข้าคิวให้หัวหน้าเทียบ Statement</span>
+        </div>
+        <button type="button" class="icon-btn" data-close-dialog="submitSlipDialog" aria-label="ปิด">&times;</button>
+      </div>
+
+      <div class="slip-submit-preview-row">
+        <button type="button" id="submitSlipThumbBtn" class="slip-thumb-btn" title="คลิกเพื่อขยายดูสลิป">
+          <img id="submitSlipThumb" alt="ตัวอย่างสลิป" />
+        </button>
+        <div class="slip-submit-meta">
+          <div id="submitSlipPeerInfo" style="font-weight:700;font-size:13.5px;">-</div>
+          <div id="submitSlipPrecheckBox" class="slip-precheck-box">⏳ กำลังสแกน QR และเช็คสลิปซ้ำ...</div>
+        </div>
+      </div>
+
+      <div class="agent-form-grid">
+        <label class="field-group">
+          <span>ยอดเงินที่ลูกค้าแจ้ง (บาท)</span>
+          <input id="submitSlipAmountInput" type="number" step="0.01" min="0" class="text-input" placeholder="เช่น 500" />
+        </label>
+        <label class="field-group">
+          <span>ยูสเซอร์ลูกค้า (ถ้ามี)</span>
+          <input id="submitSlipUsernameInput" type="text" class="text-input mono" placeholder="เช่น APPG08..." maxlength="120" />
+        </label>
+        <label class="field-group" style="grid-column:1 / -1;">
+          <span>หมายเหตุถึงหัวหน้า (ไม่บังคับ)</span>
+          <input id="submitSlipNoteInput" type="text" class="text-input" placeholder="เช่น โอนเข้ากสิกร 22:10 ยอดไม่เด้งออโต้ ฝากเช็ค Statement ทีครับ" maxlength="400" />
+        </label>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog="submitSlipDialog">ยกเลิก</button>
+        <button type="submit" id="submitSlipConfirmBtn" class="btn btn-primary">📌 ส่งให้หัวหน้าตรวจทันที</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal 16: Slip Verification Queue (Admin Submit + Supervisor Approve/Reject) -->
+  <dialog id="slipQueueDialog" class="modal modal-xl soidao-popup-modal">
+    <div class="modal-body soidao-modal-body">
+      <div class="modal-header">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3>🧾 คิวตรวจสลิป &amp; ยืนยันยอด Statement</h3>
+            <span id="slipQueueCountPill" class="soidao-round-pill">รอตรวจ 0</span>
+          </div>
+          <span class="soidao-subtitle">แอดมินส่งสลิปพร้อมสแกน QR กันสลิปซ้ำ · หัวหน้าเช็ค Statement แล้วกดยืนยันแจ้งกลับแบบเรียลไทม์</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button type="button" id="slipQueueRefreshBtn" class="btn btn-secondary compact">↻ รีเฟรช</button>
+          <button type="button" class="icon-btn" data-close-dialog="slipQueueDialog" aria-label="ปิด">&times;</button>
+        </div>
+      </div>
+
+      <div class="ch-toolbar" style="margin-bottom:4px;">
+        <div class="team-filter-pills" id="slipQueueFilterPills">
+          <button type="button" class="team-filter-pill active" data-slip-status="pending">⏳ รอหัวหน้าตรวจ</button>
+          <button type="button" class="team-filter-pill" data-slip-status="approved">✅ ยอดเข้าจริง</button>
+          <button type="button" class="team-filter-pill" data-slip-status="rejected">❌ ไม่พบยอด / ปลอม</button>
+          <button type="button" class="team-filter-pill" data-slip-status="all">ทั้งหมด</button>
+        </div>
+        <div class="ch-search-wrap" style="max-width:260px;">
+          <svg class="ch-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+          </svg>
+          <input id="slipQueueSearchInput" type="search" class="ch-search-input" placeholder="ค้นหาลูกค้า, ยูส, Ref QR, ธนาคาร..." />
+        </div>
+      </div>
+
+      <div id="slipQueueList" class="slip-queue-list"></div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog="slipQueueDialog">ปิดหน้าต่าง (Esc)</button>
       </div>
     </div>
   </dialog>

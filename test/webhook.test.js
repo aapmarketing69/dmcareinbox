@@ -2976,3 +2976,143 @@ test('Soi Dao Bridge API: Lookup/Lock/Pay/Reconcile, Real Actor Attribution, Tie
     await bridgeApp.close();
   }
 });
+
+test('Media Download Proxy (SSRF-safe) + Slip Verification Queue + BOT MiniQR & SHA-256 Duplicate Anti-Fraud', async () => {
+  // 1. Upload two distinct PNG slips
+  const pngA = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const pngB = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const upA = (await app.inject({
+    method: 'POST',
+    url: '/api/uploads',
+    headers: { 'Content-Type': 'application/json' },
+    body: { dataUrl: `data:image/png;base64,${pngA}` },
+  })).json();
+  const upB = (await app.inject({
+    method: 'POST',
+    url: '/api/uploads',
+    headers: { 'Content-Type': 'application/json' },
+    body: { dataUrl: `data:image/png;base64,${pngB}` },
+  })).json();
+
+  // 2. Verify /api/media/download forces attachment download, supports inline=1, and blocks SSRF URLs
+  const dlRes = await app.inject({
+    method: 'GET',
+    url: `/api/media/download?url=${encodeURIComponent(upA.url)}&name=slip_kbank.png`,
+  });
+  assert.equal(dlRes.status, 200);
+  const dlHdrs = Object.fromEntries(Object.entries(dlRes.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+  assert.match(dlHdrs['content-disposition'] || '', /attachment; filename="slip_kbank\.png"/);
+  assert.equal(dlHdrs['x-content-type-options'], 'nosniff');
+
+  const inlineRes = await app.inject({
+    method: 'GET',
+    url: `/api/media/download?url=${encodeURIComponent(upA.url)}&inline=1`,
+  });
+  assert.equal(inlineRes.status, 200);
+  const inlineHdrs = Object.fromEntries(Object.entries(inlineRes.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+  assert.equal(inlineHdrs['content-disposition'], undefined);
+
+  const ssrfRes = await app.inject({
+    method: 'GET',
+    url: `/api/media/download?url=${encodeURIComponent('https://evil.example.com/steal.png')}`,
+  });
+  assert.equal(ssrfRes.status, 400);
+
+  // 3. Build a real BOT MiniQR payload for KBANK (004) + TransRef
+  const transRef = '0151214221500ABC99988';
+  const innerTlv = `0006000001010300402${String(transRef.length).padStart(2, '0')}${transRef}`;
+  const qrPayload = `00${String(innerTlv.length).padStart(2, '0')}${innerTlv}5102TH9104FFFF`;
+
+  // Precheck first time -> valid KBANK QR, NOT duplicate
+  const pre1 = await app.inject({
+    method: 'POST',
+    url: '/api/slip-checks/precheck',
+    headers: { 'Content-Type': 'application/json' },
+    body: { imageUrl: upA.url, qrRaw: qrPayload },
+  });
+  assert.equal(pre1.status, 200);
+  assert.equal(pre1.json().qrInfo.valid, true);
+  assert.equal(pre1.json().qrInfo.bankCode, '004');
+  assert.equal(pre1.json().qrInfo.transRef, transRef);
+  assert.equal(pre1.json().duplicate, null);
+
+  // 4. Submit first slip to queue
+  const sub1 = await app.inject({
+    method: 'POST',
+    url: '/api/slip-checks',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      imageUrl: upA.url,
+      qrRaw: qrPayload,
+      customerName: 'คุณสมชาย',
+      customerUsername: 'APPG0811112222',
+      claimedAmount: 500,
+      adminNote: 'ฝากเช็คกสิกร 22:10 ครับ',
+    },
+  });
+  assert.equal(sub1.status, 201);
+  const slip1 = sub1.json().slip;
+  assert.equal(slip1.status, 'pending');
+  assert.equal(slip1.bank_code, '004');
+  assert.equal(slip1.duplicate_of_id, null);
+
+  // 5. Re-submit DIFFERENT image (upB) with SAME QR TransRef -> MUST flag QR duplicate!
+  const subDupQr = await app.inject({
+    method: 'POST',
+    url: '/api/slip-checks',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      imageUrl: upB.url,
+      qrRaw: qrPayload,
+      customerName: 'ลูกค้าแอบอ้าง',
+      claimedAmount: 500,
+    },
+  });
+  assert.equal(subDupQr.status, 201);
+  assert.equal(subDupQr.json().slip.duplicate_of_id, slip1.id);
+  assert.match(subDupQr.json().slip.duplicate_reason, /QR Ref/);
+
+  // 6. Re-submit SAME image (upA) WITHOUT QR -> MUST flag SHA-256 duplicate!
+  const subDupSha = await app.inject({
+    method: 'POST',
+    url: '/api/slip-checks',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      imageUrl: upA.url,
+      qrRaw: '',
+      customerName: 'ลูกค้าส่งซ้ำไม่มี QR',
+      claimedAmount: 500,
+    },
+  });
+  assert.equal(subDupSha.status, 201);
+  assert.equal(subDupSha.json().slip.duplicate_of_id, slip1.id);
+
+  // 7. Tier 3 แอดมิน is BLOCKED 403 from approving slips; Supervisor approves cleanly
+  const createT3 = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: { displayName: 'แอดมินตรวจสลิป', email: 'slip_agent@shop.local', password: 'initpassword1', role: 'agent' },
+  });
+  assert.equal(createT3.status, 201);
+  const { cookie: t3Cookie } = await loginAs('slip_agent@shop.local', 'initpassword1');
+  await completeOnboarding(t3Cookie, 'initpassword1', 'SlipPass99!');
+
+  const t3Approve = await app.rawInject({
+    method: 'PATCH',
+    url: `/api/slip-checks/${slip1.id}`,
+    headers: { 'Content-Type': 'application/json', Cookie: t3Cookie },
+    body: { status: 'approved', reviewNote: 'แอบอนุมัติเอง' },
+  });
+  assert.equal(t3Approve.status, 403);
+
+  const supApprove = await app.inject({
+    method: 'PATCH',
+    url: `/api/slip-checks/${slip1.id}`,
+    headers: { 'Content-Type': 'application/json' },
+    body: { status: 'approved', reviewNote: 'เช็ค Statement กสิกรแล้ว เข้า 500 ตรงเวลา' },
+  });
+  assert.equal(supApprove.status, 200);
+  assert.equal(supApprove.json().slip.status, 'approved');
+  assert.equal(supApprove.json().slip.review_note, 'เช็ค Statement กสิกรแล้ว เข้า 500 ตรงเวลา');
+});

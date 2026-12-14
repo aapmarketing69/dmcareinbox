@@ -33,6 +33,13 @@ const state = {
   soidaoTab: 'lookup',
   soidaoQueueStatus: 'PENDING',
   soidaoLastLookup: '',
+  pendingSlipChecks: 0,
+  slipQueueStatus: 'pending',
+  slipQueueSearch: '',
+  submitSlipContext: null,
+  lightboxUrl: '',
+  lightboxZoom: 1,
+  lightboxRotate: 0,
   liveDeliveryEnabled: false,
   publicBaseUrl: '',
   currentUser: null,
@@ -162,6 +169,10 @@ const els = {
   miniSoidaoBtn: document.getElementById('miniSoidaoBtn'),
   openSoidaoBtn: document.getElementById('openSoidaoBtn'),
   chatSoidaoBtn: document.getElementById('chatSoidaoBtn'),
+  miniSlipQueueBtn: document.getElementById('miniSlipQueueBtn'),
+  miniSlipQueueDot: document.getElementById('miniSlipQueueDot'),
+  openSlipQueueBtn: document.getElementById('openSlipQueueBtn'),
+  slipQueueBadge: document.getElementById('slipQueueBadge'),
   miniAuditLogBtn: document.getElementById('miniAuditLogBtn'),
   openAuditLogBtn: document.getElementById('openAuditLogBtn'),
   miniDashboardBtn: document.getElementById('miniDashboardBtn'),
@@ -538,7 +549,31 @@ const els = {
   soidaoQueueList: document.getElementById('soidaoQueueList'),
   soidaoReconContent: document.getElementById('soidaoReconContent'),
   lightboxDialog: document.getElementById('lightboxDialog'),
+  lightboxStage: document.getElementById('lightboxStage'),
   lightboxImg: document.getElementById('lightboxImg'),
+  lightboxZoomOutBtn: document.getElementById('lightboxZoomOutBtn'),
+  lightboxZoomInBtn: document.getElementById('lightboxZoomInBtn'),
+  lightboxZoomLabel: document.getElementById('lightboxZoomLabel'),
+  lightboxRotateBtn: document.getElementById('lightboxRotateBtn'),
+  lightboxResetBtn: document.getElementById('lightboxResetBtn'),
+  lightboxCopyBtn: document.getElementById('lightboxCopyBtn'),
+  lightboxDownloadBtn: document.getElementById('lightboxDownloadBtn'),
+  lightboxSendSlipBtn: document.getElementById('lightboxSendSlipBtn'),
+  submitSlipDialog: document.getElementById('submitSlipDialog'),
+  submitSlipForm: document.getElementById('submitSlipForm'),
+  submitSlipThumbBtn: document.getElementById('submitSlipThumbBtn'),
+  submitSlipThumb: document.getElementById('submitSlipThumb'),
+  submitSlipPeerInfo: document.getElementById('submitSlipPeerInfo'),
+  submitSlipPrecheckBox: document.getElementById('submitSlipPrecheckBox'),
+  submitSlipAmountInput: document.getElementById('submitSlipAmountInput'),
+  submitSlipUsernameInput: document.getElementById('submitSlipUsernameInput'),
+  submitSlipNoteInput: document.getElementById('submitSlipNoteInput'),
+  submitSlipConfirmBtn: document.getElementById('submitSlipConfirmBtn'),
+  slipQueueDialog: document.getElementById('slipQueueDialog'),
+  slipQueueCountPill: document.getElementById('slipQueueCountPill'),
+  slipQueueRefreshBtn: document.getElementById('slipQueueRefreshBtn'),
+  slipQueueSearchInput: document.getElementById('slipQueueSearchInput'),
+  slipQueueList: document.getElementById('slipQueueList'),
   toast: document.getElementById('toast'),
 };
 
@@ -807,8 +842,96 @@ function renderPendingImage() {
   els.pendingImagePreview.classList.remove('hidden');
 }
 
-function openLightbox(imageUrl) {
+function applyLightboxTransform() {
+  if (!els.lightboxImg) return;
+  const z = Math.max(0.5, Math.min(3.5, state.lightboxZoom || 1));
+  state.lightboxZoom = z;
+  const deg = ((state.lightboxRotate || 0) % 360 + 360) % 360;
+  state.lightboxRotate = deg;
+  els.lightboxImg.style.transform = `scale(${z}) rotate(${deg}deg)`;
+  if (els.lightboxZoomLabel) {
+    els.lightboxZoomLabel.textContent = `${Math.round(z * 100)}%`;
+  }
+}
+
+function downloadChatImage(imageUrl, suggestedName = '') {
+  if (!imageUrl) return;
+  const cleanName = suggestedName || `dmcare_img_${Date.now()}.png`;
+  const href = `/api/media/download?url=${encodeURIComponent(imageUrl)}&name=${encodeURIComponent(cleanName)}`;
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = cleanName;
+  a.rel = 'noopener noreferrer';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  showToast('กำลังบันทึกรูปภาพลงเครื่อง... ⬇️');
+}
+
+async function fetchSameOriginImageBlob(imageUrl) {
+  const proxyUrl = `/api/media/download?inline=1&url=${encodeURIComponent(imageUrl)}`;
+  const res = await fetch(proxyUrl, { credentials: 'same-origin' });
+  if (res.ok) return res.blob();
+  const fallback = await fetch(imageUrl);
+  if (!fallback.ok) throw new Error('โหลดไฟล์รูปไม่สำเร็จ');
+  return fallback.blob();
+}
+
+async function copyChatImageToClipboard(imageUrl) {
+  if (!imageUrl) return;
+  if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {
+    showToast('เบราว์เซอร์นี้ไม่รองรับคัดลอกรูปตรง กรุณากด "⬇️ บันทึกรูป" แทน');
+    return;
+  }
+  try {
+    showToast('กำลังคัดลอกรูปลงคลิปบอร์ด...');
+    const blob = await fetchSameOriginImageBlob(imageUrl);
+    let pngBlob = blob;
+    if (blob.type !== 'image/png') {
+      const bitmap = await createImageBitmap(blob);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close?.();
+      pngBlob = await new Promise((resolve, reject) => {
+        canvas.toBlob((out) => (out ? resolve(out) : reject(new Error('แปลงรูปไม่สำเร็จ'))), 'image/png');
+      });
+    }
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+    showToast('คัดลอกรูปแล้ว! กด Cmd/Ctrl+V วางส่งหัวหน้าได้เลย 📋');
+  } catch (err) {
+    showToast(`คัดลอกรูปไม่สำเร็จ: ${err.message} (ลองกด "⬇️ บันทึกรูป" แทน)`);
+  }
+}
+
+async function scanQrFromImageUrl(imageUrl) {
+  if (typeof window.BarcodeDetector !== 'function') {
+    return { supported: false, qrRaw: '' };
+  }
+  try {
+    const blob = await fetchSameOriginImageBlob(imageUrl);
+    const bitmap = await createImageBitmap(blob);
+    const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+    const results = await detector.detect(bitmap);
+    bitmap.close?.();
+    const first = (results || []).find((r) => r && r.rawValue);
+    return { supported: true, qrRaw: first ? String(first.rawValue).trim() : '' };
+  } catch {
+    return { supported: true, qrRaw: '' };
+  }
+}
+
+function openLightbox(imageUrl, { allowSubmitSlip = false } = {}) {
+  state.lightboxUrl = imageUrl;
+  state.lightboxZoom = 1;
+  state.lightboxRotate = 0;
   els.lightboxImg.src = imageUrl;
+  applyLightboxTransform();
+  if (els.lightboxSendSlipBtn) {
+    els.lightboxSendSlipBtn.classList.toggle('hidden', !(allowSubmitSlip && state.activeConversation));
+  }
   els.lightboxDialog.showModal();
 }
 
@@ -4005,9 +4128,41 @@ function renderActiveChat(conv) {
       img.alt = m.content_text || (isStickerMsg ? 'สติกเกอร์' : 'รูปภาพในแชท');
       img.loading = 'lazy';
       if (!isStickerMsg) {
-        img.addEventListener('click', () => openLightbox(m.media_url));
+        img.addEventListener('click', () => openLightbox(m.media_url, { allowSubmitSlip: true }));
       }
       row.append(img);
+
+      if (!isStickerMsg) {
+        const imgActBar = document.createElement('div');
+        imgActBar.className = 'msg-img-actions';
+
+        const dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.className = 'msg-img-act-btn';
+        dlBtn.textContent = '⬇️ บันทึก';
+        dlBtn.title = 'บันทึกรูปภาพลงเครื่อง';
+        dlBtn.addEventListener('click', () => {
+          const safeCust = String(conv.customer_name || 'slip').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
+          downloadChatImage(m.media_url, `${safeCust}_${Date.now()}.png`);
+        });
+
+        const cpBtn = document.createElement('button');
+        cpBtn.type = 'button';
+        cpBtn.className = 'msg-img-act-btn';
+        cpBtn.textContent = '📋 คัดลอก';
+        cpBtn.title = 'คัดลอกรูปลงคลิปบอร์ด แล้ววาง (Cmd/Ctrl+V) ส่งกลุ่มหัวหน้าได้ทันที';
+        cpBtn.addEventListener('click', () => copyChatImageToClipboard(m.media_url));
+
+        const slipBtn = document.createElement('button');
+        slipBtn.type = 'button';
+        slipBtn.className = 'msg-img-act-btn slip';
+        slipBtn.textContent = '📌 ส่งตรวจสลิป';
+        slipBtn.title = 'สแกน QR กันสลิปซ้ำ และส่งให้หัวหน้าเช็ค Statement';
+        slipBtn.addEventListener('click', () => openSubmitSlipDialog(m.media_url));
+
+        imgActBar.append(dlBtn, cpBtn, slipBtn);
+        row.append(imgActBar);
+      }
     }
 
     const trimmedText = String(m.content_text || '').trim();
@@ -4761,6 +4916,36 @@ function connectSse() {
       }
     } catch {
       // Ignore background refresh error
+    }
+  });
+
+  es.addEventListener('slip_check_updated', (event) => {
+    try {
+      const payload = JSON.parse(event.data);
+      if (typeof payload.pendingCount === 'number') {
+        state.pendingSlipChecks = payload.pendingCount;
+        renderSlipQueueBadge();
+      }
+      if (els.slipQueueDialog?.open) {
+        loadSlipQueue();
+      }
+      const slip = payload.slip;
+      if (!slip) return;
+      if (payload.action === 'created' && slip.submitted_by_agent_id !== state.currentUser?.id && state.currentUser?.is_manager) {
+        playNotificationSound('line');
+        showToast(
+          `🧾 มีสลิปใหม่รอตรวจ: ${slip.customer_name || 'ลูกค้า'}${slip.claimed_amount ? ` (${formatBaht(slip.claimed_amount)}฿)` : ''}${slip.duplicate_of_id ? ' ⚠️ ซ้ำ!' : ''}`,
+          { onClick: () => openSlipQueueDialog('pending') }
+        );
+      } else if (payload.action === 'reviewed' && slip.reviewed_by_agent_id !== state.currentUser?.id) {
+        const verdictText = slip.status === 'approved' ? '✅ ยอดเข้าจริง' : '❌ ไม่พบยอด/ไม่ผ่าน';
+        showToast(
+          `🧾 ผลตรวจสลิป (${slip.customer_name || 'ลูกค้า'}): ${verdictText}${slip.review_note ? ` — ${slip.review_note}` : ''}`,
+          { onClick: () => openSlipQueueDialog('all') }
+        );
+      }
+    } catch {
+      // ignore SSE parse error
     }
   });
 
@@ -6099,6 +6284,374 @@ function toggleInfoPanel() {
 }
 
 // -----------------------------------------------------------------------------
+// 12. Slip Verification Queue & BOT MiniQR Duplicate Detection
+// -----------------------------------------------------------------------------
+function renderSlipQueueBadge() {
+  const count = Number(state.pendingSlipChecks || 0);
+  if (els.slipQueueBadge) updateBadge(els.slipQueueBadge, count);
+  if (els.miniSlipQueueDot) {
+    els.miniSlipQueueDot.textContent = count > 99 ? '99+' : String(count);
+    els.miniSlipQueueDot.classList.toggle('hidden', count <= 0);
+  }
+  if (els.slipQueueCountPill) {
+    els.slipQueueCountPill.textContent = `รอตรวจ ${count}`;
+  }
+}
+
+async function openSubmitSlipDialog(imageUrl) {
+  if (!els.submitSlipDialog || !imageUrl) return;
+  const conv = state.activeConversation;
+  state.submitSlipContext = {
+    imageUrl,
+    qrRaw: '',
+    conversationId: conv?.id || null,
+    channelId: conv?.channel_id || null,
+    customerId: conv?.customer_id || null,
+    customerName: conv?.customer_name || '',
+    shopLabel: conv ? `${conv.platform === 'facebook' ? 'FB' : 'LINE'} ${conv.shop_code || ''} · ${conv.channel_name || ''}` : '',
+  };
+
+  if (els.submitSlipThumb) els.submitSlipThumb.src = imageUrl;
+  if (els.submitSlipPeerInfo) {
+    els.submitSlipPeerInfo.textContent = conv
+      ? `${conv.customer_name || 'ลูกค้า'} (${state.submitSlipContext.shopLabel})`
+      : 'สลิปโอนเงิน';
+  }
+  if (els.submitSlipAmountInput) els.submitSlipAmountInput.value = '';
+  if (els.submitSlipUsernameInput) els.submitSlipUsernameInput.value = conv?.customer_username || '';
+  if (els.submitSlipNoteInput) els.submitSlipNoteInput.value = '';
+
+  if (els.submitSlipPrecheckBox) {
+    els.submitSlipPrecheckBox.className = 'slip-precheck-box';
+    els.submitSlipPrecheckBox.textContent = '⏳ กำลังสแกน QR สลิปไทย & ตรวจสอบสลิปซ้ำข้ามร้าน...';
+  }
+
+  if (els.lightboxDialog?.open) els.lightboxDialog.close();
+  if (!els.submitSlipDialog.open) els.submitSlipDialog.showModal();
+
+  // Auto-scan QR on-device + run server precheck (BOT MiniQR + SHA-256 duplicate check)
+  try {
+    const scan = await scanQrFromImageUrl(imageUrl);
+    if (state.submitSlipContext?.imageUrl !== imageUrl) return;
+    state.submitSlipContext.qrRaw = scan.qrRaw || '';
+
+    const pre = await api('/api/slip-checks/precheck', {
+      method: 'POST',
+      body: JSON.stringify({ imageUrl, qrRaw: scan.qrRaw || '' }),
+    });
+    if (state.submitSlipContext?.imageUrl !== imageUrl) return;
+
+    const lines = [];
+    if (pre.qrInfo?.valid) {
+      lines.push(`🏦 พบ QR สลิปไทย: ${pre.qrInfo.bankName} (รหัส ${pre.qrInfo.bankCode})`);
+      lines.push(`🔑 เลขอ้างอิง (TransRef): ${pre.qrInfo.transRef}`);
+    } else if (!scan.supported) {
+      lines.push('ℹ️ เบราว์เซอร์นี้ไม่รองรับสแกน QR อัตโนมัติ (ระบบยังเช็คไฟล์ภาพซ้ำและส่งให้หัวหน้าตรวจได้ตามปกติ)');
+    } else {
+      lines.push('ℹ️ ไม่พบ QR Code บนรูปภาพนี้ (ยังส่งให้หัวหน้าเช็ค Statement ได้ตามปกติ)');
+    }
+
+    if (pre.duplicate) {
+      els.submitSlipPrecheckBox.className = 'slip-precheck-box danger';
+      lines.unshift(pre.duplicate.message);
+    } else {
+      els.submitSlipPrecheckBox.className = pre.qrInfo?.valid ? 'slip-precheck-box ok' : 'slip-precheck-box';
+      lines.push('✅ ยังไม่พบประวัติสลิปซ้ำในระบบ');
+    }
+
+    els.submitSlipPrecheckBox.replaceChildren();
+    lines.forEach((txt, i) => {
+      const div = document.createElement('div');
+      if (i === 0 && pre.duplicate) div.style.fontWeight = '800';
+      div.textContent = txt;
+      els.submitSlipPrecheckBox.append(div);
+    });
+  } catch {
+    if (els.submitSlipPrecheckBox) {
+      els.submitSlipPrecheckBox.className = 'slip-precheck-box';
+      els.submitSlipPrecheckBox.textContent = 'ℹ️ พร้อมส่งสลิปให้หัวหน้าตรวจสอบ';
+    }
+  }
+}
+
+async function openSlipQueueDialog(initialStatus = null) {
+  if (!els.slipQueueDialog) return;
+  if (initialStatus) {
+    state.slipQueueStatus = initialStatus;
+    document.querySelectorAll('#slipQueueFilterPills .team-filter-pill').forEach((b) => {
+      b.classList.toggle('active', b.dataset.slipStatus === state.slipQueueStatus);
+    });
+  }
+  if (!els.slipQueueDialog.open) {
+    els.slipQueueDialog.showModal();
+  }
+  await loadSlipQueue();
+}
+
+async function loadSlipQueue() {
+  if (!els.slipQueueList) return;
+  const loading = document.createElement('div');
+  loading.style.cssText = 'padding:20px;text-align:center;color:#64748b;font-size:13px;';
+  loading.textContent = 'กำลังโหลดคิวตรวจสลิป...';
+  els.slipQueueList.replaceChildren(loading);
+
+  try {
+    const qs = new URLSearchParams({
+      status: state.slipQueueStatus || 'pending',
+      q: state.slipQueueSearch || '',
+    });
+    const data = await api(`/api/slip-checks?${qs.toString()}`);
+    state.pendingSlipChecks = Number(data.pendingCount || 0);
+    renderSlipQueueBadge();
+
+    const slips = data.slips || [];
+    const canReview = Boolean(data.canReview);
+
+    if (slips.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'padding:28px;text-align:center;color:#64748b;font-size:13px;';
+      empty.textContent = state.slipQueueStatus === 'pending'
+        ? 'ไม่มีสลิปรอตรวจในขณะนี้ 🎉'
+        : 'ไม่พบรายการสลิปในหมวดนี้';
+      els.slipQueueList.replaceChildren(empty);
+      return;
+    }
+
+    const statusBadgeMap = {
+      pending: { cls: 'PENDING', label: '⏳ รอหัวหน้าตรวจ' },
+      approved: { cls: 'PAID', label: '✅ ยอดเข้าจริง' },
+      rejected: { cls: 'MERGED', label: '❌ ไม่พบยอด / ปลอม' },
+    };
+
+    const cards = slips.map((s) => {
+      const card = document.createElement('div');
+      card.className = `slip-card status-${s.status || 'pending'}${s.duplicate_of_id ? ' is-duplicate' : ''}`;
+
+      // Thumbnail
+      const thumbBtn = document.createElement('button');
+      thumbBtn.type = 'button';
+      thumbBtn.className = 'slip-thumb-btn';
+      thumbBtn.title = 'คลิกดูสลิปขนาดใหญ่ / ซูม / หมุน / บันทึก';
+      const thumbImg = document.createElement('img');
+      thumbImg.src = s.image_url;
+      thumbImg.alt = 'รูปสลิป';
+      thumbImg.loading = 'lazy';
+      thumbBtn.append(thumbImg);
+      thumbBtn.addEventListener('click', () => openLightbox(s.image_url, { allowSubmitSlip: false }));
+
+      // Body
+      const body = document.createElement('div');
+      body.className = 'slip-card-body';
+
+      const head = document.createElement('div');
+      head.className = 'slip-card-head';
+
+      const titleSide = document.createElement('div');
+      titleSide.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+      const stInfo = statusBadgeMap[s.status] || statusBadgeMap.pending;
+      const stPill = document.createElement('span');
+      stPill.className = `soidao-status-badge ${stInfo.cls}`;
+      stPill.textContent = stInfo.label;
+      titleSide.append(stPill);
+
+      if (s.channel_shop_code) {
+        const chPill = document.createElement('span');
+        chPill.className = `channel-pill ${s.channel_platform || 'line'}`;
+        chPill.textContent = `${s.channel_platform === 'facebook' ? 'FB' : 'LINE'} ${s.channel_shop_code}`;
+        if (s.channel_theme_color) applyShopPillTheme(chPill, s.channel_theme_color);
+        titleSide.append(chPill);
+      }
+
+      const custName = document.createElement('strong');
+      custName.style.fontSize = '13.5px';
+      custName.textContent = s.customer_name || 'ลูกค้า';
+      titleSide.append(custName);
+
+      if (s.customer_username) {
+        const uSpan = document.createElement('span');
+        uSpan.className = 'agent-chip';
+        uSpan.textContent = `👤 ${s.customer_username}`;
+        titleSide.append(uSpan);
+      }
+
+      const amtSide = document.createElement('strong');
+      amtSide.style.cssText = 'font-size:16px;color:#059669;white-space:nowrap;';
+      amtSide.textContent = s.claimed_amount !== null && s.claimed_amount !== undefined
+        ? `${formatBaht(s.claimed_amount)} ฿`
+        : 'ไม่ระบุยอด';
+
+      head.append(titleSide, amtSide);
+      body.append(head);
+
+      // Duplicate anti-fraud alert
+      if (s.duplicate_of_id || s.duplicate_reason) {
+        const dupBox = document.createElement('div');
+        dupBox.className = 'soidao-alert-box danger';
+        dupBox.style.padding = '7px 10px';
+        dupBox.textContent = `🚨 ตรวจพบสลิปซ้ำ: ${s.duplicate_reason || 'เคยมีการส่งสลิปนี้แล้วในระบบ!'}`;
+        body.append(dupBox);
+      }
+
+      // QR info pill
+      if (s.trans_ref) {
+        const qrPill = document.createElement('div');
+        qrPill.className = 'slip-qr-pill';
+        qrPill.textContent = `🏦 ${s.bank_name || `ธนาคาร ${s.bank_code}`} · Ref: ${s.trans_ref}`;
+        body.append(qrPill);
+      }
+
+      if (s.admin_note) {
+        const noteEl = document.createElement('div');
+        noteEl.style.cssText = 'font-size:12.5px;color:#334155;';
+        noteEl.textContent = `💬 โน้ตแอดมิน: ${s.admin_note}`;
+        body.append(noteEl);
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'team-card-meta';
+      meta.textContent = `ส่งตรวจโดย ${s.submitted_by_name || 'แอดมิน'} · ${formatTime(s.created_at)}`;
+      body.append(meta);
+
+      if (s.status !== 'pending' && s.reviewed_by_name) {
+        const revBox = document.createElement('div');
+        revBox.className = `soidao-alert-box ${s.status === 'approved' ? 'success' : 'danger'}`;
+        revBox.style.padding = '7px 10px';
+        revBox.textContent = `${s.status === 'approved' ? '✅ ยืนยันยอดเข้าโดย' : '❌ ปฏิเสธโดย'} ${s.reviewed_by_name}${s.reviewed_at ? ` (${formatTime(s.reviewed_at)})` : ''}${s.review_note ? ` · ${s.review_note}` : ''}`;
+        body.append(revBox);
+      }
+
+      // Quick utility buttons
+      const utilRow = document.createElement('div');
+      utilRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:2px;';
+
+      if (s.conversation_id) {
+        const chatBtn = document.createElement('button');
+        chatBtn.type = 'button';
+        chatBtn.className = 'btn btn-secondary compact';
+        chatBtn.textContent = '💬 เปิดแชทลูกค้า';
+        chatBtn.addEventListener('click', async () => {
+          els.slipQueueDialog?.close();
+          await selectConversation(s.conversation_id);
+        });
+        utilRow.append(chatBtn);
+      }
+
+      const cpBtn = document.createElement('button');
+      cpBtn.type = 'button';
+      cpBtn.className = 'btn btn-secondary compact';
+      cpBtn.textContent = '📋 คัดลอกรูป';
+      cpBtn.addEventListener('click', () => copyChatImageToClipboard(s.image_url));
+
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'btn btn-secondary compact';
+      dlBtn.textContent = '⬇️ บันทึกรูป';
+      dlBtn.addEventListener('click', () => downloadChatImage(s.image_url, `slip_${s.id}.png`));
+
+      utilRow.append(cpBtn, dlBtn);
+      body.append(utilRow);
+
+      // Supervisor review controls
+      if (canReview) {
+        const revBar = document.createElement('div');
+        revBar.className = 'slip-review-bar';
+
+        if (s.status === 'pending') {
+          const revNoteInput = document.createElement('input');
+          revNoteInput.type = 'text';
+          revNoteInput.className = 'text-input compact slip-review-note-input';
+          revNoteInput.placeholder = 'บันทึกผลตรวจ Statement (ไม่บังคับ เช่น เข้ากสิกร 22:10 ตรง)';
+
+          const approveBtn = document.createElement('button');
+          approveBtn.type = 'button';
+          approveBtn.className = 'btn btn-approve compact';
+          approveBtn.textContent = '✅ ยอดเข้าจริง';
+          approveBtn.addEventListener('click', async () => {
+            approveBtn.disabled = true;
+            try {
+              await api(`/api/slip-checks/${s.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ status: 'approved', reviewNote: revNoteInput.value.trim() }),
+              });
+              showToast('✅ ยืนยันยอดเข้าจริงแล้ว แจ้งเตือนกลับแอดมินทันที!');
+              await loadSlipQueue();
+            } catch (err) {
+              showToast(`ทำรายการไม่สำเร็จ: ${err.message}`);
+              approveBtn.disabled = false;
+            }
+          });
+
+          const rejectBtn = document.createElement('button');
+          rejectBtn.type = 'button';
+          rejectBtn.className = 'btn btn-danger compact';
+          rejectBtn.textContent = '❌ ไม่พบยอด / ปลอม';
+          rejectBtn.addEventListener('click', async () => {
+            rejectBtn.disabled = true;
+            try {
+              await api(`/api/slip-checks/${s.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ status: 'rejected', reviewNote: revNoteInput.value.trim() || 'ไม่พบยอดใน Statement' }),
+              });
+              showToast('❌ บันทึกปฏิเสธสลิปแล้ว แจ้งเตือนกลับแอดมินทันที');
+              await loadSlipQueue();
+            } catch (err) {
+              showToast(`ทำรายการไม่สำเร็จ: ${err.message}`);
+              rejectBtn.disabled = false;
+            }
+          });
+
+          revBar.append(revNoteInput, approveBtn, rejectBtn);
+        } else {
+          const reopenBtn = document.createElement('button');
+          reopenBtn.type = 'button';
+          reopenBtn.className = 'btn btn-secondary compact';
+          reopenBtn.textContent = '↺ ย้อนกลับเป็นรอตรวจ';
+          reopenBtn.addEventListener('click', async () => {
+            try {
+              await api(`/api/slip-checks/${s.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ status: 'pending', reviewNote: '' }),
+              });
+              await loadSlipQueue();
+            } catch (err) {
+              showToast(`อัปเดตไม่สำเร็จ: ${err.message}`);
+            }
+          });
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-danger compact';
+          delBtn.textContent = 'ลบ';
+          delBtn.addEventListener('click', async () => {
+            if (!window.confirm('ลบรายการตรวจสลิปนี้ออกจากคิวใช่หรือไม่?')) return;
+            try {
+              await api(`/api/slip-checks/${s.id}`, { method: 'DELETE' });
+              await loadSlipQueue();
+            } catch (err) {
+              showToast(`ลบไม่สำเร็จ: ${err.message}`);
+            }
+          });
+
+          revBar.append(reopenBtn, delBtn);
+        }
+
+        body.append(revBar);
+      }
+
+      card.append(thumbBtn, body);
+      return card;
+    });
+
+    els.slipQueueList.replaceChildren(...cards);
+  } catch (err) {
+    const errDiv = document.createElement('div');
+    errDiv.className = 'soidao-alert-box danger';
+    errDiv.textContent = `โหลดคิวตรวจสลิปไม่สำเร็จ: ${err.message}`;
+    els.slipQueueList.replaceChildren(errDiv);
+  }
+}
+
+// -----------------------------------------------------------------------------
 // Event Bindings
 // -----------------------------------------------------------------------------
 function bindEvents() {
@@ -6252,7 +6805,9 @@ function bindEvents() {
       els.manageQuickRepliesDialog.open ||
       els.changePwDialog.open ||
       els.lightboxDialog.open ||
-      els.soidaoDialog?.open
+      els.soidaoDialog?.open ||
+      els.submitSlipDialog?.open ||
+      els.slipQueueDialog?.open
     ) {
       return;
     }
@@ -7098,6 +7653,98 @@ function bindEvents() {
 
   // Audit Log Viewer modal events
   els.openAuditLogBtn?.addEventListener('click', () => openAuditLogViewer());
+
+  // Enhanced Lightbox (Zoom / Rotate / Copy / Download / Submit Slip)
+  els.lightboxZoomInBtn?.addEventListener('click', () => {
+    state.lightboxZoom = Math.min(3.5, (state.lightboxZoom || 1) + 0.25);
+    applyLightboxTransform();
+  });
+  els.lightboxZoomOutBtn?.addEventListener('click', () => {
+    state.lightboxZoom = Math.max(0.5, (state.lightboxZoom || 1) - 0.25);
+    applyLightboxTransform();
+  });
+  els.lightboxRotateBtn?.addEventListener('click', () => {
+    state.lightboxRotate = ((state.lightboxRotate || 0) + 90) % 360;
+    applyLightboxTransform();
+  });
+  els.lightboxResetBtn?.addEventListener('click', () => {
+    state.lightboxZoom = 1;
+    state.lightboxRotate = 0;
+    applyLightboxTransform();
+  });
+  els.lightboxCopyBtn?.addEventListener('click', () => copyChatImageToClipboard(state.lightboxUrl));
+  els.lightboxDownloadBtn?.addEventListener('click', () => downloadChatImage(state.lightboxUrl));
+  els.lightboxSendSlipBtn?.addEventListener('click', () => openSubmitSlipDialog(state.lightboxUrl));
+  els.lightboxStage?.addEventListener('wheel', (e) => {
+    if (!els.lightboxDialog?.open) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.15 : -0.15;
+    state.lightboxZoom = Math.max(0.5, Math.min(3.5, (state.lightboxZoom || 1) + delta));
+    applyLightboxTransform();
+  }, { passive: false });
+  els.lightboxImg?.addEventListener('dblclick', () => {
+    state.lightboxZoom = state.lightboxZoom > 1.1 ? 1 : 1.75;
+    applyLightboxTransform();
+  });
+
+  // Slip Submit & Slip Verification Queue events
+  els.openSlipQueueBtn?.addEventListener('click', () => openSlipQueueDialog());
+  els.miniSlipQueueBtn?.addEventListener('click', () => openSlipQueueDialog());
+  els.slipQueueRefreshBtn?.addEventListener('click', () => loadSlipQueue());
+  els.submitSlipThumbBtn?.addEventListener('click', () => {
+    if (state.submitSlipContext?.imageUrl) {
+      openLightbox(state.submitSlipContext.imageUrl, { allowSubmitSlip: false });
+    }
+  });
+  els.submitSlipForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const ctx = state.submitSlipContext;
+    if (!ctx?.imageUrl) return;
+    if (els.submitSlipConfirmBtn) els.submitSlipConfirmBtn.disabled = true;
+    try {
+      const res = await api('/api/slip-checks', {
+        method: 'POST',
+        body: JSON.stringify({
+          imageUrl: ctx.imageUrl,
+          qrRaw: ctx.qrRaw || '',
+          conversationId: ctx.conversationId,
+          channelId: ctx.channelId,
+          customerId: ctx.customerId,
+          customerName: ctx.customerName,
+          customerUsername: els.submitSlipUsernameInput?.value.trim() || '',
+          claimedAmount: els.submitSlipAmountInput?.value.trim() || null,
+          adminNote: els.submitSlipNoteInput?.value.trim() || '',
+        }),
+      });
+      state.pendingSlipChecks = Number(res.pendingCount || 0);
+      renderSlipQueueBadge();
+      els.submitSlipDialog?.close();
+      showToast('📌 ส่งสลิปเข้าคิวให้หัวหน้าตรวจสอบเรียบร้อยแล้ว!', {
+        onClick: () => openSlipQueueDialog('pending'),
+      });
+    } catch (err) {
+      showToast(`ส่งสลิปไม่สำเร็จ: ${err.message}`);
+    } finally {
+      if (els.submitSlipConfirmBtn) els.submitSlipConfirmBtn.disabled = false;
+    }
+  });
+  document.querySelectorAll('#slipQueueFilterPills .team-filter-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.slipQueueStatus = btn.dataset.slipStatus || 'pending';
+      document.querySelectorAll('#slipQueueFilterPills .team-filter-pill').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      loadSlipQueue();
+    });
+  });
+  let slipSearchTimer = null;
+  els.slipQueueSearchInput?.addEventListener('input', () => {
+    clearTimeout(slipSearchTimer);
+    slipSearchTimer = setTimeout(() => {
+      state.slipQueueSearch = els.slipQueueSearchInput.value;
+      loadSlipQueue();
+    }, 220);
+  });
 
   // Soi Dao Quick Check & Fulfillment Popup events
   els.openSoidaoBtn?.addEventListener('click', () => openSoidaoPopup());
@@ -8158,6 +8805,7 @@ async function startAuthenticatedSession(user) {
   state.geminiEnabled = Boolean(boot.geminiEnabled);
   state.soidaoEnabled = Boolean(boot.soidaoEnabled);
   state.soidaoBaseUrl = boot.soidaoBaseUrl || '';
+  state.pendingSlipChecks = Number(boot.pendingSlipChecks || 0);
   state.liveDeliveryEnabled = Boolean(boot.liveDeliveryEnabled);
   state.publicBaseUrl = boot.publicBaseUrl || '';
   state.presence = boot.presence || {};
@@ -8170,6 +8818,7 @@ async function startAuthenticatedSession(user) {
   renderQuickReplies();
   renderCampaignSelectors();
   renderTeamBoardBadges();
+  renderSlipQueueBadge();
   renderActiveChat(null);
   await loadConversations();
 

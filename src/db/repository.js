@@ -2742,6 +2742,187 @@ export function createRepository(db, encryptionKey) {
       db.prepare('DELETE FROM workspace_roles WHERE id = ?').run(id);
       return { deleted: true, id };
     },
+
+    // ---- Slip Verification Queue & Anti-Fraud Duplicate Detection ----
+    findDuplicateSlipCheck({ workspaceId = 'ws_default', bankCode = '', transRef = '', imageSha256 = '', excludeId = null } = {}) {
+      const cleanRef = String(transRef || '').trim();
+      const cleanBank = String(bankCode || '').trim();
+      const cleanSha = String(imageSha256 || '').trim();
+
+      if (cleanRef) {
+        const row = db.prepare(`
+          SELECT s.*, ch.shop_code AS channel_shop_code, ch.name AS channel_name, ch.platform AS channel_platform
+          FROM slip_checks s
+          LEFT JOIN channels ch ON ch.id = s.channel_id
+          WHERE s.workspace_id = ?
+            AND s.trans_ref = ?
+            AND (? = '' OR s.bank_code = ?)
+            AND (? IS NULL OR s.id != ?)
+          ORDER BY s.created_at ASC
+          LIMIT 1
+        `).get(workspaceId, cleanRef, cleanBank, cleanBank, excludeId, excludeId);
+        if (row) return { matchType: 'qr_trans_ref', existing: row };
+      }
+
+      if (cleanSha) {
+        const row = db.prepare(`
+          SELECT s.*, ch.shop_code AS channel_shop_code, ch.name AS channel_name, ch.platform AS channel_platform
+          FROM slip_checks s
+          LEFT JOIN channels ch ON ch.id = s.channel_id
+          WHERE s.workspace_id = ?
+            AND s.image_sha256 = ?
+            AND (? IS NULL OR s.id != ?)
+          ORDER BY s.created_at ASC
+          LIMIT 1
+        `).get(workspaceId, cleanSha, excludeId, excludeId);
+        if (row) return { matchType: 'image_sha256', existing: row };
+      }
+
+      return null;
+    },
+
+    createSlipCheck({
+      workspaceId = 'ws_default',
+      conversationId = null,
+      channelId = null,
+      customerId = null,
+      customerName = '',
+      customerUsername = '',
+      imageUrl,
+      imageSha256 = '',
+      qrRaw = '',
+      bankCode = '',
+      bankName = '',
+      transRef = '',
+      claimedAmount = null,
+      adminNote = '',
+      duplicateOfId = null,
+      duplicateReason = '',
+      submittedByAgentId = null,
+      submittedByName = '',
+    }) {
+      const id = `slip_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      const amtNum = claimedAmount !== null && claimedAmount !== '' && Number.isFinite(Number(claimedAmount))
+        ? Number(claimedAmount)
+        : null;
+      db.prepare(`
+        INSERT INTO slip_checks (
+          id, workspace_id, conversation_id, channel_id, customer_id,
+          customer_name, customer_username, image_url, image_sha256,
+          qr_raw, bank_code, bank_name, trans_ref, claimed_amount,
+          admin_note, duplicate_of_id, duplicate_reason, status,
+          submitted_by_agent_id, submitted_by_name, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+      `).run(
+        id,
+        workspaceId,
+        conversationId || null,
+        channelId || null,
+        customerId || null,
+        String(customerName || '').trim().slice(0, 120),
+        String(customerUsername || '').trim().slice(0, 120),
+        String(imageUrl || '').trim(),
+        String(imageSha256 || '').trim(),
+        String(qrRaw || '').trim().slice(0, 500),
+        String(bankCode || '').trim().slice(0, 16),
+        String(bankName || '').trim().slice(0, 120),
+        String(transRef || '').trim().slice(0, 120),
+        amtNum,
+        String(adminNote || '').trim().slice(0, 500),
+        duplicateOfId || null,
+        String(duplicateReason || '').trim().slice(0, 300),
+        submittedByAgentId || null,
+        String(submittedByName || '').trim().slice(0, 120),
+        nowIso
+      );
+      return this.getSlipCheckById(id);
+    },
+
+    getSlipCheckById(id) {
+      return db.prepare(`
+        SELECT s.*, ch.shop_code AS channel_shop_code, ch.name AS channel_name,
+               ch.platform AS channel_platform, ch.theme_color AS channel_theme_color
+        FROM slip_checks s
+        LEFT JOIN channels ch ON ch.id = s.channel_id
+        WHERE s.id = ?
+      `).get(id) || null;
+    },
+
+    listSlipChecks({ workspaceId = 'ws_default', status = 'all', q = '', limit = 100 } = {}) {
+      const clauses = ['s.workspace_id = ?'];
+      const params = [workspaceId];
+      if (status && ['pending', 'approved', 'rejected'].includes(status)) {
+        clauses.push('s.status = ?');
+        params.push(status);
+      }
+      const cleanQ = String(q || '').trim().toLowerCase();
+      if (cleanQ) {
+        const like = `%${cleanQ}%`;
+        clauses.push(`(
+          LOWER(s.customer_name) LIKE ?
+          OR LOWER(s.customer_username) LIKE ?
+          OR LOWER(s.trans_ref) LIKE ?
+          OR LOWER(s.bank_name) LIKE ?
+          OR LOWER(s.admin_note) LIKE ?
+          OR LOWER(s.submitted_by_name) LIKE ?
+        )`);
+        params.push(like, like, like, like, like, like);
+      }
+      params.push(Math.min(200, Math.max(10, Number(limit) || 100)));
+      return db.prepare(`
+        SELECT s.*, ch.shop_code AS channel_shop_code, ch.name AS channel_name,
+               ch.platform AS channel_platform, ch.theme_color AS channel_theme_color
+        FROM slip_checks s
+        LEFT JOIN channels ch ON ch.id = s.channel_id
+        WHERE ${clauses.join(' AND ')}
+        ORDER BY CASE s.status WHEN 'pending' THEN 0 ELSE 1 END, s.created_at DESC
+        LIMIT ?
+      `).all(...params);
+    },
+
+    countPendingSlipChecks(workspaceId = 'ws_default') {
+      const row = db.prepare(`
+        SELECT COUNT(*) AS cnt FROM slip_checks WHERE workspace_id = ? AND status = 'pending'
+      `).get(workspaceId);
+      return Number(row?.cnt || 0);
+    },
+
+    reviewSlipCheck({ id, workspaceId = 'ws_default', status, reviewNote = '', reviewerId = null, reviewerName = '' }) {
+      const existing = this.getSlipCheckById(id);
+      if (!existing || existing.workspace_id !== workspaceId) return null;
+      if (!['approved', 'rejected', 'pending'].includes(status)) {
+        const err = new Error('สถานะไม่ถูกต้อง');
+        err.statusCode = 400;
+        throw err;
+      }
+      const nowIso = status === 'pending' ? null : new Date().toISOString();
+      db.prepare(`
+        UPDATE slip_checks
+        SET status = ?,
+            review_note = ?,
+            reviewed_by_agent_id = ?,
+            reviewed_by_name = ?,
+            reviewed_at = ?
+        WHERE id = ? AND workspace_id = ?
+      `).run(
+        status,
+        String(reviewNote || '').trim().slice(0, 500),
+        status === 'pending' ? null : reviewerId,
+        status === 'pending' ? '' : String(reviewerName || '').trim().slice(0, 120),
+        nowIso,
+        id,
+        workspaceId
+      );
+      return this.getSlipCheckById(id);
+    },
+
+    deleteSlipCheck(id, workspaceId = 'ws_default') {
+      const existing = this.getSlipCheckById(id);
+      if (!existing || existing.workspace_id !== workspaceId) return null;
+      db.prepare('DELETE FROM slip_checks WHERE id = ? AND workspace_id = ?').run(id, workspaceId);
+      return { deleted: true, id };
+    },
   };
 }
 

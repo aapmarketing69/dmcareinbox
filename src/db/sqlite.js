@@ -310,6 +310,38 @@ CREATE TABLE IF NOT EXISTS channel_events (
 
 CREATE INDEX IF NOT EXISTS idx_channel_events_ws ON channel_events(workspace_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_channel_events_ch ON channel_events(channel_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS slip_checks (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
+  conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+  channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL,
+  customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL,
+  customer_name TEXT NOT NULL DEFAULT '',
+  customer_username TEXT NOT NULL DEFAULT '',
+  image_url TEXT NOT NULL,
+  image_sha256 TEXT NOT NULL DEFAULT '',
+  qr_raw TEXT NOT NULL DEFAULT '',
+  bank_code TEXT NOT NULL DEFAULT '',
+  bank_name TEXT NOT NULL DEFAULT '',
+  trans_ref TEXT NOT NULL DEFAULT '',
+  claimed_amount REAL,
+  admin_note TEXT NOT NULL DEFAULT '',
+  duplicate_of_id TEXT,
+  duplicate_reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  submitted_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+  submitted_by_name TEXT NOT NULL DEFAULT '',
+  reviewed_by_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+  reviewed_by_name TEXT NOT NULL DEFAULT '',
+  review_note TEXT NOT NULL DEFAULT '',
+  reviewed_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_slip_checks_ws ON slip_checks(workspace_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_slip_checks_ref ON slip_checks(workspace_id, bank_code, trans_ref);
+CREATE INDEX IF NOT EXISTS idx_slip_checks_sha ON slip_checks(workspace_id, image_sha256);
 `;
 
 export function initDb(customDbPath, customEncryptionKey, options = {}) {
