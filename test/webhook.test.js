@@ -3344,3 +3344,76 @@ test('Multi-Bubble 1-Coupon Reply (up to 5 bubbles) & LINE Quick Reply Buttons s
     await liveApp.close();
   }
 });
+
+test('30. Failover Health Check (/health/failover): verifies DB + LINE API reachability and returns 503 on outage', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnichat-failover-'));
+  let lineMode = 'ok';
+  let probeCalls = 0;
+
+  const mockFetch = async (url) => {
+    if (String(url).startsWith('https://api.line.me/')) {
+      probeCalls += 1;
+      if (lineMode === 'ok') {
+        return { ok: false, status: 401, text: async () => '{"message":"Authentication failed"}' };
+      }
+      if (lineMode === '502') {
+        return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+      }
+      const err = new Error('fetch failed');
+      err.cause = { code: 'EAI_AGAIN' };
+      throw err;
+    }
+    return { ok: true, status: 200, text: async () => '{}' };
+  };
+
+  const foApp = await createApp({
+    dbPath: path.join(dir, 'test.db'),
+    uploadsDir: path.join(dir, 'uploads'),
+    fetchImpl: mockFetch,
+    configOverride: {
+      liveDeliveryEnabled: true,
+      serverLabel: 'vps-sgp1',
+    },
+  });
+
+  try {
+    // 1. /health reports serverLabel and Cache-Control: no-store
+    const hRes = await foApp.inject({ method: 'GET', url: '/health' });
+    assert.equal(hRes.status, 200);
+    assert.equal(hRes.json().serverLabel, 'vps-sgp1');
+    assert.equal(hRes.headers['cache-control'] || hRes.headers['Cache-Control'], 'no-store');
+
+    // 2. /health/failover returns 200 when DB + api.line.me (HTTP 401) both succeed
+    const okRes = await foApp.inject({ method: 'GET', url: '/health/failover' });
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.json().status, 'ok');
+    assert.equal(okRes.json().serverLabel, 'vps-sgp1');
+    assert.equal(okRes.json().checks.db.ok, true);
+    assert.equal(okRes.json().checks.lineApi.ok, true);
+    assert.equal(okRes.json().checks.lineApi.statusCode, 401);
+    assert.equal(probeCalls, 1);
+
+    // 3. Cached probe does not spam api.line.me on immediate repeat call
+    const cachedRes = await foApp.inject({ method: 'GET', url: '/health/failover' });
+    assert.equal(cachedRes.status, 200);
+    assert.equal(cachedRes.json().checks.lineApi.cached, true);
+    assert.equal(probeCalls, 1);
+
+    // 4. Outbound DNS/network failure (EAI_AGAIN) triggers HTTP 503 so Cloudflare Load Balancer fails over!
+    lineMode = 'network_down';
+    const failRes = await foApp.inject({ method: 'GET', url: '/health/failover?nocache=1' });
+    assert.equal(failRes.status, 503);
+    assert.equal(failRes.json().status, 'degraded');
+    assert.equal(failRes.json().checks.db.ok, true);
+    assert.equal(failRes.json().checks.lineApi.ok, false);
+    assert.match(failRes.json().checks.lineApi.error, /EAI_AGAIN/);
+
+    // 5. LINE upstream 502 also triggers 503
+    lineMode = '502';
+    const badGwRes = await foApp.inject({ method: 'GET', url: '/health/failover?nocache=1' });
+    assert.equal(badGwRes.status, 503);
+    assert.equal(badGwRes.json().checks.lineApi.ok, false);
+  } finally {
+    await foApp.close();
+  }
+});

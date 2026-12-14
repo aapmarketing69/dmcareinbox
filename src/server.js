@@ -199,23 +199,115 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
   const cleanupTimer = setInterval(runWebhookCleanup, 12 * 60 * 60 * 1000);
   cleanupTimer.unref?.();
 
+  // Cached outbound LINE API reachability probe for Cloudflare Load Balancer (/health/failover)
+  let lineProbeCache = { checkedAt: 0, ok: true, statusCode: null, latencyMs: 0, error: null };
+
+  async function probeLineApi({ bypassCache = false } = {}) {
+    const now = Date.now();
+    const ttlMs = lineProbeCache.ok ? 15_000 : 5_000;
+    if (!bypassCache && lineProbeCache.checkedAt > 0 && now - lineProbeCache.checkedAt < ttlMs) {
+      return { ...lineProbeCache, cached: true };
+    }
+    const started = Date.now();
+    try {
+      const resp = await fetchImpl('https://api.line.me/v2/bot/info', {
+        method: 'GET',
+        signal: AbortSignal.timeout(3_000),
+      });
+      const latencyMs = Date.now() - started;
+      // LINE returns 401 without Authorization header — any HTTP < 500 proves DNS + TLS + LINE reachability
+      const ok = Number(resp.status) > 0 && Number(resp.status) < 500;
+      lineProbeCache = {
+        checkedAt: Date.now(),
+        ok,
+        statusCode: resp.status,
+        latencyMs,
+        error: ok ? null : `HTTP ${resp.status}`,
+      };
+      return { ...lineProbeCache, cached: false };
+    } catch (err) {
+      const latencyMs = Date.now() - started;
+      const code = err?.cause?.code || err?.code || '';
+      const msg = code ? `${err.message} (${code})` : String(err?.message || 'LINE probe failed');
+      lineProbeCache = {
+        checkedAt: Date.now(),
+        ok: false,
+        statusCode: null,
+        latencyMs,
+        error: msg,
+      };
+      return { ...lineProbeCache, cached: false };
+    }
+  }
+
+  async function pingDatabaseWithTimeout(timeoutMs = 3_000) {
+    const started = Date.now();
+    let timer = null;
+    try {
+      await Promise.race([
+        Promise.resolve().then(() => repo.ping()),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`DB ping timeout (${timeoutMs}ms)`)), timeoutMs);
+        }),
+      ]);
+      return { ok: true, latencyMs: Date.now() - started, error: null };
+    } catch (err) {
+      return { ok: false, latencyMs: Date.now() - started, error: String(err?.message || 'DB ping failed') };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   const handleRequest = async (req, res) => {
     try {
       const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
       const pathname = url.pathname;
       const method = req.method || 'GET';
 
-      // --- Health Check (Public) ---
+      // --- Health Check (Public, fast liveness for Docker / Railway) ---
       if (method === 'GET' && pathname === '/health') {
-        return sendJson(res, 200, {
-          status: 'ok',
-          version: '1.1.0',
-          brandName: config.brandName,
-          environment: config.isProduction ? 'production' : 'development',
-          dbEngine,
-          storageProvider: uploadService.storageProvider,
-          sseClients: sseHub.getClientCount(),
-        });
+        return sendJson(
+          res,
+          200,
+          {
+            status: 'ok',
+            version: '1.4.0',
+            brandName: config.brandName,
+            serverLabel: config.serverLabel,
+            environment: config.isProduction ? 'production' : 'development',
+            dbEngine,
+            storageProvider: uploadService.storageProvider,
+            sseClients: sseHub.getClientCount(),
+          },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
+      // --- Deep Failover Health Check (for Cloudflare Load Balancer Active-Passive Monitor) ---
+      // Returns 200 only when Database AND outbound LINE API connectivity are both healthy; otherwise 503.
+      if (method === 'GET' && pathname === '/health/failover') {
+        const checkLine = config.liveDeliveryEnabled || url.searchParams.get('checkLine') === '1';
+        const bypassCache = url.searchParams.get('nocache') === '1';
+        const [dbCheck, lineCheck] = await Promise.all([
+          pingDatabaseWithTimeout(3_000),
+          checkLine ? probeLineApi({ bypassCache }) : Promise.resolve({ ok: true, skipped: true }),
+        ]);
+        const healthy = Boolean(dbCheck.ok && lineCheck.ok);
+        return sendJson(
+          res,
+          healthy ? 200 : 503,
+          {
+            status: healthy ? 'ok' : 'degraded',
+            serverLabel: config.serverLabel,
+            dbEngine,
+            checks: {
+              db: dbCheck,
+              lineApi: lineCheck,
+            },
+            checkedAt: new Date().toISOString(),
+          },
+          { 'Cache-Control': 'no-store' }
+        );
       }
 
       // --- Public Image Serving (Local Disk fallback when Cloudflare R2 is not configured) ---

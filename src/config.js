@@ -59,5 +59,7 @@ export function getConfig() {
     // Soi Dao Credit Bridge (optional; links DmCare popup directly to Soidao live server)
     soidaoBaseUrl: (process.env.SOIDAO_BASE_URL || '').trim().replace(/\/+$/, ''),
     soidaoBridgeSecret: (process.env.SOIDAO_BRIDGE_SECRET || '').trim(),
+    // Origin server identifier for Cloudflare Load Balancer / Failover visibility (e.g. "vps-sgp1", "railway-backup")
+    serverLabel: (process.env.SERVER_LABEL || process.env.RAILWAY_SERVICE_NAME || 'primary').trim(),
   };
 }

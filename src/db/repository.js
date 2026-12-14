@@ -3014,6 +3014,11 @@ export function createRepository(db, encryptionKey) {
       db.prepare('DELETE FROM slip_checks WHERE id = ? AND workspace_id = ?').run(id, workspaceId);
       return { deleted: true, id };
     },
+
+    ping() {
+      db.prepare('SELECT 1').get();
+      return true;
+    },
   };
 }
 

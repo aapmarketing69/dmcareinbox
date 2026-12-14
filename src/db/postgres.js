@@ -3721,5 +3721,10 @@ export function createPgRepository(pool, encryptionKey) {
       await pool.query('DELETE FROM slip_checks WHERE id = $1 AND workspace_id = $2', [id, workspaceId]);
       return { deleted: true, id };
     },
+
+    async ping() {
+      await pool.query('SELECT 1');
+      return true;
+    },
   };
 }
