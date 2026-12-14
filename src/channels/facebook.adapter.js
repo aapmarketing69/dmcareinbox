@@ -181,11 +181,37 @@ export async function sendFacebookMessage({
   }
 
   const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(accessToken)}`;
-  const res = await fetchImpl(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  let res;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      res = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 3) {
+        await new Promise((r) => setTimeout(r, 350 * attempt));
+        continue;
+      }
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 350 * attempt));
+        continue;
+      }
+    }
+  }
+  if (lastErr) {
+    const code = lastErr?.cause?.code || lastErr?.cause?.name || lastErr?.message || 'network';
+    const wrapped = new Error(`เชื่อมต่อ Facebook API ไม่สำเร็จหลังลองซ้ำ 3 ครั้ง (${code}) กรุณากดส่งใหม่อีกครั้ง`);
+    wrapped.statusCode = 502;
+    wrapped.cause = lastErr;
+    throw wrapped;
+  }
 
   if (!res.ok) {
     const errText = await res.text();

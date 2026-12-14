@@ -38,9 +38,10 @@ export function parseLineWebhookEvents(payload) {
     }
 
     const timestampMs = ev.timestamp || Date.now();
-    // LINE replyToken expires quickly (~30-60s); treat as valid for 50s safely
+    // LINE replyToken stays valid for ~15-20 min; try free Reply API for up to 15 min
+    // (sendLineMessage automatically falls back to Push API if LINE returns 400 expired token)
     const replyToken = ev.replyToken || null;
-    const replyExpiresAt = replyToken ? new Date(Date.now() + 50_000).toISOString() : null;
+    const replyExpiresAt = replyToken ? new Date(Date.now() + 15 * 60_000).toISOString() : null;
     const stickerMediaUrl =
       messageType === 'sticker' && msg.stickerId
         ? `https://stickershop.line-scdn.net/stickershop/v1/sticker/${encodeURIComponent(msg.stickerId)}/android/sticker.png`
@@ -203,12 +204,58 @@ export async function sendLineMessage({
     ? { replyToken, messages }
     : { to: externalUserId, messages };
 
-  const res = await fetchImpl(endpoint, {
+function isTransientNetworkError(err) {
+  const code = String(err?.cause?.code || err?.code || '').toUpperCase();
+  const name = String(err?.cause?.name || err?.name || '');
+  const msg = String(err?.message || '').toLowerCase();
+  if (['EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET'].includes(code)) {
+    return true;
+  }
+  if (name === 'ConnectTimeoutError' || name === 'AbortError' || name === 'TimeoutError') return true;
+  return msg.includes('fetch failed') || msg.includes('timeout') || msg.includes('eai_again') || msg.includes('socket');
+}
+
+async function fetchLineWithRetry(fetchImpl, endpoint, init, { maxAttempts = 3, baseDelayMs = 350 } = {}) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const res = await fetchImpl(endpoint, {
+        ...init,
+        signal: AbortSignal.timeout(12_000),
+      });
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, baseDelayMs * attempt));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isTransientNetworkError(err)) {
+        await new Promise((r) => setTimeout(r, baseDelayMs * attempt));
+        continue;
+      }
+      break;
+    }
+  }
+  const causeCode = lastErr?.cause?.code || lastErr?.cause?.name || lastErr?.code || lastErr?.message || 'network';
+  const wrapped = new Error(`เชื่อมต่อเซิร์ฟเวอร์ LINE ไม่สำเร็จหลังลองซ้ำ ${maxAttempts} ครั้ง (${causeCode}) กรุณากดส่งใหม่อีกครั้ง`);
+  wrapped.statusCode = 502;
+  wrapped.cause = lastErr;
+  throw wrapped;
+}
+
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${accessToken}`,
+  };
+  if (!canUseReply) {
+    // Official LINE Push API idempotency key — guarantees zero duplicate messages across retries
+    headers['X-Line-Retry-Key'] = crypto.randomUUID();
+  }
+
+  const res = await fetchLineWithRetry(fetchImpl, endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
+    headers,
     body: JSON.stringify(body),
   });
 
@@ -229,6 +276,16 @@ export async function sendLineMessage({
         liveDeliveryEnabled,
         fetchImpl,
       });
+    }
+    if (res.status === 429) {
+      const err = new Error(`โควตา LINE Push รายเดือนของร้านนี้เต็มแล้ว (429): ${errText}`);
+      err.statusCode = 429;
+      throw err;
+    }
+    if (res.status === 401) {
+      const err = new Error(`LINE Channel Access Token ของร้านนี้ไม่ถูกต้องหรือหมดอายุ (401): ${errText}`);
+      err.statusCode = 502;
+      throw err;
     }
     throw new Error(`LINE API error (${res.status}): ${errText}`);
   }

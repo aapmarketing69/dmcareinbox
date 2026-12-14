@@ -3116,3 +3116,48 @@ test('Media Download Proxy (SSRF-safe) + Slip Verification Queue + BOT MiniQR & 
   assert.equal(supApprove.json().slip.status, 'approved');
   assert.equal(supApprove.json().slip.review_note, 'เช็ค Statement กสิกรแล้ว เข้า 500 ตรงเวลา');
 });
+
+test('LINE Auto-Retry recovers from EAI_AGAIN & ConnectTimeoutError with stable X-Line-Retry-Key', async () => {
+  const { sendLineMessage } = await import('../src/channels/line.adapter.js');
+  const retryKeys = [];
+  let calls = 0;
+
+  const flakyFetch = async (url, opts = {}) => {
+    calls += 1;
+    retryKeys.push(opts.headers?.['X-Line-Retry-Key']);
+    if (calls === 1) {
+      const dnsErr = new Error('getaddrinfo EAI_AGAIN api.line.me');
+      dnsErr.code = 'EAI_AGAIN';
+      const e = new TypeError('fetch failed');
+      e.cause = dnsErr;
+      throw e;
+    }
+    if (calls === 2) {
+      const tErr = new Error('Connect Timeout Error');
+      tErr.name = 'ConnectTimeoutError';
+      const e = new TypeError('fetch failed');
+      e.cause = tErr;
+      throw e;
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ sentMessages: [{ id: 'line_msg_recovered_1' }] }),
+    };
+  };
+
+  const result = await sendLineMessage({
+    accessToken: 'real_line_token_xyz',
+    externalUserId: 'U_retry_test_1',
+    replyToken: null,
+    replyExpiresAt: null,
+    text: 'ทดสอบส่งซ้ำอัตโนมัติ',
+    liveDeliveryEnabled: true,
+    fetchImpl: flakyFetch,
+  });
+
+  assert.equal(calls, 3);
+  assert.equal(result.ok, true);
+  assert.equal(result.platformMessageId, 'line_msg_recovered_1');
+  assert.ok(retryKeys[0] && retryKeys[0] === retryKeys[1] && retryKeys[1] === retryKeys[2], 'Same X-Line-Retry-Key must be reused across retries');
+});

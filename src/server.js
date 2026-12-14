@@ -1,7 +1,15 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
+import dns from 'node:dns';
 import fs from 'node:fs';
 import path from 'node:path';
+
+// Prefer IPv4 DNS first — prevents intermittent IPv6 ConnectTimeoutError / EAI_AGAIN to api.line.me on Railway
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {
+  // ignore if unsupported
+}
 import { Readable, Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { getConfig, ROOT_DIR } from './config.js';
@@ -2045,16 +2053,33 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         assertWorkspaceMatch(conv.workspace_id);
         assertCanAccessChannel(conv.channel_id);
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
-        const result = await chatService.sendAgentReply({
-          conversationId: convMsgMatch[1],
-          text: body.text,
-          agentId: authUser.id,
-          messageType: body.messageType || (body.mediaUrl ? 'image' : 'text'),
-          mediaUrl: body.mediaUrl || null,
-          stickerPackageId: body.stickerPackageId || null,
-          stickerId: body.stickerId || null,
-        });
-        return sendJson(res, 201, result);
+        try {
+          const result = await chatService.sendAgentReply({
+            conversationId: convMsgMatch[1],
+            text: body.text,
+            agentId: authUser.id,
+            messageType: body.messageType || (body.mediaUrl ? 'image' : 'text'),
+            mediaUrl: body.mediaUrl || null,
+            stickerPackageId: body.stickerPackageId || null,
+            stickerId: body.stickerId || null,
+          });
+          return sendJson(res, 201, result);
+        } catch (sendErr) {
+          await recordAudit({
+            category: 'channel',
+            action: 'message_delivery_failed',
+            targetType: 'conversation',
+            targetId: convMsgMatch[1],
+            summary: `ส่งข้อความไม่สำเร็จ (${conv?.channel_name || conv?.shop_code || ''} → ${conv?.customer_name || 'ลูกค้า'}): ${String(sendErr?.message || 'error').slice(0, 180)}`,
+            details: {
+              channelId: conv?.channel_id,
+              platform: conv?.platform,
+              error: sendErr?.message || String(sendErr),
+              causeCode: sendErr?.cause?.cause?.code || sendErr?.cause?.code || sendErr?.cause?.name || '',
+            },
+          });
+          throw sendErr;
+        }
       }
 
       const convReadMatch = pathname.match(/^\/api\/conversations\/([a-zA-Z0-9_-]+)\/read$/);
