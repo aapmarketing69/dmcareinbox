@@ -2203,6 +2203,36 @@ test('v1.2 Team Board: Manager assigns To-Do tasks & posts Announcements; Staff 
   assert.equal(doneRes.json().task.status, 'done');
   assert.equal(doneRes.json().task.completed_by_agent_id, 'agent_2');
 
+  // 5b. Manager edits announcement text, priority, targetDepartment & attachments; Staff blocked (403)
+  const staffEditAnn = await app.inject({
+    method: 'PATCH',
+    url: `/api/team-board/announcements/${annId}`,
+    headers: { 'Content-Type': 'application/json', Cookie: tonCookie },
+    body: { title: 'แอบแก้', body: 'ไม่ควรได้' },
+  });
+  assert.equal(staffEditAnn.status, 403);
+
+  const mgrEditAnn = await app.inject({
+    method: 'PATCH',
+    url: `/api/team-board/announcements/${annId}`,
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      title: 'แจ้งเปลี่ยนเลขบัญชี (อัปเดตล่าสุด)',
+      body: 'ใช้บัญชีใหม่ธนาคารกสิกรไทยแทนครับ',
+      priority: 'urgent',
+      targetDepartment: 'กะดึก',
+      isPinned: false,
+      attachments: [{ url: '/uploads/updated_notice.png', name: 'updated_notice.png', mimeType: 'image/png', size: 1234, isImage: true }],
+    },
+  });
+  assert.equal(mgrEditAnn.status, 200);
+  assert.equal(mgrEditAnn.json().announcement.title, 'แจ้งเปลี่ยนเลขบัญชี (อัปเดตล่าสุด)');
+  assert.equal(mgrEditAnn.json().announcement.body, 'ใช้บัญชีใหม่ธนาคารกสิกรไทยแทนครับ');
+  assert.equal(mgrEditAnn.json().announcement.priority, 'urgent');
+  assert.equal(mgrEditAnn.json().announcement.target_department, 'กะดึก');
+  assert.equal(mgrEditAnn.json().announcement.is_pinned, false);
+  assert.equal(mgrEditAnn.json().announcement.attachments.length, 1);
+
   // 6. Staff cannot delete task (403); Manager deletes task & announcement cleanly
   const staffDel = await app.inject({
     method: 'DELETE',

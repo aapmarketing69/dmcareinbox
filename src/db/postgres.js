@@ -2944,7 +2944,7 @@ export function createPgRepository(pool, encryptionKey) {
       return list.find((a) => a.id === id) || null;
     },
 
-    async updateTeamAnnouncement(id, { title, body, priority, isPinned }, { workspaceId = null } = {}) {
+    async updateTeamAnnouncement(id, { title, body, priority, isPinned, targetDepartment, attachments }, { workspaceId = null } = {}) {
       const existingRes = await pool.query('SELECT * FROM team_announcements WHERE id = $1', [id]);
       const existing = existingRes.rows[0];
       if (!existing) return null;
@@ -2965,7 +2965,24 @@ export function createPgRepository(pool, encryptionKey) {
       if (typeof isPinned === 'boolean') {
         await pool.query('UPDATE team_announcements SET is_pinned = $1 WHERE id = $2', [isPinned ? 1 : 0, id]);
       }
-      const list = await this.listTeamAnnouncements(existing.workspace_id);
+      if (targetDepartment !== undefined) {
+        const cleanDept = String(targetDepartment || '').trim().slice(0, 80) || null;
+        await pool.query('UPDATE team_announcements SET target_department = $1 WHERE id = $2', [cleanDept, id]);
+      }
+      if (Array.isArray(attachments)) {
+        const cleanAtts = attachments
+          .filter((x) => x && typeof x.url === 'string' && x.url.trim())
+          .slice(0, 6)
+          .map((x) => ({
+            url: String(x.url).trim().slice(0, 500),
+            name: String(x.name || 'file').trim().slice(0, 120),
+            mimeType: String(x.mimeType || '').slice(0, 100),
+            size: Math.max(0, Number(x.size || 0)),
+            isImage: Boolean(x.isImage),
+          }));
+        await pool.query('UPDATE team_announcements SET attachments_json = $1 WHERE id = $2', [JSON.stringify(cleanAtts), id]);
+      }
+      const list = await this.listTeamAnnouncements(existing.workspace_id, { isManager: true });
       return list.find((a) => a.id === id) || null;
     },
 

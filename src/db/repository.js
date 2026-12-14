@@ -2286,7 +2286,7 @@ export function createRepository(db, encryptionKey) {
       return this.listTeamAnnouncements(workspaceId, { viewerAgentId: createdByAgentId, isManager: true }).find((a) => a.id === id) || null;
     },
 
-    updateTeamAnnouncement(id, { title, body, priority, isPinned }, { workspaceId = null } = {}) {
+    updateTeamAnnouncement(id, { title, body, priority, isPinned, targetDepartment, attachments }, { workspaceId = null } = {}) {
       const existing = db.prepare('SELECT * FROM team_announcements WHERE id = ?').get(id);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
@@ -2306,7 +2306,24 @@ export function createRepository(db, encryptionKey) {
       if (typeof isPinned === 'boolean') {
         db.prepare('UPDATE team_announcements SET is_pinned = ? WHERE id = ?').run(isPinned ? 1 : 0, id);
       }
-      return this.listTeamAnnouncements(existing.workspace_id).find((a) => a.id === id) || null;
+      if (targetDepartment !== undefined) {
+        const cleanDept = String(targetDepartment || '').trim().slice(0, 80) || null;
+        db.prepare('UPDATE team_announcements SET target_department = ? WHERE id = ?').run(cleanDept, id);
+      }
+      if (Array.isArray(attachments)) {
+        const cleanAtts = attachments
+          .filter((x) => x && typeof x.url === 'string' && x.url.trim())
+          .slice(0, 6)
+          .map((x) => ({
+            url: String(x.url).trim().slice(0, 500),
+            name: String(x.name || 'file').trim().slice(0, 120),
+            mimeType: String(x.mimeType || '').slice(0, 100),
+            size: Math.max(0, Number(x.size || 0)),
+            isImage: Boolean(x.isImage),
+          }));
+        db.prepare('UPDATE team_announcements SET attachments_json = ? WHERE id = ?').run(JSON.stringify(cleanAtts), id);
+      }
+      return this.listTeamAnnouncements(existing.workspace_id, { isManager: true }).find((a) => a.id === id) || null;
     },
 
     acknowledgeTeamAnnouncement(id, agentId, { workspaceId = null } = {}) {

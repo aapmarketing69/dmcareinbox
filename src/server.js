@@ -1593,18 +1593,25 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       if (method === 'PATCH' && annItemMatch) {
         assertPerm('can_manage_team_board', 'ต้องมีสิทธิ์แก้ไขประกาศทีม');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const patch = {
+          title: body.title,
+          body: body.body,
+          priority: body.priority,
+          isPinned: body.isPinned,
+        };
+        if (Object.prototype.hasOwnProperty.call(body, 'targetDepartment')) {
+          patch.targetDepartment = body.targetDepartment || null;
+        }
+        if (Array.isArray(body.attachments)) {
+          patch.attachments = body.attachments;
+        }
         const updated = await repo.updateTeamAnnouncement(
           annItemMatch[1],
-          {
-            title: body.title,
-            body: body.body,
-            priority: body.priority,
-            isPinned: body.isPinned,
-          },
+          patch,
           { workspaceId }
         );
         if (!updated) return sendJson(res, 404, { error: 'ไม่พบประกาศนี้' });
-        sseHub.broadcast('team:updated', { kind: 'announcement_updated', actorId: authUser.id }, { workspaceId });
+        sseHub.broadcast('team:updated', { kind: 'announcement_updated', announcementId: updated.id, actorId: authUser.id }, { workspaceId });
         return sendJson(res, 200, { announcement: updated });
       }
 

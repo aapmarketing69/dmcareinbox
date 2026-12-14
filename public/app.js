@@ -27,6 +27,7 @@ const state = {
   taskAssignMode: 'all',
   pendingTaskAttachments: [],
   pendingAnnAttachments: [],
+  editingAnnouncementId: null,
   geminiEnabled: false,
   soidaoEnabled: false,
   soidaoBaseUrl: '',
@@ -537,6 +538,8 @@ const els = {
   teamTasksList: document.getElementById('teamTasksList'),
   toggleNewAnnBtn: document.getElementById('toggleNewAnnBtn'),
   newAnnForm: document.getElementById('newAnnForm'),
+  annFormHeading: document.getElementById('annFormHeading'),
+  annSubmitBtn: document.getElementById('annSubmitBtn'),
   annTitleInput: document.getElementById('annTitleInput'),
   annBodyInput: document.getElementById('annBodyInput'),
   annPrioritySelect: document.getElementById('annPrioritySelect'),
@@ -6034,6 +6037,44 @@ function renderTeamTasks() {
   els.teamTasksList.replaceChildren(...cards);
 }
 
+function resetAnnouncementForm(hide = true) {
+  state.editingAnnouncementId = null;
+  els.newAnnForm?.reset();
+  state.pendingAnnAttachments = [];
+  renderPendingBoardAttachments('ann');
+  if (els.annPinnedInput) els.annPinnedInput.checked = true;
+  if (els.annFormHeading) els.annFormHeading.textContent = 'โพสต์ประกาศประชาสัมพันธ์ถึงทีม';
+  if (els.annSubmitBtn) els.annSubmitBtn.textContent = 'เผยแพร่ประกาศถึงทีม';
+  if (hide) els.newAnnForm?.classList.add('hidden');
+}
+
+function startEditAnnouncement(ann) {
+  if (!ann || !els.newAnnForm) return;
+  populateTeamTaskSelectors();
+  state.editingAnnouncementId = ann.id;
+  els.annTitleInput.value = ann.title || '';
+  els.annBodyInput.value = ann.body || '';
+  els.annPrioritySelect.value = ann.priority || 'normal';
+  if (els.annTargetDeptSelect) {
+    const dept = ann.target_department || '';
+    if (dept && !Array.from(els.annTargetDeptSelect.options).some((o) => o.value === dept)) {
+      const extraOpt = document.createElement('option');
+      extraOpt.value = dept;
+      extraOpt.textContent = `🏢 แผนก: ${dept}`;
+      els.annTargetDeptSelect.append(extraOpt);
+    }
+    els.annTargetDeptSelect.value = dept;
+  }
+  els.annPinnedInput.checked = Boolean(ann.is_pinned);
+  state.pendingAnnAttachments = Array.isArray(ann.attachments) ? ann.attachments.map((x) => ({ ...x })) : [];
+  renderPendingBoardAttachments('ann');
+  if (els.annFormHeading) els.annFormHeading.textContent = '✏️ แก้ไขข้อความประกาศ';
+  if (els.annSubmitBtn) els.annSubmitBtn.textContent = '💾 บันทึกการแก้ไข';
+  els.newAnnForm.classList.remove('hidden');
+  els.newAnnForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  els.annTitleInput.focus();
+}
+
 function renderTeamAnnouncements() {
   if (!els.teamAnnouncementsList) return;
   const isMgr = hasUserPerm(state.currentUser, 'can_manage_team_board');
@@ -6124,6 +6165,14 @@ function renderTeamAnnouncements() {
     }
 
     if (isMgr) {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn-secondary compact';
+      editBtn.textContent = '✏️ แก้ไข';
+      editBtn.addEventListener('click', () => {
+        startEditAnnouncement(ann);
+      });
+
       const pinBtn = document.createElement('button');
       pinBtn.type = 'button';
       pinBtn.className = 'btn btn-secondary compact';
@@ -6148,13 +6197,14 @@ function renderTeamAnnouncements() {
         if (!window.confirm(`ลบประกาศ "${ann.title}" ใช่หรือไม่?`)) return;
         try {
           await api(`/api/team-board/announcements/${ann.id}`, { method: 'DELETE' });
+          if (state.editingAnnouncementId === ann.id) resetAnnouncementForm(true);
           await loadTeamBoard();
           showToast('ลบประกาศเรียบร้อยแล้ว');
         } catch (err) {
           showToast(`ลบไม่สำเร็จ: ${err.message}`);
         }
       });
-      actions.append(pinBtn, delBtn);
+      actions.append(editBtn, pinBtn, delBtn);
     }
 
     card.append(actions);
@@ -8667,38 +8717,49 @@ function bindEvents() {
 
   els.toggleNewAnnBtn?.addEventListener('click', () => {
     populateTeamTaskSelectors();
+    if (state.editingAnnouncementId) {
+      resetAnnouncementForm(false);
+      els.newAnnForm.classList.remove('hidden');
+      els.annTitleInput.focus();
+      return;
+    }
     els.newAnnForm.classList.toggle('hidden');
     if (!els.newAnnForm.classList.contains('hidden')) els.annTitleInput.focus();
   });
   els.cancelNewAnnBtn?.addEventListener('click', () => {
-    els.newAnnForm.reset();
-    state.pendingAnnAttachments = [];
-    renderPendingBoardAttachments('ann');
-    els.newAnnForm.classList.add('hidden');
+    resetAnnouncementForm(true);
   });
   els.newAnnForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const editingId = state.editingAnnouncementId;
+    const payload = {
+      title: els.annTitleInput.value.trim(),
+      body: els.annBodyInput.value.trim(),
+      priority: els.annPrioritySelect.value || 'normal',
+      targetDepartment: els.annTargetDeptSelect?.value || null,
+      isPinned: Boolean(els.annPinnedInput.checked),
+      attachments: state.pendingAnnAttachments,
+    };
     try {
-      await api('/api/team-board/announcements', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: els.annTitleInput.value.trim(),
-          body: els.annBodyInput.value.trim(),
-          priority: els.annPrioritySelect.value || 'normal',
-          targetDepartment: els.annTargetDeptSelect?.value || null,
-          isPinned: Boolean(els.annPinnedInput.checked),
-          attachments: state.pendingAnnAttachments,
-        }),
-      });
-      els.newAnnForm.reset();
-      state.pendingAnnAttachments = [];
-      renderPendingBoardAttachments('ann');
-      els.annPinnedInput.checked = true;
-      els.newAnnForm.classList.add('hidden');
-      await loadTeamBoard();
-      showToast('เผยแพร่ประกาศถึงทีมเรียบร้อยแล้ว 📢');
+      if (editingId) {
+        await api(`/api/team-board/announcements/${editingId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        resetAnnouncementForm(true);
+        await loadTeamBoard();
+        showToast('บันทึกการแก้ไขประกาศเรียบร้อยแล้ว ✏️');
+      } else {
+        await api('/api/team-board/announcements', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        resetAnnouncementForm(true);
+        await loadTeamBoard();
+        showToast('เผยแพร่ประกาศถึงทีมเรียบร้อยแล้ว 📢');
+      }
     } catch (err) {
-      showToast(`โพสต์ประกาศไม่สำเร็จ: ${err.message}`);
+      showToast(`${editingId ? 'แก้ไข' : 'โพสต์'}ประกาศไม่สำเร็จ: ${err.message}`);
     }
   });
 
