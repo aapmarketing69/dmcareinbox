@@ -4333,3 +4333,94 @@ dialog.modal-2xl {
     justify-content: flex-end;
   }
 }
+
+/* ============================================================================
+   Full-Tab Workspace Page Views (Opens full-screen right beside Left Sidebar!)
+   ============================================================================ */
+:root {
+  --sidebar-w: 215px;
+}
+
+body.sidebar-is-collapsed {
+  --sidebar-w: 58px;
+}
+
+@media (max-width: 1120px) {
+  :root {
+    --sidebar-w: 200px;
+  }
+  body.sidebar-is-collapsed {
+    --sidebar-w: 58px;
+  }
+}
+
+dialog.page-view-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: var(--sidebar-w);
+  width: calc(100vw - var(--sidebar-w));
+  max-width: none;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--bg);
+  z-index: 30;
+  overflow: hidden;
+  transition: left 0.18s ease, width 0.18s ease;
+}
+
+dialog.page-view-panel[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.page-view-panel > .modal-body {
+  width: 100%;
+  max-width: 1240px;
+  height: 100%;
+  margin: 0 auto;
+  padding: 22px 28px 28px;
+  overflow-y: auto;
+  background: transparent;
+  gap: 16px;
+}
+
+dialog.page-view-panel .modal-header {
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+dialog.page-view-panel .modal-header h3 {
+  font-size: 19px;
+}
+
+dialog.page-view-panel .ch-table-card,
+dialog.page-view-panel .ag-teams-stack,
+dialog.page-view-panel .qr-manage-list,
+dialog.page-view-panel .team-cards-list,
+dialog.page-view-panel .voucher-table-wrap {
+  max-height: none;
+  overflow-y: visible;
+}
+
+dialog.page-view-panel .voucher-table-wrap {
+  overflow-x: auto;
+}
+
+dialog.page-view-panel .modal-footer {
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid #e2e8f0;
+}
+
+@media (max-width: 720px) {
+  dialog.page-view-panel > .modal-body {
+    padding: 14px 14px 20px;
+  }
+}

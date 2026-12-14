@@ -1441,6 +1441,7 @@ function createChannelButton(ch) {
 
   btn.append(label, rightIndicator);
   btn.addEventListener('click', () => {
+    closeAllWorkspacePages({ skipSync: true });
     state.filter.platform = ch.platform;
     state.filter.channelId = ch.id;
     syncTopNavActive();
@@ -1448,6 +1449,47 @@ function createChannelButton(ch) {
     loadConversations();
   });
   return btn;
+}
+
+function getWorkspacePagePairs() {
+  return [
+    { dialog: els.dashboardDialog, btn: els.openDashboardBtn, mini: els.miniDashboardBtn },
+    { dialog: els.teamBoardDialog, btn: els.openTeamBoardBtn, mini: els.miniTeamBoardBtn },
+    { dialog: els.crmDialog, btn: els.openCrmBtn, mini: els.miniCrmBtn },
+    { dialog: els.auditLogDialog, btn: els.openAuditLogBtn, mini: els.miniAuditLogBtn },
+    { dialog: els.agentsDialog, btn: els.openAgentsBtn, mini: els.miniAgentsBtn },
+    { dialog: els.saasAdminDialog, btn: els.openSaasAdminBtn, mini: els.miniSaasBtn },
+    { dialog: els.campaignsDialog, btn: els.openCampaignsBtn, mini: els.miniCampaignsBtn },
+    { dialog: els.manageChannelsDialog, btn: els.openManageChannelsBtn, mini: els.miniManageChannelsBtn },
+  ];
+}
+
+function getActiveWorkspacePage() {
+  return getWorkspacePagePairs().find((p) => p.dialog?.open)?.dialog || null;
+}
+
+function closeAllWorkspacePages({ skipSync = false } = {}) {
+  for (const p of getWorkspacePagePairs()) {
+    if (p.dialog?.open) p.dialog.close();
+    p.btn?.classList.remove('active');
+    p.mini?.classList.remove('active');
+  }
+  if (!skipSync) syncTopNavActive();
+}
+
+function openWorkspacePage(dialogEl, activeBtn = null) {
+  if (!dialogEl) return;
+  closeAllWorkspacePages({ skipSync: true });
+  document.querySelectorAll('.nav-item[data-filter-platform], .mini-rail-btn[data-filter-platform], #lineChannelList .nav-item, #fbChannelList .nav-item').forEach((b) => {
+    b.classList.remove('active');
+  });
+  if (!dialogEl.open) {
+    if (typeof dialogEl.show === 'function') dialogEl.show();
+    else dialogEl.setAttribute('open', '');
+  }
+  const pair = getWorkspacePagePairs().find((p) => p.dialog === dialogEl);
+  (activeBtn || pair?.btn)?.classList.add('active');
+  pair?.mini?.classList.add('active');
 }
 
 function syncTopNavActive() {
@@ -3004,7 +3046,7 @@ function renderSaasAdminOverview(data) {
     switchBtn.disabled = ws.id === state.workspace?.id;
     switchBtn.addEventListener('click', async () => {
       await switchActiveWorkspace(ws.id);
-      els.saasAdminDialog.close();
+      closeAllWorkspacePages();
     });
 
     const editBtn = document.createElement('button');
@@ -3268,7 +3310,7 @@ async function loadCrmDirectory() {
       openBtn.className = 'btn btn-primary compact';
       openBtn.textContent = '💬 เปิดแชท';
       openBtn.addEventListener('click', async () => {
-        els.crmDialog?.close();
+        closeAllWorkspacePages({ skipSync: true });
         state.filter.platform = 'all';
         state.filter.channelId = 'all';
         state.filter.box = 'all';
@@ -3316,7 +3358,7 @@ async function openCrmDirectory() {
     );
     els.crmChannelFilterSelect.value = 'all';
   }
-  els.crmDialog?.showModal();
+  openWorkspacePage(els.crmDialog, els.openCrmBtn);
   await loadCrmDirectory();
 }
 
@@ -3390,7 +3432,7 @@ async function openAuditLogViewer() {
   document.querySelectorAll('#auditCatFilterPills .ch-filter-pill').forEach((b) => {
     b.classList.toggle('active', b.dataset.auditCat === 'all');
   });
-  els.auditLogDialog?.showModal();
+  openWorkspacePage(els.auditLogDialog, els.openAuditLogBtn);
   await loadAuditLogs();
 }
 
@@ -4485,7 +4527,7 @@ async function openTeamBoard(initialTab = null) {
   els.newAnnForm?.classList.add('hidden');
   populateTeamTaskSelectors();
   if (!els.teamBoardDialog.open) {
-    els.teamBoardDialog.showModal();
+    openWorkspacePage(els.teamBoardDialog, els.openTeamBoardBtn);
   }
   renderTeamBoard();
   await loadTeamBoard();
@@ -4813,6 +4855,7 @@ function bindEvents() {
   // Sidebar collapse toggle (persisted in localStorage)
   const applySidebarCollapsed = (collapsed) => {
     els.appShell.classList.toggle('sidebar-collapsed', collapsed);
+    document.body.classList.toggle('sidebar-is-collapsed', collapsed);
     if (els.sidebarToggleBtn) {
       els.sidebarToggleBtn.title = collapsed ? 'กางแถบเมนูซ้าย' : 'ยุบแถบเมนูซ้าย';
       els.sidebarToggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
@@ -4883,6 +4926,7 @@ function bindEvents() {
   // Mini-rail quick action delegates (when sidebar is collapsed)
   document.querySelectorAll('.mini-rail-btn[data-filter-platform]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      closeAllWorkspacePages({ skipSync: true });
       state.filter.platform = btn.dataset.filterPlatform;
       state.filter.channelId = 'all';
       syncTopNavActive();
@@ -4948,17 +4992,15 @@ function bindEvents() {
       els.addChannelDialog.open ||
       els.addQuickReplyDialog.open ||
       els.manageQuickRepliesDialog.open ||
-      els.campaignsDialog.open ||
       els.changePwDialog.open ||
-      els.agentsDialog.open ||
-      els.manageChannelsDialog.open ||
-      els.dashboardDialog.open ||
-      els.saasAdminDialog.open ||
-      els.teamBoardDialog?.open ||
-      els.crmDialog?.open ||
-      els.auditLogDialog?.open ||
       els.lightboxDialog.open
     ) {
+      return;
+    }
+    const openPage = getActiveWorkspacePage();
+    if (openPage) {
+      e.preventDefault();
+      closeAllWorkspacePages();
       return;
     }
     if (state.activeConversationId) {
@@ -4981,6 +5023,7 @@ function bindEvents() {
   // Top platform filters
   document.querySelectorAll('.nav-item[data-filter-platform]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      closeAllWorkspacePages({ skipSync: true });
       state.filter.platform = btn.dataset.filterPlatform;
       state.filter.channelId = 'all';
       syncTopNavActive();
@@ -5332,7 +5375,7 @@ function bindEvents() {
     els.roleEditorForm?.classList.add('hidden');
     els.deptEditorForm?.classList.add('hidden');
     switchAgentsDialogTab('staff');
-    els.agentsDialog.showModal();
+    openWorkspacePage(els.agentsDialog, els.openAgentsBtn);
     await Promise.all([loadRolesManagementList(), loadAgentsManagementList(), loadDepartmentsManagementList()]);
   });
   els.agTabStaffBtn?.addEventListener('click', () => switchAgentsDialogTab('staff'));
@@ -5825,11 +5868,10 @@ function bindEvents() {
       b.classList.toggle('active', b.dataset.chPlatform === 'all');
     });
     renderManageChannelsList();
-    els.manageChannelsDialog.showModal();
+    openWorkspacePage(els.manageChannelsDialog, els.openManageChannelsBtn);
   });
 
   els.manageAddChannelBtn?.addEventListener('click', () => {
-    els.manageChannelsDialog.close();
     els.openAddChannelBtn?.click();
   });
 
@@ -5954,7 +5996,7 @@ function bindEvents() {
 
   // Workspace Dashboard (Tier 1 & Tier 2 Only)
   els.openDashboardBtn.addEventListener('click', async () => {
-    els.dashboardDialog.showModal();
+    openWorkspacePage(els.dashboardDialog, els.openDashboardBtn);
     await loadWorkspaceDashboard(els.dashRangeSelect.value || '30d');
   });
   els.dashRangeSelect.addEventListener('change', () => {
@@ -5970,7 +6012,7 @@ function bindEvents() {
   els.openSaasAdminBtn.addEventListener('click', async () => {
     els.newWorkspaceForm.classList.add('hidden');
     els.editWorkspaceForm.classList.add('hidden');
-    els.saasAdminDialog.showModal();
+    openWorkspacePage(els.saasAdminDialog, els.openSaasAdminBtn);
     await loadSaasAdminOverview();
   });
   els.toggleNewWsBtn.addEventListener('click', () => {
@@ -6263,7 +6305,15 @@ function bindEvents() {
   els.qrManageScopeSelect.addEventListener('change', renderManageQuickRepliesList);
   els.qrManageAddNewBtn.addEventListener('click', () => openQuickReplyEditor(null));
   document.querySelectorAll('[data-close-dialog]').forEach((btn) => {
-    btn.addEventListener('click', () => document.getElementById(btn.dataset.closeDialog).close());
+    btn.addEventListener('click', () => {
+      const target = document.getElementById(btn.dataset.closeDialog);
+      if (!target) return;
+      if (target.classList.contains('page-view-panel')) {
+        closeAllWorkspacePages();
+      } else {
+        target.close();
+      }
+    });
   });
 
   // Quick Reply modal live preview + image attach/paste
@@ -6327,7 +6377,7 @@ function bindEvents() {
   // Campaign & Voucher Manager (.xls Import / Export)
   els.openCampaignsBtn.addEventListener('click', async () => {
     renderCampaignSelectors();
-    els.campaignsDialog.showModal();
+    openWorkspacePage(els.campaignsDialog, els.openCampaignsBtn);
     if (els.campManageSelect.value) {
       await loadCampaignVouchers(els.campManageSelect.value);
     }
@@ -6622,6 +6672,7 @@ function showLoginScreen(errorMsg = '') {
   state.activeConversation = null;
   state.activeMessages = [];
   state.conversations = [];
+  closeAllWorkspacePages({ skipSync: true });
   els.appShell.classList.add('hidden');
   els.forcePwScreen.classList.add('hidden');
   els.force2faScreen?.classList.add('hidden');
