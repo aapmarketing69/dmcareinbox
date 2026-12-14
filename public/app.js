@@ -502,6 +502,7 @@ const els = {
   editWsMaxAgents: document.getElementById('editWsMaxAgents'),
   editWsAiEnabled: document.getElementById('editWsAiEnabled'),
   editWsRequire2fa: document.getElementById('editWsRequire2fa'),
+  editWsBundleEnter: document.getElementById('editWsBundleEnter'),
   editWsContactNotes: document.getElementById('editWsContactNotes'),
   cancelEditWsBtn: document.getElementById('cancelEditWsBtn'),
   saasCredsBanner: document.getElementById('saasCredsBanner'),
@@ -1012,6 +1013,33 @@ function countAtomicBubbles(items) {
   return n;
 }
 
+function isBundleEnterModeEnabled() {
+  return Boolean(state.workspace?.bundle_enter_enabled);
+}
+
+function syncComposerBundleModeUI() {
+  const bundleOn = isBundleEnterModeEnabled();
+  const queued = state.pendingQueuedBubbles || [];
+  const queuedAtomic = countAtomicBubbles(queued);
+  const currentAtomic = (state.pendingImage?.url ? 1 : 0) + (els.replyInput?.value.trim() ? 1 : 0);
+  const totalAtomic = Math.min(5, queuedAtomic + currentAtomic);
+
+  if (els.replyInput) {
+    if (bundleOn) {
+      els.replyInput.placeholder = queued.length > 0
+        ? `พิมพ์บอลลูนถัดไป หรือกด Enter อีกครั้งเพื่อส่งทั้ง ${queuedAtomic} บอลลูนทันที 🚀`
+        : 'พิมพ์ข้อความ... (กด Enter เพิ่มบอลลูน · กด Enter 2 ทีเพื่อส่งฟรี · Shift+Enter ขึ้นบรรทัดใหม่)';
+    } else {
+      els.replyInput.placeholder = 'พิมพ์ข้อความตอบลูกค้า, พิมพ์ / เพื่อเลือกตอบด่วน, หรือวางรูปด้วย Ctrl+V';
+    }
+  }
+  if (els.sendReplyBtn) {
+    els.sendReplyBtn.textContent = queued.length > 0
+      ? `ส่ง ${totalAtomic || queuedAtomic} บอลลูน`
+      : 'ส่งข้อความ';
+  }
+}
+
 function renderPendingBundleBar() {
   if (!els.pendingBundleBar) return;
   const queued = state.pendingQueuedBubbles || [];
@@ -1021,6 +1049,7 @@ function renderPendingBundleBar() {
     els.pendingBundleItems?.replaceChildren();
     els.pendingQuickButtonsWrap?.classList.add('hidden');
     els.pendingQuickButtonsWrap?.replaceChildren();
+    syncComposerBundleModeUI();
     return;
   }
 
@@ -1030,7 +1059,9 @@ function renderPendingBundleBar() {
   const totalAtomic = Math.min(5, queuedAtomic + currentAtomic);
   if (els.pendingBundleTitle) {
     els.pendingBundleTitle.textContent = queued.length > 0
-      ? `📦 มัดรวมส่งใน 1 คูปองฟรี (${totalAtomic || queuedAtomic}/5 บอลลูน — พิมพ์เพิ่มด้านล่างแล้วกดส่งทีเดียว)`
+      ? (isBundleEnterModeEnabled()
+          ? `📦 มัดรวมส่งฟรี (${totalAtomic || queuedAtomic}/5 บอลลูน · กด Enter ตอนช่องว่างเพื่อส่งทั้งหมด 🚀)`
+          : `📦 มัดรวมส่งใน 1 คูปองฟรี (${totalAtomic || queuedAtomic}/5 บอลลูน — พิมพ์เพิ่มด้านล่างแล้วกดส่งทีเดียว)`)
       : `⚡ แนบปุ่มให้ลูกค้ากดท้ายข้อความ (${qbs.length} ปุ่ม — ลูกค้ากดแล้วได้คูปองตอบฟรีใหม่ทันที)`;
   }
 
@@ -1099,6 +1130,7 @@ function renderPendingBundleBar() {
       els.pendingQuickButtonsWrap.replaceChildren(label, ...tags);
     }
   }
+  syncComposerBundleModeUI();
 }
 
 function renderQrModalQuickButtonsPreview() {
@@ -2091,6 +2123,7 @@ function renderWorkspaceHeader() {
   if (!aiAllowed) {
     els.mockAiScenarioSelect.classList.add('hidden');
   }
+  syncComposerBundleModeUI();
 }
 
 function applyEnvironmentMode() {
@@ -3753,6 +3786,7 @@ function openWorkspaceEditor(ws) {
   els.editWsMaxAgents.value = String(ws.max_agents ?? 5);
   els.editWsAiEnabled.checked = Boolean(ws.ai_enabled);
   if (els.editWsRequire2fa) els.editWsRequire2fa.checked = ws.require_2fa_onboarding !== false;
+  if (els.editWsBundleEnter) els.editWsBundleEnter.checked = Boolean(ws.bundle_enter_enabled);
   els.editWsContactNotes.value = ws.contact_notes || '';
   els.editWorkspaceForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -3786,7 +3820,14 @@ function renderSaasAdminOverview(data) {
     const stTag = document.createElement('span');
     stTag.className = `vch-status ${ws.is_active && !ws.is_expired ? 'available' : 'claimed'}`;
     stTag.textContent = !ws.is_active ? 'ระงับแล้ว' : ws.is_expired ? 'หมดอายุ' : 'ใช้งานปกติ';
-    head.append(nameEl, planTag, aiTag, stTag);
+    head.append(nameEl, planTag, aiTag);
+    if (ws.bundle_enter_enabled) {
+      const bTag = document.createElement('span');
+      bTag.className = 'vch-status available';
+      bTag.textContent = '📦 มัดรวมบอลลูน';
+      head.append(bTag);
+    }
+    head.append(stTag);
 
     const sub = document.createElement('div');
     sub.className = 'qr-manage-text';
@@ -5057,7 +5098,10 @@ function closeActiveConversation() {
   state.activeConversation = null;
   state.activeMessages = [];
   state.pendingImage = null;
+  state.pendingQueuedBubbles = [];
+  state.pendingQuickButtons = [];
   renderPendingImage();
+  renderPendingBundleBar();
   els.jumpNewMsgBtn.classList.add('hidden');
   renderActiveChat(null);
   renderConversations();
@@ -5068,7 +5112,10 @@ async function selectConversation(conversationId) {
   state.activeConversationId = conversationId;
   state.forceScrollBottom = true;
   state.pendingImage = null;
+  state.pendingQueuedBubbles = [];
+  state.pendingQuickButtons = [];
   renderPendingImage();
+  renderPendingBundleBar();
   hideSlashMenu();
   els.jumpNewMsgBtn.classList.add('hidden');
   renderConversations();
@@ -7946,6 +7993,34 @@ function bindEvents() {
 
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      if (e.isComposing) return;
+      if (isBundleEnterModeEnabled()) {
+        const text = els.replyInput.value.trim();
+        const imgUrl = state.pendingImage?.url || null;
+        const hasCurrent = Boolean(text || imgUrl);
+        const queuedCount = countAtomicBubbles(state.pendingQueuedBubbles);
+
+        // 1) Empty input + queued bubbles -> 2nd Enter SENDS ALL AT ONCE in 1 free Reply!
+        if (!hasCurrent && queuedCount > 0) {
+          els.replyForm.requestSubmit();
+          return;
+        }
+        // 2) Input has content -> queue into bundle (or auto-send immediately if hitting LINE's 5-bubble max)
+        if (hasCurrent) {
+          const addingCount = (imgUrl ? 1 : 0) + (text ? 1 : 0);
+          if (queuedCount + addingCount >= 5) {
+            els.replyForm.requestSubmit();
+            return;
+          }
+          state.pendingQueuedBubbles.push({ text, mediaUrl: imgUrl });
+          els.replyInput.value = '';
+          state.pendingImage = null;
+          renderPendingImage();
+          renderPendingBundleBar();
+          return;
+        }
+        return;
+      }
       els.replyForm.requestSubmit();
     }
   });
@@ -8759,6 +8834,7 @@ function bindEvents() {
           sessionTtlHours: Number(els.editWsSessionHours?.value || 15),
           aiEnabled: els.editWsAiEnabled.checked,
           require2faOnboarding: els.editWsRequire2fa ? els.editWsRequire2fa.checked : true,
+          bundleEnterEnabled: els.editWsBundleEnter ? els.editWsBundleEnter.checked : false,
           expiresAt: els.editWsExpires.value ? `${els.editWsExpires.value}T23:59:59.000Z` : null,
           contactNotes: els.editWsContactNotes.value.trim(),
         }),

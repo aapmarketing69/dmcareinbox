@@ -3325,6 +3325,19 @@ test('Multi-Bubble 1-Coupon Reply (up to 5 bubbles) & LINE Quick Reply Buttons s
     const agentMsgs = msgsRes.json().messages.filter((m) => m.sender_type === 'agent');
     assert.equal(agentMsgs.length, 3);
     assert.ok(agentMsgs.every((m) => m.delivery_method === 'line_reply'));
+
+    // 3. Verify per-organization Double-Enter Bundle feature toggle persists on workspace
+    const toggleOnRes = await liveApp.inject({
+      method: 'PATCH',
+      url: '/api/admin/workspaces/ws_default',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: { bundleEnterEnabled: true },
+    });
+    assert.equal(toggleOnRes.status, 200);
+    assert.equal(toggleOnRes.json().workspace.bundle_enter_enabled, true);
+
+    const bootAfter = await liveApp.inject({ method: 'GET', url: '/api/bootstrap', headers: { Cookie: cookie } });
+    assert.equal(bootAfter.json().workspace.bundle_enter_enabled, true);
   } finally {
     await liveApp.close();
   }

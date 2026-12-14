@@ -752,6 +752,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           aiEnabled: body.aiEnabled,
           sessionTtlHours: body.sessionTtlHours,
           require2faOnboarding: body.require2faOnboarding,
+          bundleEnterEnabled: body.bundleEnterEnabled,
           ownerName: body.ownerName,
           ownerEmail: body.ownerEmail,
           isActive: body.isActive,

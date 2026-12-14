@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
   ai_enabled INTEGER NOT NULL DEFAULT 1,
   session_ttl_hours INTEGER NOT NULL DEFAULT 15,
   require_2fa_onboarding INTEGER NOT NULL DEFAULT 1,
+  bundle_enter_enabled INTEGER NOT NULL DEFAULT 0,
   is_active INTEGER NOT NULL DEFAULT 1,
   expires_at TEXT,
   contact_notes TEXT NOT NULL DEFAULT '',
@@ -389,6 +390,9 @@ function ensureWorkspaceSchemaAndSeed(db) {
   }
   if (!wsCols.includes('require_2fa_onboarding')) {
     db.exec('ALTER TABLE workspaces ADD COLUMN require_2fa_onboarding INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!wsCols.includes('bundle_enter_enabled')) {
+    db.exec('ALTER TABLE workspaces ADD COLUMN bundle_enter_enabled INTEGER NOT NULL DEFAULT 0');
   }
 
   db.prepare(`

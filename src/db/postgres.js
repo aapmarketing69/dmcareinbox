@@ -36,6 +36,7 @@ const PG_SCHEMA_STATEMENTS = [
     ai_enabled INTEGER NOT NULL DEFAULT 1,
     session_ttl_hours INTEGER NOT NULL DEFAULT 15,
     require_2fa_onboarding INTEGER NOT NULL DEFAULT 1,
+    bundle_enter_enabled INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
     expires_at TEXT,
     contact_notes TEXT NOT NULL DEFAULT '',
@@ -335,6 +336,7 @@ const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS contact_notes TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS session_ttl_hours INTEGER NOT NULL DEFAULT 15`,
   `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS require_2fa_onboarding INTEGER NOT NULL DEFAULT 1`,
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS bundle_enter_enabled INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS must_setup_2fa INTEGER NOT NULL DEFAULT 0`,
@@ -716,6 +718,7 @@ export function createPgRepository(pool, encryptionKey) {
       aiEnabled,
       sessionTtlHours,
       require2faOnboarding,
+      bundleEnterEnabled,
       ownerName,
       ownerEmail,
       isActive,
@@ -747,6 +750,9 @@ export function createPgRepository(pool, encryptionKey) {
       }
       if (typeof require2faOnboarding === 'boolean') {
         await pool.query('UPDATE workspaces SET require_2fa_onboarding = $1 WHERE id = $2', [require2faOnboarding ? 1 : 0, id]);
+      }
+      if (typeof bundleEnterEnabled === 'boolean') {
+        await pool.query('UPDATE workspaces SET bundle_enter_enabled = $1 WHERE id = $2', [bundleEnterEnabled ? 1 : 0, id]);
       }
       if (typeof isActive === 'boolean') {
         if (id === 'ws_default' && !isActive) {

@@ -202,6 +202,7 @@ export function createRepository(db, encryptionKey) {
       aiEnabled,
       sessionTtlHours,
       require2faOnboarding,
+      bundleEnterEnabled,
       ownerName,
       ownerEmail,
       isActive,
@@ -233,6 +234,9 @@ export function createRepository(db, encryptionKey) {
       }
       if (typeof require2faOnboarding === 'boolean') {
         db.prepare('UPDATE workspaces SET require_2fa_onboarding = ? WHERE id = ?').run(require2faOnboarding ? 1 : 0, id);
+      }
+      if (typeof bundleEnterEnabled === 'boolean') {
+        db.prepare('UPDATE workspaces SET bundle_enter_enabled = ? WHERE id = ?').run(bundleEnterEnabled ? 1 : 0, id);
       }
       if (typeof isActive === 'boolean') {
         if (id === 'ws_default' && !isActive) {
