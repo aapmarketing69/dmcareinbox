@@ -3161,3 +3161,39 @@ test('LINE Auto-Retry recovers from EAI_AGAIN & ConnectTimeoutError with stable 
   assert.equal(result.platformMessageId, 'line_msg_recovered_1');
   assert.ok(retryKeys[0] && retryKeys[0] === retryKeys[1] && retryKeys[1] === retryKeys[2], 'Same X-Line-Retry-Key must be reused across retries');
 });
+
+test('Bulk Multi-Select: POST /api/conversations/bulk-replied clears multiple unreplied chats & logs audit summary', async () => {
+  const c1 = (await app.inject({
+    method: 'POST',
+    url: '/api/simulator/inbound',
+    headers: { 'Content-Type': 'application/json' },
+    body: { channelId: 'ch_line_a1', customerName: 'Bulk Cust 1', externalUserId: 'U_bulk_1', text: 'ทักตอน OA ล่ม 1' },
+  })).json().results[0].conversation;
+  const c2 = (await app.inject({
+    method: 'POST',
+    url: '/api/simulator/inbound',
+    headers: { 'Content-Type': 'application/json' },
+    body: { channelId: 'ch_line_a1', customerName: 'Bulk Cust 2', externalUserId: 'U_bulk_2', text: 'ทักตอน OA ล่ม 2' },
+  })).json().results[0].conversation;
+  assert.equal(c1.is_replied, false);
+  assert.equal(c2.is_replied, false);
+
+  const bulkRes = await app.inject({
+    method: 'POST',
+    url: '/api/conversations/bulk-replied',
+    headers: { 'Content-Type': 'application/json' },
+    body: { conversationIds: [c1.id, c2.id], isReplied: true },
+  });
+  assert.equal(bulkRes.status, 200);
+  assert.equal(bulkRes.json().updatedCount, 2);
+
+  const check1 = (await app.inject({ method: 'GET', url: `/api/conversations/${c1.id}/messages` })).json().conversation;
+  const check2 = (await app.inject({ method: 'GET', url: `/api/conversations/${c2.id}/messages` })).json().conversation;
+  assert.equal(check1.is_replied, true);
+  assert.equal(check1.unread_count, 0);
+  assert.equal(check2.is_replied, true);
+  assert.equal(check2.unread_count, 0);
+
+  const auditRes = await app.inject({ method: 'GET', url: '/api/audit-logs' });
+  assert.ok(auditRes.json().logs.some((l) => l.action === 'bulk_mark_replied'));
+});

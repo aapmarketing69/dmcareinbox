@@ -424,13 +424,28 @@
     <!-- Column 2: Conversation List -->
     <section class="conv-column" aria-label="รายการแชท">
       <div class="conv-header">
-        <input
-          id="searchInput"
-          type="search"
-          class="text-input"
-          placeholder="ค้นหาชื่อ, ยูสเซอร์, เบอร์, บัญชี, ข้อความ..."
-          aria-label="ค้นหาแชท"
-        />
+        <div class="conv-search-row">
+          <input
+            id="searchInput"
+            type="search"
+            class="text-input"
+            placeholder="ค้นหาชื่อ, ยูสเซอร์, เบอร์, บัญชี, ข้อความ..."
+            aria-label="ค้นหาแชท"
+          />
+          <button
+            type="button"
+            id="toggleBulkSelectBtn"
+            class="btn btn-secondary compact bulk-toggle-btn"
+            title="เลือกหลายแชทพร้อมกันเพื่อกด 'ไม่ต้องตอบ / อ่านแล้ว'"
+          >☑ เลือก</button>
+        </div>
+        <div id="bulkSelectBar" class="bulk-select-bar hidden" role="region" aria-label="จัดการหลายแชทพร้อมกัน">
+          <button type="button" id="bulkSelectAllBtn" class="bulk-link-btn">เลือกทั้งหมด</button>
+          <div class="bulk-bar-right">
+            <button type="button" id="bulkMarkRepliedBtn" class="btn btn-approve compact" disabled>✓ ไม่ต้องตอบ (0)</button>
+            <button type="button" id="bulkCancelBtn" class="icon-btn" title="ยกเลิกการเลือก (Esc)" aria-label="ยกเลิกการเลือก">&times;</button>
+          </div>
+        </div>
         <div class="status-tabs" role="tablist">
           <button type="button" class="tab-btn active" data-box="unreplied">
             รอตอบ <span id="tabCountUnreplied" class="tab-count">0</span>

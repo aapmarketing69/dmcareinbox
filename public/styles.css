@@ -5137,6 +5137,76 @@ dialog.page-view-panel .modal-footer {
   font-weight: 600;
 }
 
+/* Bulk Multi-Select Mode in Conversation List */
+.conv-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.conv-search-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.bulk-toggle-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 6px 9px;
+}
+
+.bulk-toggle-btn.active {
+  background: #eff6ff;
+  border-color: #3b82f6;
+  color: #1d4ed8;
+}
+
+.bulk-select-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+}
+
+.bulk-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bulk-link-btn {
+  border: 0;
+  background: transparent;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 4px;
+  white-space: nowrap;
+}
+
+.bulk-link-btn:hover {
+  text-decoration: underline;
+}
+
+.conv-card.bulk-selected {
+  background: #eff6ff !important;
+  box-shadow: inset 3px 0 0 #2563eb;
+}
+
+.conv-bulk-check {
+  width: 16px;
+  height: 16px;
+  accent-color: #2563eb;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin-right: 2px;
+}
+
 /* ============================================================================
    Soi Dao Credit Quick Check & Fulfillment Popup + Chat Auto-Detect Pills
    ============================================================================ */

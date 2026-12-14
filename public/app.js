@@ -40,6 +40,9 @@ const state = {
   lightboxUrl: '',
   lightboxZoom: 1,
   lightboxRotate: 0,
+  bulkSelectMode: false,
+  bulkSelectedIds: new Set(),
+  bulkLastClickedIdx: -1,
   liveDeliveryEnabled: false,
   publicBaseUrl: '',
   currentUser: null,
@@ -197,6 +200,11 @@ const els = {
   openDashboardBtn: document.getElementById('openDashboardBtn'),
   openSaasAdminBtn: document.getElementById('openSaasAdminBtn'),
   searchInput: document.getElementById('searchInput'),
+  toggleBulkSelectBtn: document.getElementById('toggleBulkSelectBtn'),
+  bulkSelectBar: document.getElementById('bulkSelectBar'),
+  bulkSelectAllBtn: document.getElementById('bulkSelectAllBtn'),
+  bulkMarkRepliedBtn: document.getElementById('bulkMarkRepliedBtn'),
+  bulkCancelBtn: document.getElementById('bulkCancelBtn'),
   pendingFolderTab: document.getElementById('pendingFolderTab'),
   tabCountUnreplied: document.getElementById('tabCountUnreplied'),
   tabCountPending: document.getElementById('tabCountPending'),
@@ -3917,14 +3925,16 @@ function renderConversations() {
     return;
   }
 
-  const nodes = state.conversations.map((conv) => {
+  const nodes = state.conversations.map((conv, convIdx) => {
     const isUnread = Number(conv.unread_count || 0) > 0;
+    const isBulkSelected = state.bulkSelectMode && state.bulkSelectedIds.has(conv.id);
     const card = document.createElement('button');
     card.type = 'button';
     card.className = [
       'conv-card',
-      conv.id === state.activeConversationId ? 'active' : '',
+      conv.id === state.activeConversationId && !state.bulkSelectMode ? 'active' : '',
       isUnread ? `unread ${conv.platform}` : '',
+      isBulkSelected ? 'bulk-selected' : '',
     ].filter(Boolean).join(' ');
 
     const top = document.createElement('div');
@@ -3932,6 +3942,23 @@ function renderConversations() {
 
     const nameWrap = document.createElement('div');
     nameWrap.className = 'conv-name-wrap';
+    if (state.bulkSelectMode) {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'conv-bulk-check';
+      cb.checked = isBulkSelected;
+      cb.tabIndex = -1;
+      cb.setAttribute('aria-label', `เลือกแชท ${conv.customer_name}`);
+      cb.addEventListener('click', (ev) => ev.stopPropagation());
+      cb.addEventListener('change', () => {
+        if (cb.checked) state.bulkSelectedIds.add(conv.id);
+        else state.bulkSelectedIds.delete(conv.id);
+        state.bulkLastClickedIdx = convIdx;
+        updateBulkSelectBarUI();
+        renderConversations();
+      });
+      nameWrap.append(cb);
+    }
     if (isUnread) {
       const alertDot = document.createElement('span');
       alertDot.className = `notify-dot ${conv.platform}`;
@@ -4033,11 +4060,32 @@ function renderConversations() {
     }
 
     card.append(top, preview, bottom);
-    card.addEventListener('click', () => selectConversation(conv.id));
+    card.addEventListener('click', (ev) => {
+      if (state.bulkSelectMode) {
+        ev.preventDefault();
+        if (ev.shiftKey && state.bulkLastClickedIdx >= 0 && state.bulkLastClickedIdx < state.conversations.length) {
+          const from = Math.min(state.bulkLastClickedIdx, convIdx);
+          const to = Math.max(state.bulkLastClickedIdx, convIdx);
+          for (let i = from; i <= to; i += 1) {
+            state.bulkSelectedIds.add(state.conversations[i].id);
+          }
+        } else if (state.bulkSelectedIds.has(conv.id)) {
+          state.bulkSelectedIds.delete(conv.id);
+        } else {
+          state.bulkSelectedIds.add(conv.id);
+        }
+        state.bulkLastClickedIdx = convIdx;
+        updateBulkSelectBarUI();
+        renderConversations();
+        return;
+      }
+      selectConversation(conv.id);
+    });
     return card;
   });
 
   els.conversationList.replaceChildren(...nodes);
+  if (state.bulkSelectMode) updateBulkSelectBarUI();
 }
 
 function renderActiveChat(conv) {
@@ -6257,6 +6305,42 @@ async function loadSoidaoReconciliation() {
   }
 }
 
+function updateBulkSelectBarUI() {
+  const on = Boolean(state.bulkSelectMode);
+  els.toggleBulkSelectBtn?.classList.toggle('active', on);
+  els.bulkSelectBar?.classList.toggle('hidden', !on);
+  if (!on) return;
+
+  const visibleIds = (state.conversations || []).map((c) => c.id);
+  const visibleSet = new Set(visibleIds);
+  // Prune any selected IDs no longer in the current filtered list
+  for (const id of Array.from(state.bulkSelectedIds)) {
+    if (!visibleSet.has(id)) state.bulkSelectedIds.delete(id);
+  }
+  const selectedCount = state.bulkSelectedIds.size;
+  const allSelected = visibleIds.length > 0 && selectedCount === visibleIds.length;
+  if (els.bulkSelectAllBtn) {
+    els.bulkSelectAllBtn.textContent = allSelected
+      ? `ยกเลิกทั้งหมด (${visibleIds.length})`
+      : `เลือกทั้งหมด (${visibleIds.length})`;
+  }
+  const isRepliedBox = state.filter?.box === 'replied';
+  if (els.bulkMarkRepliedBtn) {
+    els.bulkMarkRepliedBtn.disabled = selectedCount === 0;
+    els.bulkMarkRepliedBtn.textContent = isRepliedBox
+      ? `↩ ย้ายกลับรอตอบ (${selectedCount})`
+      : `✓ ไม่ต้องตอบ (${selectedCount})`;
+  }
+}
+
+function exitBulkSelectMode() {
+  state.bulkSelectMode = false;
+  state.bulkSelectedIds.clear();
+  state.bulkLastClickedIdx = -1;
+  updateBulkSelectBarUI();
+  renderConversations();
+}
+
 function closeInfoDrawer() {
   els.infoPanel?.classList.remove('drawer-open');
   els.infoPanelBackdrop?.classList.add('hidden');
@@ -6776,6 +6860,61 @@ function bindEvents() {
   els.lineNotifyBtn.addEventListener('click', () => jumpToPlatformUnread('line'));
   els.fbNotifyBtn.addEventListener('click', () => jumpToPlatformUnread('facebook'));
 
+  els.toggleBulkSelectBtn?.addEventListener('click', () => {
+    state.bulkSelectMode = !state.bulkSelectMode;
+    state.bulkSelectedIds.clear();
+    state.bulkLastClickedIdx = -1;
+    updateBulkSelectBarUI();
+    renderConversations();
+  });
+  els.bulkCancelBtn?.addEventListener('click', exitBulkSelectMode);
+  els.bulkSelectAllBtn?.addEventListener('click', () => {
+    const visibleIds = (state.conversations || []).map((c) => c.id);
+    const allSelected = visibleIds.length > 0 && state.bulkSelectedIds.size === visibleIds.length;
+    state.bulkSelectedIds.clear();
+    if (!allSelected) {
+      for (const id of visibleIds) state.bulkSelectedIds.add(id);
+    }
+    updateBulkSelectBarUI();
+    renderConversations();
+  });
+  els.bulkMarkRepliedBtn?.addEventListener('click', async () => {
+    const ids = Array.from(state.bulkSelectedIds);
+    if (ids.length === 0) return;
+    const isRepliedBox = state.filter?.box === 'replied';
+    const targetReplied = !isRepliedBox;
+    if (ids.length >= 10) {
+      const ok = window.confirm(
+        targetReplied
+          ? `ยืนยันทำเครื่องหมาย "ไม่ต้องตอบ / ตอบแล้ว" ทั้งหมด ${ids.length} แชทใช่หรือไม่?`
+          : `ยืนยันย้ายกลับกล่อง "รอตอบ" ทั้งหมด ${ids.length} แชทใช่หรือไม่?`
+      );
+      if (!ok) return;
+    }
+    els.bulkMarkRepliedBtn.disabled = true;
+    try {
+      const res = await api('/api/conversations/bulk-replied', {
+        method: 'POST',
+        body: JSON.stringify({ conversationIds: ids, isReplied: targetReplied }),
+      });
+      exitBulkSelectMode();
+      await loadConversations();
+      if (state.activeConversationId && ids.includes(state.activeConversationId)) {
+        const fresh = await api(`/api/conversations/${state.activeConversationId}/messages`);
+        state.activeMessages = fresh.messages;
+        renderActiveChat(fresh.conversation);
+      }
+      showToast(
+        targetReplied
+          ? `✓ ทำเครื่องหมายไม่ต้องตอบ / ตอบแล้ว ${res.updatedCount} แชทเรียบร้อย!`
+          : `↩ ย้ายกลับกล่องรอตอบ ${res.updatedCount} แชทเรียบร้อย`
+      );
+    } catch (err) {
+      showToast(`ทำรายการไม่สำเร็จ: ${err.message}`);
+      updateBulkSelectBarUI();
+    }
+  });
+
   // Close active chat via Esc (respecting slash menu, sticker picker, info drawer & open dialogs first)
   els.closeChatBtn.addEventListener('click', closeActiveConversation);
   els.toggleInfoPanelBtn?.addEventListener('click', toggleInfoPanel);
@@ -6783,6 +6922,11 @@ function bindEvents() {
   els.infoPanelBackdrop?.addEventListener('click', closeInfoDrawer);
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (state.bulkSelectMode) {
+      e.preventDefault();
+      exitBulkSelectMode();
+      return;
+    }
     if (els.infoPanel?.classList.contains('drawer-open')) {
       e.preventDefault();
       closeInfoDrawer();

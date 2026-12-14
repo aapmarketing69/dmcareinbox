@@ -2153,6 +2153,58 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         return sendJson(res, 200, { conversation: updated });
       }
 
+      // --- REST API: Bulk Mark Conversations Replied / Unreplied (Multi-Select) ---
+      if (method === 'POST' && pathname === '/api/conversations/bulk-replied') {
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const rawIds = Array.isArray(body.conversationIds) ? body.conversationIds : [];
+        const uniqueIds = Array.from(new Set(rawIds.map((x) => String(x || '').trim()).filter(Boolean))).slice(0, 200);
+        const targetReplied = body.isReplied !== false;
+        if (uniqueIds.length === 0) {
+          return sendJson(res, 400, { error: 'กรุณาเลือกอย่างน้อย 1 แชท' });
+        }
+
+        const updatedIds = [];
+        for (const cid of uniqueIds) {
+          const existing = await repo.getConversationSummaryById(cid);
+          if (!existing) continue;
+          if (existing.workspace_id !== workspaceId) continue;
+          if (allowedChannelIds && !allowedChannelIds.includes(existing.channel_id)) continue;
+          await repo.updateConversationMeta(cid, {
+            isReplied: targetReplied,
+            agentId: authUser.id,
+          });
+          updatedIds.push(cid);
+        }
+
+        if (updatedIds.length > 0) {
+          await recordAudit({
+            category: 'chat_crm',
+            action: 'bulk_mark_replied',
+            targetType: 'conversation',
+            targetId: `${updatedIds.length}_chats`,
+            summary: targetReplied
+              ? `เลือกหลายแชทกดไม่ต้องตอบ / อ่านแล้วพร้อมกัน ${updatedIds.length} แชท`
+              : `ย้ายกลับกล่องรอตอบพร้อมกัน ${updatedIds.length} แชท`,
+            details: { count: updatedIds.length, isReplied: targetReplied, conversationIds: updatedIds.slice(0, 50) },
+          });
+          sseHub.broadcast(
+            'conversation:updated',
+            {
+              bulk: true,
+              conversationIds: updatedIds,
+              channels: await repo.listChannelsWithStats(null, workspaceId),
+            },
+            { workspaceId }
+          );
+        }
+
+        return sendJson(res, 200, {
+          updatedCount: updatedIds.length,
+          updatedIds,
+          isReplied: targetReplied,
+        });
+      }
+
       // --- REST API: Simulator (Development / Pilot only — disabled in Production) ---
       if (method === 'POST' && pathname === '/api/simulator/inbound') {
         if (config.isProduction) {
