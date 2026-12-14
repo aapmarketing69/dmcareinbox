@@ -483,6 +483,9 @@
             <button type="button" id="chatSoidaoBtn" class="btn btn-soidao compact" title="เปิด Popup เช็ครหัส &amp; เติมเครดิตสอยดาวสำหรับลูกค้าคนนี้">
               🌟 สอยดาว
             </button>
+            <button type="button" id="toggleInfoPanelBtn" class="btn btn-info-drawer compact" title="เปิด/ปิดแถบข้อมูลลูกค้า (CRM) &amp; โน้ตภายใน">
+              📝 ข้อมูล / โน้ต<span id="infoNoteDot" class="info-note-dot hidden" aria-hidden="true"></span>
+            </button>
             <button type="button" id="markRepliedBtn" class="btn btn-mark-read compact" title="เปลี่ยนสถานะเป็นอ่านแล้ว/ไม่ต้องตอบ เพื่อนำออกจากกล่องรอตอบโดยไม่ส่งข้อความหาลูกค้า">
               ✓ ไม่ต้องตอบ
             </button>
@@ -582,10 +585,14 @@
       </div>
     </main>
 
-    <!-- Column 4: Customer & Webhook Details -->
+    <!-- Column 4: Customer & Webhook Details (Slide-over Drawer on narrow/split screens) -->
+    <div id="infoPanelBackdrop" class="info-panel-backdrop hidden" aria-hidden="true"></div>
     <aside id="infoPanel" class="info-panel hidden" aria-label="ข้อมูลลูกค้าและช่องทาง">
       <div class="info-section">
-        <h3>ข้อมูลลูกค้า (CRM)</h3>
+        <div class="info-drawer-head">
+          <h3>ข้อมูลลูกค้า (CRM)</h3>
+          <button type="button" id="closeInfoPanelBtn" class="icon-btn info-drawer-close" title="ปิดแถบข้อมูลลูกค้า (Esc)" aria-label="ปิดแถบข้อมูลลูกค้า">&times;</button>
+        </div>
         <dl class="meta-list">
           <dt>ชื่อที่แสดง</dt>
           <dd class="customer-name-dd">

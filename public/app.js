@@ -240,6 +240,10 @@ const els = {
   attachImageBtn: document.getElementById('attachImageBtn'),
   replyInput: document.getElementById('replyInput'),
   infoPanel: document.getElementById('infoPanel'),
+  infoPanelBackdrop: document.getElementById('infoPanelBackdrop'),
+  toggleInfoPanelBtn: document.getElementById('toggleInfoPanelBtn'),
+  infoNoteDot: document.getElementById('infoNoteDot'),
+  closeInfoPanelBtn: document.getElementById('closeInfoPanelBtn'),
   aiProviderBadge: document.getElementById('aiProviderBadge'),
   verifyCampaignSelect: document.getElementById('verifyCampaignSelect'),
   evidenceSelectedCount: document.getElementById('evidenceSelectedCount'),
@@ -3920,6 +3924,7 @@ function renderActiveChat(conv) {
     els.chatEmptyState.classList.remove('hidden');
     els.chatWorkspace.classList.add('hidden');
     els.infoPanel.classList.add('hidden');
+    closeInfoDrawer();
     els.collisionBanner.classList.add('hidden');
     if (els.typingIndicatorBar) els.typingIndicatorBar.classList.add('hidden');
     hideSlashMenu();
@@ -4107,6 +4112,14 @@ function renderActiveChat(conv) {
     els.aiVerifyPanelWrap.classList.toggle('hidden', !state.workspace?.ai_enabled);
   }
   els.customerNotesInput.value = conv.customer_notes || '';
+  if (els.infoNoteDot) {
+    const hasMeta = Boolean(
+      String(conv.customer_notes || '').trim() ||
+      String(conv.customer_username || '').trim() ||
+      (Array.isArray(conv.tags) && conv.tags.length > 0)
+    );
+    els.infoNoteDot.classList.toggle('hidden', !hasMeta);
+  }
 
   renderTags(conv);
   syncEvidenceUrlsFromMessages();
@@ -6059,6 +6072,32 @@ async function loadSoidaoReconciliation() {
   }
 }
 
+function closeInfoDrawer() {
+  els.infoPanel?.classList.remove('drawer-open');
+  els.infoPanelBackdrop?.classList.add('hidden');
+  els.toggleInfoPanelBtn?.classList.remove('active');
+}
+
+function toggleInfoPanel() {
+  if (!state.activeConversation || !els.infoPanel) return;
+  const isNarrow = window.innerWidth <= 1120;
+  if (isNarrow) {
+    const willOpen = !els.infoPanel.classList.contains('drawer-open');
+    els.infoPanel.classList.toggle('drawer-open', willOpen);
+    els.infoPanelBackdrop?.classList.toggle('hidden', !willOpen);
+    els.toggleInfoPanelBtn?.classList.toggle('active', willOpen);
+    if (willOpen) {
+      els.customerNotesInput?.focus();
+    }
+  } else {
+    const shell = document.getElementById('appShell');
+    if (shell) {
+      const collapsed = shell.classList.toggle('info-collapsed');
+      els.toggleInfoPanelBtn?.classList.toggle('active', !collapsed);
+    }
+  }
+}
+
 // -----------------------------------------------------------------------------
 // Event Bindings
 // -----------------------------------------------------------------------------
@@ -6184,10 +6223,18 @@ function bindEvents() {
   els.lineNotifyBtn.addEventListener('click', () => jumpToPlatformUnread('line'));
   els.fbNotifyBtn.addEventListener('click', () => jumpToPlatformUnread('facebook'));
 
-  // Close active chat via Esc (respecting slash menu, sticker picker & open dialogs first)
+  // Close active chat via Esc (respecting slash menu, sticker picker, info drawer & open dialogs first)
   els.closeChatBtn.addEventListener('click', closeActiveConversation);
+  els.toggleInfoPanelBtn?.addEventListener('click', toggleInfoPanel);
+  els.closeInfoPanelBtn?.addEventListener('click', closeInfoDrawer);
+  els.infoPanelBackdrop?.addEventListener('click', closeInfoDrawer);
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (els.infoPanel?.classList.contains('drawer-open')) {
+      e.preventDefault();
+      closeInfoDrawer();
+      return;
+    }
     if (!els.stickerPickerPopover.classList.contains('hidden')) {
       e.preventDefault();
       els.stickerPickerPopover.classList.add('hidden');
@@ -6204,7 +6251,8 @@ function bindEvents() {
       els.addQuickReplyDialog.open ||
       els.manageQuickRepliesDialog.open ||
       els.changePwDialog.open ||
-      els.lightboxDialog.open
+      els.lightboxDialog.open ||
+      els.soidaoDialog?.open
     ) {
       return;
     }
