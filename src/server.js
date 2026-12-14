@@ -1862,7 +1862,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
       if (method === 'POST' && pathname === '/api/quick-replies') {
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
-        if (!body.shortcut || !body.title || (!body.contentText && !body.mediaUrl)) {
+        const hasExtra = Array.isArray(body.extraBubbles) && body.extraBubbles.length > 0;
+        if (!body.shortcut || !body.title || (!body.contentText && !body.mediaUrl && !hasExtra)) {
           return sendJson(res, 400, { error: 'Missing required fields: shortcut, title, contentText' });
         }
         const created = await repo.createQuickReply({
@@ -1872,6 +1873,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           title: body.title,
           contentText: body.contentText || '',
           mediaUrl: body.mediaUrl || null,
+          extraBubbles: body.extraBubbles || [],
+          lineQuickReplies: body.lineQuickReplies || [],
         });
         sseHub.broadcast(
           'quickReplies:updated',
@@ -1884,7 +1887,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       const qrItemMatch = pathname.match(/^\/api\/quick-replies\/([a-zA-Z0-9_-]+)$/);
       if (method === 'PATCH' && qrItemMatch) {
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
-        if (!body.shortcut || !body.title || (!body.contentText && !body.mediaUrl)) {
+        const hasExtra = Array.isArray(body.extraBubbles) && body.extraBubbles.length > 0;
+        if (!body.shortcut || !body.title || (!body.contentText && !body.mediaUrl && !hasExtra)) {
           return sendJson(res, 400, { error: 'Missing required fields: shortcut, title, contentText' });
         }
         const updated = await repo.updateQuickReply(
@@ -1895,6 +1899,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             title: body.title,
             contentText: body.contentText || '',
             mediaUrl: body.mediaUrl || null,
+            extraBubbles: body.extraBubbles || [],
+            lineQuickReplies: body.lineQuickReplies || [],
           },
           { workspaceId }
         );
@@ -2062,6 +2068,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             mediaUrl: body.mediaUrl || null,
             stickerPackageId: body.stickerPackageId || null,
             stickerId: body.stickerId || null,
+            bubbles: Array.isArray(body.bubbles) ? body.bubbles : null,
+            quickReplyButtons: Array.isArray(body.quickReplyButtons) ? body.quickReplyButtons : null,
           });
           return sendJson(res, 201, result);
         } catch (sendErr) {

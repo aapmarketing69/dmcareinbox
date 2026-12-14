@@ -582,6 +582,15 @@
             </div>
           </div>
 
+          <div id="pendingBundleBar" class="pending-bundle-bar hidden" aria-live="polite">
+            <div class="pending-bundle-head">
+              <strong id="pendingBundleTitle">📦 มัดรวมส่งใน 1 คูปองฟรี</strong>
+              <button type="button" id="clearPendingBundleBtn" class="bulk-link-btn" style="color:#dc2626;">ล้างทั้งหมด</button>
+            </div>
+            <div id="pendingBundleItems" class="pending-bundle-items"></div>
+            <div id="pendingQuickButtonsWrap" class="pending-qb-wrap hidden"></div>
+          </div>
+
           <div id="pendingImagePreview" class="pending-image-bar hidden">
             <img id="pendingImageThumb" alt="ตัวอย่างรูปที่จะส่ง" />
             <div class="pending-image-meta">
@@ -600,6 +609,9 @@
             </button>
             <button type="button" id="openStickerPickerBtn" class="btn btn-secondary attach-btn" title="ส่งสติกเกอร์ LINE ทางการ">
               😊
+            </button>
+            <button type="button" id="queueBubbleBtn" class="btn btn-secondary attach-btn" title="มัดรวมข้อความ/รูปนี้เข้าชุดส่งฟรี (สูงสุด 5 บอลลูนใน 1 คูปอง LINE Reply)">
+              + บอลลูน
             </button>
             <textarea
               id="replyInput"
@@ -848,13 +860,25 @@
         <textarea id="qrContentInput" rows="3" class="text-input" placeholder="ข้อความที่จะแทรกเมื่อกดใช้ (วางรูปด้วย Ctrl+V ได้ด้วย)..."></textarea>
       </label>
       <div class="field-group">
-        <span>รูปภาพประกอบข้อความด่วน (ไม่บังคับ — เช่น QR พร้อมเพย์, ตารางไซซ์)</span>
+        <span>รูปภาพประกอบบอลลูนที่ 1 (ไม่บังคับ — เช่น QR พร้อมเพย์, แบนเนอร์โปร)</span>
         <div class="qr-image-picker">
           <input id="qrImageFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
           <button type="button" id="qrAttachImageBtn" class="btn btn-secondary compact">📎 เลือกรูปภาพ</button>
           <span id="qrImageStatus" class="qr-image-status">ยังไม่ได้แนบรูป</span>
           <button type="button" id="qrRemoveImageBtn" class="btn btn-secondary compact hidden">× ลบรูป</button>
         </div>
+      </div>
+      <div class="field-group">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span>📦 บอลลูนเพิ่มเติม (ส่งพร้อมกันใน 1 คูปองฟรี — สูงสุดรวม 5 บอลลูน)</span>
+          <button type="button" id="addQrExtraBubbleBtn" class="btn btn-secondary compact">+ เพิ่มบอลลูน</button>
+        </div>
+        <div id="qrExtraBubblesList" class="qr-extra-bubbles-list"></div>
+      </div>
+      <div class="field-group">
+        <span>⚡ ปุ่มตัวเลือกให้ลูกค้ากดท้ายข้อความ (LINE Quick Reply รีคูปองฟรี · คั่นด้วยลูกน้ำ ,)</span>
+        <input id="qrQuickButtonsInput" type="text" class="text-input" placeholder="เช่น 🎁 รับ 20 เครดิต, 🔥 รับ 50 เครดิต, 📞 ติดต่อแอดมิน" />
+        <div id="qrQuickButtonsPreview" class="qr-qb-preview hidden"></div>
       </div>
       <div class="qr-live-preview-box">
         <div class="qr-live-preview-label">พรีวิวข้อความด่วน (แยกรูปและข้อความเป็น 2 บอลลูนเหมือน LINE / FB จริง)</div>

@@ -3197,3 +3197,135 @@ test('Bulk Multi-Select: POST /api/conversations/bulk-replied clears multiple un
   const auditRes = await app.inject({ method: 'GET', url: '/api/audit-logs' });
   assert.ok(auditRes.json().logs.some((l) => l.action === 'bulk_mark_replied'));
 });
+
+test('Multi-Bubble 1-Coupon Reply (up to 5 bubbles) & LINE Quick Reply Buttons send in 1 single Reply API call', async () => {
+  // 1. Create & persist a Quick Reply template with extraBubbles + lineQuickReplies
+  const qrRes = await app.inject({
+    method: 'POST',
+    url: '/api/quick-replies',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      shortcut: '/promo_bundle',
+      title: 'ชุดเครดิตฟรี 3 บอลลูน',
+      contentText: 'สวัสดีค่ะ ยินดีให้บริการ',
+      extraBubbles: [
+        { text: 'เครดิตฟรีเลือกได้ 2 ทาง (20 / 50)', mediaUrl: 'https://media.dmcare.app/uploads/promo.png' },
+      ],
+      lineQuickReplies: ['🎁 รับ 20 เครดิต', '🔥 รับ 50 เครดิต'],
+    },
+  });
+  assert.equal(qrRes.status, 201);
+  const createdQr = qrRes.json().quickReply;
+  assert.equal(createdQr.extra_bubbles.length, 1);
+  assert.deepEqual(createdQr.line_quick_replies, ['🎁 รับ 20 เครดิต', '🔥 รับ 50 เครดิต']);
+
+  // 2. Verify live LINE delivery packs 3 bubbles + 2 Quick Reply buttons into ONE single /message/reply call (0 Push!)
+  const sentPayloads = [];
+  const mockLineFetch = async (urlStr, opts = {}) => {
+    sentPayloads.push({ url: urlStr, body: JSON.parse(opts.body || '{}') });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ sentMessages: [{ id: 'line_bundle_1' }, { id: 'line_bundle_2' }, { id: 'line_bundle_3' }] }),
+    };
+  };
+
+  const liveApp = await createApp({
+    dbPath: ':memory:',
+    uploadsDir: tmpUploadsDir,
+    fetchImpl: mockLineFetch,
+    configOverride: {
+      isProduction: false,
+      databaseUrl: '',
+      r2AccountId: '',
+      encryptionKey: 'test_bundle_key',
+      publicBaseUrl: 'https://app.dmcare.app',
+      liveDeliveryEnabled: true,
+    },
+  });
+
+  try {
+    const loginRes = await liveApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: { email: 'may@shop.local', password: 'admin1234' },
+    });
+    const cookie = String(loginRes.headers['Set-Cookie'] || loginRes.headers['set-cookie'] || '').split(';')[0];
+
+    // Add a live LINE channel with a real-looking token
+    const chRes = await liveApp.inject({
+      method: 'POST',
+      url: '/api/channels',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: {
+        shopCode: 'live_mb',
+        name: 'ร้านทดสอบ Multi-Bubble',
+        platform: 'line',
+        externalChannelId: '2009998888',
+        accessToken: 'real_token_live_mb_12345',
+        channelSecret: 'secret_live_mb_12345',
+      },
+    });
+    assert.equal(chRes.status, 201);
+
+    // Customer sends a message via signed webhook -> generates a fresh free replyToken
+    const whPayload = Buffer.from(JSON.stringify({
+      events: [{
+        type: 'message',
+        replyToken: 'rt_free_bundle_999',
+        timestamp: Date.now(),
+        source: { type: 'user', userId: 'U_mb_cust_1' },
+        message: { id: 'msg_mb_in_1', type: 'text', text: 'ขอรับเครดิตฟรีครับ' },
+      }],
+    }));
+    const whRes = await liveApp.inject({
+      method: 'POST',
+      url: '/webhooks/line/live_mb',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-line-signature': signLinePayload(whPayload, 'secret_live_mb_12345'),
+      },
+      body: whPayload,
+    });
+    assert.equal(whRes.status, 200);
+    const convId = whRes.json().results[0].conversation.id;
+
+    // Clear any profile fetch calls so we inspect only the outbound send call
+    sentPayloads.length = 0;
+
+    // Admin sends 3 bubbles (1 image + 2 texts) + 2 Quick Reply buttons in ONE request
+    const sendRes = await liveApp.inject({
+      method: 'POST',
+      url: `/api/conversations/${convId}/messages`,
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: {
+        bubbles: [
+          { text: 'สวัสดีค่ะ 4KING PG ยินดีให้บริการ', mediaUrl: null },
+          { text: 'เลือกโปรเครดิตฟรีด้านล่างได้เลยค่ะ', mediaUrl: 'https://media.dmcare.app/uploads/promo.png' },
+        ],
+        quickReplyButtons: ['🎁 รับ 20 เครดิต', '🔥 รับ 50 เครดิต'],
+      },
+    });
+    assert.equal(sendRes.status, 201);
+
+    assert.equal(sentPayloads.length, 1, 'Must send ALL bubbles + Quick Reply buttons in ONE single LINE API call');
+    assert.equal(sentPayloads[0].url, 'https://api.line.me/v2/bot/message/reply');
+    assert.equal(sentPayloads[0].body.replyToken, 'rt_free_bundle_999');
+    assert.equal(sentPayloads[0].body.messages.length, 3);
+    assert.equal(sentPayloads[0].body.messages[0].type, 'text');
+    assert.equal(sentPayloads[0].body.messages[1].type, 'image');
+    assert.equal(sentPayloads[0].body.messages[2].type, 'text');
+    assert.equal(sentPayloads[0].body.messages[2].quickReply.items.length, 2);
+    assert.equal(sentPayloads[0].body.messages[2].quickReply.items[0].action.label, '🎁 รับ 20 เครดิต');
+    assert.equal(sentPayloads[0].body.messages[2].quickReply.items[1].action.text, '🔥 รับ 50 เครดิต');
+
+    // Verify all 3 saved outbound messages record delivery_method = line_reply
+    const msgsRes = await liveApp.inject({ method: 'GET', url: `/api/conversations/${convId}/messages`, headers: { Cookie: cookie } });
+    const agentMsgs = msgsRes.json().messages.filter((m) => m.sender_type === 'agent');
+    assert.equal(agentMsgs.length, 3);
+    assert.ok(agentMsgs.every((m) => m.delivery_method === 'line_reply'));
+  } finally {
+    await liveApp.close();
+  }
+});

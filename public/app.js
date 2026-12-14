@@ -63,7 +63,10 @@ const state = {
   selectedEvidenceUrls: new Set(),
   simImageUrls: [],
   pendingImage: null, // { url, filename }
+  pendingQueuedBubbles: [], // [{ text, mediaUrl }] queued before current composer input
+  pendingQuickButtons: [], // ['🎁 รับ 20 เครดิต', ...]
   qrModalImage: null, // { url, filename }
+  qrModalExtraBubbles: [], // [{ text, mediaUrl }]
   editingQrId: null, // null = create mode, string = edit mode
   slashMatches: [],
   slashSelectedIndex: 0,
@@ -255,6 +258,12 @@ const els = {
   pendingImageName: document.getElementById('pendingImageName'),
   cancelPendingImageBtn: document.getElementById('cancelPendingImageBtn'),
   replyForm: document.getElementById('replyForm'),
+  pendingBundleBar: document.getElementById('pendingBundleBar'),
+  pendingBundleTitle: document.getElementById('pendingBundleTitle'),
+  clearPendingBundleBtn: document.getElementById('clearPendingBundleBtn'),
+  pendingBundleItems: document.getElementById('pendingBundleItems'),
+  pendingQuickButtonsWrap: document.getElementById('pendingQuickButtonsWrap'),
+  queueBubbleBtn: document.getElementById('queueBubbleBtn'),
   imageFileInput: document.getElementById('imageFileInput'),
   attachImageBtn: document.getElementById('attachImageBtn'),
   replyInput: document.getElementById('replyInput'),
@@ -315,6 +324,10 @@ const els = {
   addChannelForm: document.getElementById('addChannelForm'),
   addQuickReplyDialog: document.getElementById('addQuickReplyDialog'),
   addQuickReplyForm: document.getElementById('addQuickReplyForm'),
+  addQrExtraBubbleBtn: document.getElementById('addQrExtraBubbleBtn'),
+  qrExtraBubblesList: document.getElementById('qrExtraBubblesList'),
+  qrQuickButtonsInput: document.getElementById('qrQuickButtonsInput'),
+  qrQuickButtonsPreview: document.getElementById('qrQuickButtonsPreview'),
   qrModalHeading: document.getElementById('qrModalHeading'),
   qrSubmitBtn: document.getElementById('qrSubmitBtn'),
   qrChannelSelect: document.getElementById('qrChannelSelect'),
@@ -982,27 +995,276 @@ function hideQuickReplyPreview() {
   els.qrPreviewPopover.classList.add('hidden');
 }
 
-function insertQuickReply(qr, { replaceSlash = false } = {}) {
-  const current = els.replyInput.value;
-  if (qr.content_text) {
-    if (replaceSlash || !current.trim()) {
-      els.replyInput.value = qr.content_text;
-    } else {
-      // Preserve existing text the admin already typed and append the quick reply
-      const sep = current.endsWith('\n') || current.endsWith(' ') ? '' : '\n';
-      els.replyInput.value = `${current}${sep}${qr.content_text}`;
-    }
-  } else if (replaceSlash) {
-    els.replyInput.value = '';
+function parseQuickButtonsText(raw) {
+  return String(raw || '')
+    .split(/[,\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 13);
+}
+
+function countAtomicBubbles(items) {
+  let n = 0;
+  for (const item of items || []) {
+    if (item?.mediaUrl) n += 1;
+    if (String(item?.text || '').trim()) n += 1;
+  }
+  return n;
+}
+
+function renderPendingBundleBar() {
+  if (!els.pendingBundleBar) return;
+  const queued = state.pendingQueuedBubbles || [];
+  const qbs = state.pendingQuickButtons || [];
+  if (queued.length === 0 && qbs.length === 0) {
+    els.pendingBundleBar.classList.add('hidden');
+    els.pendingBundleItems?.replaceChildren();
+    els.pendingQuickButtonsWrap?.classList.add('hidden');
+    els.pendingQuickButtonsWrap?.replaceChildren();
+    return;
   }
 
-  if (qr.media_url) {
-    state.pendingImage = {
-      url: qr.media_url,
-      filename: `รูปจาก ${qr.shortcut} (${qr.title})`,
-    };
-    renderPendingImage();
+  els.pendingBundleBar.classList.remove('hidden');
+  const currentAtomic = (state.pendingImage?.url ? 1 : 0) + (els.replyInput?.value.trim() ? 1 : 0);
+  const queuedAtomic = countAtomicBubbles(queued);
+  const totalAtomic = Math.min(5, queuedAtomic + currentAtomic);
+  if (els.pendingBundleTitle) {
+    els.pendingBundleTitle.textContent = queued.length > 0
+      ? `📦 มัดรวมส่งใน 1 คูปองฟรี (${totalAtomic || queuedAtomic}/5 บอลลูน — พิมพ์เพิ่มด้านล่างแล้วกดส่งทีเดียว)`
+      : `⚡ แนบปุ่มให้ลูกค้ากดท้ายข้อความ (${qbs.length} ปุ่ม — ลูกค้ากดแล้วได้คูปองตอบฟรีใหม่ทันที)`;
   }
+
+  if (els.pendingBundleItems) {
+    const chips = queued.map((b, idx) => {
+      const row = document.createElement('div');
+      row.className = 'bundle-item-chip';
+      const left = document.createElement('div');
+      left.className = 'bundle-item-left';
+      const num = document.createElement('strong');
+      num.style.color = '#059669';
+      num.textContent = `#${idx + 1}`;
+      left.append(num);
+      if (b.mediaUrl) {
+        const img = document.createElement('img');
+        img.src = b.mediaUrl;
+        img.alt = 'รูปในชุดส่ง';
+        left.append(img);
+      }
+      const txt = document.createElement('span');
+      txt.className = 'bundle-item-text';
+      txt.textContent = b.text || '[รูปภาพ]';
+      left.append(txt);
+
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'icon-btn';
+      rm.style.fontSize = '15px';
+      rm.title = 'ลบออกจากชุดส่ง';
+      rm.textContent = '×';
+      rm.addEventListener('click', () => {
+        state.pendingQueuedBubbles.splice(idx, 1);
+        renderPendingBundleBar();
+      });
+
+      row.append(left, rm);
+      return row;
+    });
+    els.pendingBundleItems.replaceChildren(...chips);
+  }
+
+  if (els.pendingQuickButtonsWrap) {
+    if (qbs.length === 0) {
+      els.pendingQuickButtonsWrap.classList.add('hidden');
+      els.pendingQuickButtonsWrap.replaceChildren();
+    } else {
+      els.pendingQuickButtonsWrap.classList.remove('hidden');
+      const label = document.createElement('span');
+      label.style.cssText = 'font-size:11px;font-weight:700;color:#1e40af;';
+      label.textContent = '⚡ ปุ่มลูกค้ากด:';
+      const tags = qbs.map((btnLabel, idx) => {
+        const pill = document.createElement('span');
+        pill.className = 'qb-pill-tag';
+        pill.append(document.createTextNode(btnLabel));
+        const x = document.createElement('button');
+        x.type = 'button';
+        x.textContent = '×';
+        x.title = 'ลบปุ่มนี้';
+        x.addEventListener('click', () => {
+          state.pendingQuickButtons.splice(idx, 1);
+          renderPendingBundleBar();
+        });
+        pill.append(x);
+        return pill;
+      });
+      els.pendingQuickButtonsWrap.replaceChildren(label, ...tags);
+    }
+  }
+}
+
+function renderQrModalQuickButtonsPreview() {
+  if (!els.qrQuickButtonsPreview || !els.qrQuickButtonsInput) return;
+  const list = parseQuickButtonsText(els.qrQuickButtonsInput.value);
+  if (list.length === 0) {
+    els.qrQuickButtonsPreview.classList.add('hidden');
+    els.qrQuickButtonsPreview.replaceChildren();
+    return;
+  }
+  els.qrQuickButtonsPreview.classList.remove('hidden');
+  const label = document.createElement('span');
+  label.style.cssText = 'font-size:11px;color:#64748b;';
+  label.textContent = `พรีวิวปุ่ม (${list.length}/13):`;
+  const pills = list.map((txt) => {
+    const sp = document.createElement('span');
+    sp.className = 'qb-pill-tag';
+    sp.textContent = txt.slice(0, 20);
+    return sp;
+  });
+  els.qrQuickButtonsPreview.replaceChildren(label, ...pills);
+}
+
+function renderQrModalExtraBubbles() {
+  if (!els.qrExtraBubblesList) return;
+  const list = state.qrModalExtraBubbles || [];
+  if (els.addQrExtraBubbleBtn) {
+    els.addQrExtraBubbleBtn.disabled = list.length >= 4;
+  }
+  if (list.length === 0) {
+    els.qrExtraBubblesList.replaceChildren();
+    return;
+  }
+  const nodes = list.map((b, idx) => {
+    const row = document.createElement('div');
+    row.className = 'qr-extra-bubble-row';
+
+    const head = document.createElement('div');
+    head.className = 'qr-extra-bubble-head';
+    const title = document.createElement('span');
+    title.textContent = `บอลลูนที่ ${idx + 2}`;
+    const rmBtn = document.createElement('button');
+    rmBtn.type = 'button';
+    rmBtn.className = 'btn btn-danger compact';
+    rmBtn.textContent = '× ลบ';
+    rmBtn.addEventListener('click', () => {
+      state.qrModalExtraBubbles.splice(idx, 1);
+      renderQrModalExtraBubbles();
+    });
+    head.append(title, rmBtn);
+
+    const ta = document.createElement('textarea');
+    ta.rows = 2;
+    ta.className = 'text-input';
+    ta.placeholder = `ข้อความบอลลูนที่ ${idx + 2} (ไม่บังคับถ้าแนบรูป)...`;
+    ta.value = b.text || '';
+    ta.addEventListener('input', () => {
+      b.text = ta.value;
+    });
+
+    const imgRow = document.createElement('div');
+    imgRow.className = 'qr-image-picker';
+    const fInput = document.createElement('input');
+    fInput.type = 'file';
+    fInput.accept = 'image/png,image/jpeg,image/webp,image/gif';
+    fInput.className = 'hidden';
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'btn btn-secondary compact';
+    upBtn.textContent = b.mediaUrl ? '🖼 เปลี่ยนรูป' : '📎 แนบรูป';
+    upBtn.addEventListener('click', () => fInput.click());
+
+    fInput.addEventListener('change', async () => {
+      const file = fInput.files?.[0];
+      fInput.value = '';
+      if (!file) return;
+      try {
+        upBtn.disabled = true;
+        upBtn.textContent = '⏳ กำลังอัปโหลด...';
+        const dataUrl = await fileToDataUrl(file);
+        const uploaded = await api('/api/uploads', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl }),
+        });
+        b.mediaUrl = uploaded.url;
+        renderQrModalExtraBubbles();
+      } catch (err) {
+        showToast(`อัปโหลดรูปไม่สำเร็จ: ${err.message}`);
+        upBtn.disabled = false;
+        upBtn.textContent = b.mediaUrl ? '🖼 เปลี่ยนรูป' : '📎 แนบรูป';
+      }
+    });
+
+    imgRow.append(fInput, upBtn);
+    if (b.mediaUrl) {
+      const thumb = document.createElement('img');
+      thumb.src = b.mediaUrl;
+      thumb.alt = 'รูปประกอบบอลลูน';
+      thumb.style.cssText = 'width:34px;height:34px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;';
+      const rmImg = document.createElement('button');
+      rmImg.type = 'button';
+      rmImg.className = 'btn btn-secondary compact';
+      rmImg.textContent = '× ลบรูป';
+      rmImg.addEventListener('click', () => {
+        b.mediaUrl = null;
+        renderQrModalExtraBubbles();
+      });
+      imgRow.append(thumb, rmImg);
+    }
+
+    row.append(head, ta, imgRow);
+    return row;
+  });
+  els.qrExtraBubblesList.replaceChildren(...nodes);
+}
+
+function insertQuickReply(qr, { replaceSlash = false } = {}) {
+  const extraList = Array.isArray(qr.extra_bubbles) ? qr.extra_bubbles.filter((b) => b && (b.text || b.mediaUrl)) : [];
+  const qrButtons = Array.isArray(qr.line_quick_replies) ? qr.line_quick_replies.filter(Boolean) : [];
+
+  if (extraList.length > 0) {
+    // Multi-bubble Quick Reply: put bubbles 1..(N-1) into queued bundle bar, put last bubble into live composer
+    const allItems = [];
+    if (qr.content_text || qr.media_url) {
+      allItems.push({ text: qr.content_text || '', mediaUrl: qr.media_url || null });
+    }
+    for (const eb of extraList) {
+      allItems.push({ text: eb.text || '', mediaUrl: eb.mediaUrl || null });
+    }
+    const leading = allItems.slice(0, -1);
+    const last = allItems[allItems.length - 1];
+    state.pendingQueuedBubbles = leading;
+    els.replyInput.value = last?.text || '';
+    if (last?.mediaUrl) {
+      state.pendingImage = { url: last.mediaUrl, filename: `รูปจาก ${qr.shortcut} (${qr.title})` };
+    } else {
+      state.pendingImage = null;
+    }
+    renderPendingImage();
+  } else {
+    const current = els.replyInput.value;
+    if (qr.content_text) {
+      if (replaceSlash || !current.trim()) {
+        els.replyInput.value = qr.content_text;
+      } else {
+        const sep = current.endsWith('\n') || current.endsWith(' ') ? '' : '\n';
+        els.replyInput.value = `${current}${sep}${qr.content_text}`;
+      }
+    } else if (replaceSlash) {
+      els.replyInput.value = '';
+    }
+
+    if (qr.media_url) {
+      state.pendingImage = {
+        url: qr.media_url,
+        filename: `รูปจาก ${qr.shortcut} (${qr.title})`,
+      };
+      renderPendingImage();
+    }
+  }
+
+  if (qrButtons.length > 0) {
+    state.pendingQuickButtons = [...qrButtons];
+  }
+  renderPendingBundleBar();
 
   hideSlashMenu();
   hideQuickReplyPreview();
@@ -1069,13 +1331,23 @@ function openQuickReplyEditor(qr = null) {
     els.qrTitleInput.value = qr.title || '';
     els.qrContentInput.value = qr.content_text || '';
     state.qrModalImage = qr.media_url ? { url: qr.media_url, filename: 'รูปภาพที่แนบไว้' } : null;
+    state.qrModalExtraBubbles = Array.isArray(qr.extra_bubbles)
+      ? qr.extra_bubbles.map((b) => ({ text: b.text || '', mediaUrl: b.mediaUrl || null }))
+      : [];
+    if (els.qrQuickButtonsInput) {
+      els.qrQuickButtonsInput.value = Array.isArray(qr.line_quick_replies) ? qr.line_quick_replies.join(', ') : '';
+    }
   } else {
     els.qrModalHeading.textContent = 'เพิ่มข้อความตอบด่วน (Quick Reply)';
     els.qrSubmitBtn.textContent = 'บันทึกข้อความตอบด่วน';
     els.addQuickReplyForm.reset();
     els.qrChannelSelect.value = state.activeConversation?.channel_id || '';
     state.qrModalImage = null;
+    state.qrModalExtraBubbles = [];
+    if (els.qrQuickButtonsInput) els.qrQuickButtonsInput.value = '';
   }
+  renderQrModalExtraBubbles();
+  renderQrModalQuickButtonsPreview();
   updateQrModalLivePreview();
   els.addQuickReplyDialog.showModal();
 }
@@ -1181,6 +1453,24 @@ function renderQuickReplies() {
       }
       const prefix = qr.media_url ? '🖼 ' : '';
       btn.append(document.createTextNode(`${prefix}${qr.shortcut} ${qr.title}`));
+      const extraCount = Array.isArray(qr.extra_bubbles) ? qr.extra_bubbles.length : 0;
+      const qbCount = Array.isArray(qr.line_quick_replies) ? qr.line_quick_replies.length : 0;
+      if (extraCount > 0) {
+        const bTag = document.createElement('span');
+        bTag.className = 'qr-chip-meta-badge';
+        bTag.textContent = `×${extraCount + 1}`;
+        bTag.title = `ส่งพร้อมกัน ${extraCount + 1} บอลลูนใน 1 คูปองฟรี`;
+        btn.append(bTag);
+      }
+      if (qbCount > 0) {
+        const qTag = document.createElement('span');
+        qTag.className = 'qr-chip-meta-badge';
+        qTag.style.background = '#dbeafe';
+        qTag.style.color = '#1d4ed8';
+        qTag.textContent = `⚡${qbCount}`;
+        qTag.title = `แนบปุ่มให้ลูกค้ากด ${qbCount} ปุ่ม`;
+        btn.append(qTag);
+      }
       if (qr.content_text) {
         const snippet = document.createElement('span');
         snippet.className = 'qr-btn-snippet';
@@ -4242,6 +4532,25 @@ function renderActiveChat(conv) {
           }
           row.append(pillsWrap);
         }
+      }
+    }
+
+    if (m.sender_type === 'agent' && m.raw_payload) {
+      let parsedRaw = m.raw_payload;
+      if (typeof parsedRaw === 'string') {
+        try { parsedRaw = JSON.parse(parsedRaw); } catch { parsedRaw = null; }
+      }
+      const sentQbs = Array.isArray(parsedRaw?.quickReplyButtons) ? parsedRaw.quickReplyButtons : [];
+      if (sentQbs.length > 0) {
+        const qbRow = document.createElement('div');
+        qbRow.className = 'msg-qr-sent-pills';
+        for (const label of sentQbs) {
+          const sp = document.createElement('span');
+          sp.className = 'msg-qr-sent-pill';
+          sp.textContent = `⚡ ${label}`;
+          qbRow.append(sp);
+        }
+        row.append(qbRow);
       }
     }
 
@@ -7641,37 +7950,102 @@ function bindEvents() {
     }
   });
 
-  // Reply submit (text and/or image)
+  // Queue current text/image into 1-coupon multi-bubble bundle (up to 5 atomic LINE bubbles)
+  els.queueBubbleBtn?.addEventListener('click', () => {
+    const text = els.replyInput.value.trim();
+    const imgUrl = state.pendingImage?.url || null;
+    if (!text && !imgUrl) {
+      showToast('พิมพ์ข้อความหรือแนบรูปก่อน แล้วค่อยกด "+ บอลลูน" เพื่อมัดรวมส่งฟรีครับ');
+      els.replyInput?.focus();
+      return;
+    }
+    const currentCount = countAtomicBubbles(state.pendingQueuedBubbles);
+    const addingCount = (imgUrl ? 1 : 0) + (text ? 1 : 0);
+    if (currentCount + addingCount >= 5) {
+      showToast('LINE รองรับสูงสุด 5 บอลลูนต่อ 1 คูปองฟรี — กด "ส่งข้อความ" ได้เลยครับ');
+      return;
+    }
+    state.pendingQueuedBubbles.push({ text, mediaUrl: imgUrl });
+    els.replyInput.value = '';
+    state.pendingImage = null;
+    renderPendingImage();
+    renderPendingBundleBar();
+    els.replyInput?.focus();
+    showToast(`เพิ่มเข้าชุดส่งฟรีแล้ว (${countAtomicBubbles(state.pendingQueuedBubbles)}/5 บอลลูน) — พิมพ์บอลลูนถัดไปหรือกดส่งได้เลย!`);
+  });
+  els.clearPendingBundleBtn?.addEventListener('click', () => {
+    state.pendingQueuedBubbles = [];
+    state.pendingQuickButtons = [];
+    renderPendingBundleBar();
+  });
+  els.addQrExtraBubbleBtn?.addEventListener('click', () => {
+    if (state.qrModalExtraBubbles.length >= 4) {
+      showToast('เพิ่มได้สูงสุดรวม 5 บอลลูน (ตามข้อจำกัดของ LINE API)');
+      return;
+    }
+    state.qrModalExtraBubbles.push({ text: '', mediaUrl: null });
+    renderQrModalExtraBubbles();
+  });
+  els.qrQuickButtonsInput?.addEventListener('input', renderQrModalQuickButtonsPreview);
+
+  // Reply submit (single or multi-bubble 1-coupon + optional LINE Quick Reply buttons)
   els.replyForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!state.activeConversationId) return;
     const text = els.replyInput.value.trim();
     const pendingImg = state.pendingImage;
-    if (!text && !pendingImg) return;
+    const queuedBubbles = [...(state.pendingQueuedBubbles || [])];
+    const quickButtons = [...(state.pendingQuickButtons || [])];
+    if (!text && !pendingImg && queuedBubbles.length === 0) return;
+
+    const allBubbles = [...queuedBubbles];
+    if (text || pendingImg) {
+      allBubbles.push({ text, mediaUrl: pendingImg ? pendingImg.url : null });
+    }
+    const useBundle = queuedBubbles.length > 0 || quickButtons.length > 0;
 
     try {
       els.replyInput.value = '';
       state.pendingImage = null;
+      state.pendingQueuedBubbles = [];
+      state.pendingQuickButtons = [];
       renderPendingImage();
+      renderPendingBundleBar();
       hideSlashMenu();
       clearTimeout(typingIdleTimer);
       reportPresence({ conversationId: state.activeConversationId, isTyping: false });
 
-      const res = await api(`/api/conversations/${state.activeConversationId}/messages`, {
+      await api(`/api/conversations/${state.activeConversationId}/messages`, {
         method: 'POST',
-        body: JSON.stringify({
-          text,
-          agentId: state.currentAgentId,
-          messageType: pendingImg ? 'image' : 'text',
-          mediaUrl: pendingImg ? pendingImg.url : null,
-        }),
+        body: JSON.stringify(
+          useBundle
+            ? {
+                text,
+                agentId: state.currentAgentId,
+                bubbles: allBubbles,
+                quickReplyButtons: quickButtons,
+              }
+            : {
+                text,
+                agentId: state.currentAgentId,
+                messageType: pendingImg ? 'image' : 'text',
+                mediaUrl: pendingImg ? pendingImg.url : null,
+              }
+        ),
       });
       await loadConversations();
-      showToast('ส่งข้อความสำเร็จ — ย้ายไปกล่อง "ตอบแล้ว"');
+      showToast(
+        allBubbles.length > 1
+          ? `ส่งครบ ${allBubbles.length} บอลลูนในรอบเดียวเรียบร้อย! 🎉`
+          : 'ส่งข้อความสำเร็จ — ย้ายไปกล่อง "ตอบแล้ว"'
+      );
     } catch (err) {
       els.replyInput.value = text;
       state.pendingImage = pendingImg;
+      state.pendingQueuedBubbles = queuedBubbles;
+      state.pendingQuickButtons = quickButtons;
       renderPendingImage();
+      renderPendingBundleBar();
       showToast(`ส่งไม่สำเร็จ: ${err.message}`);
     }
   });
@@ -8501,7 +8875,11 @@ function bindEvents() {
     e.preventDefault();
     const contentText = els.qrContentInput.value.trim();
     const mediaUrl = state.qrModalImage?.url || null;
-    if (!contentText && !mediaUrl) {
+    const extraBubbles = (state.qrModalExtraBubbles || [])
+      .map((b) => ({ text: String(b.text || '').trim(), mediaUrl: b.mediaUrl || null }))
+      .filter((b) => b.text || b.mediaUrl);
+    const lineQuickReplies = parseQuickButtonsText(els.qrQuickButtonsInput?.value || '');
+    if (!contentText && !mediaUrl && extraBubbles.length === 0) {
       showToast('กรุณาใส่ข้อความตอบกลับหรือแนบรูปภาพอย่างน้อย 1 อย่าง');
       return;
     }
@@ -8519,11 +8897,16 @@ function bindEvents() {
           title: els.qrTitleInput.value.trim(),
           contentText,
           mediaUrl,
+          extraBubbles,
+          lineQuickReplies,
         }),
       });
       els.addQuickReplyForm.reset();
       state.qrModalImage = null;
+      state.qrModalExtraBubbles = [];
       state.editingQrId = null;
+      renderQrModalExtraBubbles();
+      renderQrModalQuickButtonsPreview();
       updateQrModalLivePreview();
       els.addQuickReplyDialog.close();
       showToast(isEditing ? 'แก้ไขข้อความตอบด่วนเรียบร้อย' : 'บันทึกข้อความตอบด่วนเรียบร้อย');

@@ -476,6 +476,16 @@ function ensureAgentAuthColumns(db) {
     db.exec("ALTER TABLE team_tasks ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'");
   }
 
+  const qrCols = db.prepare('PRAGMA table_info(quick_replies)').all().map((c) => c.name);
+  if (qrCols.length > 0) {
+    if (!qrCols.includes('extra_bubbles_json')) {
+      db.exec("ALTER TABLE quick_replies ADD COLUMN extra_bubbles_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!qrCols.includes('line_quick_replies_json')) {
+      db.exec("ALTER TABLE quick_replies ADD COLUMN line_quick_replies_json TEXT NOT NULL DEFAULT '[]'");
+    }
+  }
+
   const custCols = db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name);
   if (custCols.length > 0) {
     if (!custCols.includes('crm_username')) {

@@ -356,6 +356,8 @@ const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE channels ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE channels ADD COLUMN IF NOT EXISTS theme_color TEXT`,
   `ALTER TABLE quick_replies ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
+  `ALTER TABLE quick_replies ADD COLUMN IF NOT EXISTS extra_bubbles_json TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE quick_replies ADD COLUMN IF NOT EXISTS line_quick_replies_json TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_read_by_agent_id TEXT`,
   `ALTER TABLE customers ADD COLUMN IF NOT EXISTS crm_username TEXT NOT NULL DEFAULT ''`,
@@ -1259,54 +1261,127 @@ export function createPgRepository(pool, encryptionKey) {
       }
       const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
       const res = await pool.query(
-        `SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url, ch.shop_code, ch.platform
+        `SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url,
+                qr.extra_bubbles_json, qr.line_quick_replies_json, ch.shop_code, ch.platform
          FROM quick_replies qr
          LEFT JOIN channels ch ON ch.id = qr.channel_id
          ${whereClause}
          ORDER BY (qr.channel_id IS NULL) ASC, ch.shop_code ASC, qr.shortcut ASC`,
         params
       );
-      return res.rows;
+      return res.rows.map((row) => ({
+        ...row,
+        extra_bubbles: safeJsonParse(row.extra_bubbles_json, []),
+        line_quick_replies: safeJsonParse(row.line_quick_replies_json, []),
+      }));
     },
 
-    async createQuickReply({ workspaceId = 'ws_default', channelId = null, shortcut, title, contentText, mediaUrl = null }) {
+    async createQuickReply({
+      workspaceId = 'ws_default',
+      channelId = null,
+      shortcut,
+      title,
+      contentText,
+      mediaUrl = null,
+      extraBubbles = [],
+      lineQuickReplies = [],
+    }) {
       const id = `qr_${crypto.randomBytes(5).toString('hex')}`;
       const normalizedShortcut = shortcut.startsWith('/') ? shortcut.trim() : `/${shortcut.trim()}`;
+      const cleanExtra = (Array.isArray(extraBubbles) ? extraBubbles : [])
+        .map((b) => ({
+          text: String(b?.text || '').trim().slice(0, 2000),
+          mediaUrl: b?.mediaUrl ? String(b.mediaUrl).trim() : null,
+        }))
+        .filter((b) => b.text || b.mediaUrl)
+        .slice(0, 4);
+      const cleanQrButtons = (Array.isArray(lineQuickReplies) ? lineQuickReplies : [])
+        .map((btn) => (typeof btn === 'string' ? btn.trim() : String(btn?.label || btn?.text || '').trim()))
+        .filter(Boolean)
+        .slice(0, 13);
+
       await pool.query(
-        `INSERT INTO quick_replies (id, workspace_id, channel_id, shortcut, title, content_text, media_url)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [id, workspaceId, channelId || null, normalizedShortcut, title.trim(), contentText.trim(), mediaUrl || null]
+        `INSERT INTO quick_replies (
+           id, workspace_id, channel_id, shortcut, title, content_text, media_url,
+           extra_bubbles_json, line_quick_replies_json
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          id,
+          workspaceId,
+          channelId || null,
+          normalizedShortcut,
+          title.trim(),
+          String(contentText || '').trim(),
+          mediaUrl || null,
+          JSON.stringify(cleanExtra),
+          JSON.stringify(cleanQrButtons),
+        ]
       );
       const res = await pool.query(
-        `SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url, ch.shop_code, ch.platform
+        `SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url,
+                qr.extra_bubbles_json, qr.line_quick_replies_json, ch.shop_code, ch.platform
          FROM quick_replies qr
          LEFT JOIN channels ch ON ch.id = qr.channel_id
          WHERE qr.id = $1`,
         [id]
       );
-      return res.rows[0] || null;
+      const row = res.rows[0];
+      return row
+        ? { ...row, extra_bubbles: safeJsonParse(row.extra_bubbles_json, []), line_quick_replies: safeJsonParse(row.line_quick_replies_json, []) }
+        : null;
     },
 
-    async updateQuickReply(id, { channelId = null, shortcut, title, contentText, mediaUrl = null }, { workspaceId = null } = {}) {
+    async updateQuickReply(
+      id,
+      { channelId = null, shortcut, title, contentText, mediaUrl = null, extraBubbles = [], lineQuickReplies = [] },
+      { workspaceId = null } = {}
+    ) {
       const existing = await pool.query('SELECT id, workspace_id FROM quick_replies WHERE id = $1', [id]);
       if (existing.rows.length === 0) return null;
       if (workspaceId && existing.rows[0].workspace_id !== workspaceId) return null;
 
       const normalizedShortcut = shortcut.startsWith('/') ? shortcut.trim() : `/${shortcut.trim()}`;
+      const cleanExtra = (Array.isArray(extraBubbles) ? extraBubbles : [])
+        .map((b) => ({
+          text: String(b?.text || '').trim().slice(0, 2000),
+          mediaUrl: b?.mediaUrl ? String(b.mediaUrl).trim() : null,
+        }))
+        .filter((b) => b.text || b.mediaUrl)
+        .slice(0, 4);
+      const cleanQrButtons = (Array.isArray(lineQuickReplies) ? lineQuickReplies : [])
+        .map((btn) => (typeof btn === 'string' ? btn.trim() : String(btn?.label || btn?.text || '').trim()))
+        .filter(Boolean)
+        .slice(0, 13);
+
       await pool.query(
         `UPDATE quick_replies
-         SET channel_id = $1, shortcut = $2, title = $3, content_text = $4, media_url = $5
-         WHERE id = $6`,
-        [channelId || null, normalizedShortcut, title.trim(), contentText.trim(), mediaUrl || null, id]
+         SET channel_id = $1, shortcut = $2, title = $3, content_text = $4, media_url = $5,
+             extra_bubbles_json = $6, line_quick_replies_json = $7
+         WHERE id = $8`,
+        [
+          channelId || null,
+          normalizedShortcut,
+          title.trim(),
+          String(contentText || '').trim(),
+          mediaUrl || null,
+          JSON.stringify(cleanExtra),
+          JSON.stringify(cleanQrButtons),
+          id,
+        ]
       );
       const res = await pool.query(
-        `SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url, ch.shop_code, ch.platform
+        `SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url,
+                qr.extra_bubbles_json, qr.line_quick_replies_json, ch.shop_code, ch.platform
          FROM quick_replies qr
          LEFT JOIN channels ch ON ch.id = qr.channel_id
          WHERE qr.id = $1`,
         [id]
       );
-      return res.rows[0] || null;
+      const row = res.rows[0];
+      return row
+        ? { ...row, extra_bubbles: safeJsonParse(row.extra_bubbles_json, []), line_quick_replies: safeJsonParse(row.line_quick_replies_json, []) }
+        : null;
     },
 
     async deleteQuickReply(id, { workspaceId = null } = {}) {

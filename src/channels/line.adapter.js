@@ -159,6 +159,8 @@ export async function sendLineMessage({
   mediaUrl = null,
   stickerPackageId = null,
   stickerId = null,
+  messagesOverride = null,
+  quickReplyButtons = null,
   liveDeliveryEnabled,
   fetchImpl = fetch,
 }) {
@@ -182,22 +184,49 @@ export async function sendLineMessage({
     ? 'https://api.line.me/v2/bot/message/reply'
     : 'https://api.line.me/v2/bot/message/push';
 
-  const messages = [];
-  if (messageType === 'sticker' && stickerPackageId && stickerId) {
-    messages.push({
-      type: 'sticker',
-      packageId: String(stickerPackageId),
-      stickerId: String(stickerId),
-    });
-  } else if (messageType === 'image' && mediaUrl) {
-    messages.push({
-      type: 'image',
-      originalContentUrl: mediaUrl,
-      previewImageUrl: mediaUrl,
-    });
+  const messages = Array.isArray(messagesOverride) && messagesOverride.length > 0
+    ? messagesOverride.slice(0, 5).map((m) => ({ ...m }))
+    : [];
+
+  if (messages.length === 0) {
+    if (messageType === 'sticker' && stickerPackageId && stickerId) {
+      messages.push({
+        type: 'sticker',
+        packageId: String(stickerPackageId),
+        stickerId: String(stickerId),
+      });
+    } else if (messageType === 'image' && mediaUrl) {
+      messages.push({
+        type: 'image',
+        originalContentUrl: mediaUrl,
+        previewImageUrl: mediaUrl,
+      });
+    }
+    if (text && messageType !== 'sticker') {
+      messages.push({ type: 'text', text });
+    }
   }
-  if (text && messageType !== 'sticker') {
-    messages.push({ type: 'text', text });
+
+  // Attach LINE Quick Reply buttons to the LAST bubble (max 13 buttons, label <= 20 chars)
+  const cleanQrItems = (Array.isArray(quickReplyButtons) ? quickReplyButtons : [])
+    .map((item) => {
+      const rawText = typeof item === 'string' ? item.trim() : String(item?.text || item?.label || '').trim();
+      const rawLabel = typeof item === 'string' ? rawText : String(item?.label || rawText).trim();
+      if (!rawLabel || !rawText) return null;
+      return {
+        type: 'action',
+        action: {
+          type: 'message',
+          label: rawLabel.slice(0, 20),
+          text: rawText.slice(0, 300),
+        },
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 13);
+
+  if (cleanQrItems.length > 0 && messages.length > 0) {
+    messages[messages.length - 1].quickReply = { items: cleanQrItems };
   }
 
   const body = canUseReply
@@ -273,6 +302,8 @@ async function fetchLineWithRetry(fetchImpl, endpoint, init, { maxAttempts = 3, 
         mediaUrl,
         stickerPackageId,
         stickerId,
+        messagesOverride,
+        quickReplyButtons,
         liveDeliveryEnabled,
         fetchImpl,
       });

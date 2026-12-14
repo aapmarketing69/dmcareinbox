@@ -142,6 +142,7 @@ export async function sendFacebookMessage({
   text,
   messageType = 'text',
   mediaUrl = null,
+  quickReplyButtons = null,
   lastCustomerMsgAt,
   liveDeliveryEnabled,
   fetchImpl = fetch,
@@ -153,6 +154,18 @@ export async function sendFacebookMessage({
   const messagePayload = messageType === 'image' && mediaUrl
     ? { attachment: { type: 'image', payload: { url: mediaUrl, is_reusable: true } } }
     : { text };
+
+  const cleanFbQr = (Array.isArray(quickReplyButtons) ? quickReplyButtons : [])
+    .map((item) => {
+      const label = (typeof item === 'string' ? item : String(item?.label || item?.text || '')).trim();
+      if (!label) return null;
+      return { content_type: 'text', title: label.slice(0, 20), payload: label.slice(0, 100) };
+    })
+    .filter(Boolean)
+    .slice(0, 13);
+  if (cleanFbQr.length > 0) {
+    messagePayload.quick_replies = cleanFbQr;
+  }
 
   const payload = {
     recipient: { id: recipientId },

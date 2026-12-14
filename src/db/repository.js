@@ -694,48 +694,121 @@ export function createRepository(db, encryptionKey) {
       }
       const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
       return db.prepare(`
-        SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url, ch.shop_code, ch.platform
+        SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url,
+               qr.extra_bubbles_json, qr.line_quick_replies_json, ch.shop_code, ch.platform
         FROM quick_replies qr
         LEFT JOIN channels ch ON ch.id = qr.channel_id
         ${whereClause}
         ORDER BY (qr.channel_id IS NULL) ASC, ch.shop_code ASC, qr.shortcut ASC
-      `).all(...params);
+      `).all(...params).map((row) => ({
+        ...row,
+        extra_bubbles: safeJsonParse(row.extra_bubbles_json, []),
+        line_quick_replies: safeJsonParse(row.line_quick_replies_json, []),
+      }));
     },
 
-    createQuickReply({ workspaceId = 'ws_default', channelId = null, shortcut, title, contentText, mediaUrl = null }) {
+    createQuickReply({
+      workspaceId = 'ws_default',
+      channelId = null,
+      shortcut,
+      title,
+      contentText,
+      mediaUrl = null,
+      extraBubbles = [],
+      lineQuickReplies = [],
+    }) {
       const id = `qr_${crypto.randomBytes(5).toString('hex')}`;
       const normalizedShortcut = shortcut.startsWith('/') ? shortcut.trim() : `/${shortcut.trim()}`;
-      db.prepare(`
-        INSERT INTO quick_replies (id, workspace_id, channel_id, shortcut, title, content_text, media_url)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(id, workspaceId, channelId || null, normalizedShortcut, title.trim(), contentText.trim(), mediaUrl || null);
+      const cleanExtra = (Array.isArray(extraBubbles) ? extraBubbles : [])
+        .map((b) => ({
+          text: String(b?.text || '').trim().slice(0, 2000),
+          mediaUrl: b?.mediaUrl ? String(b.mediaUrl).trim() : null,
+        }))
+        .filter((b) => b.text || b.mediaUrl)
+        .slice(0, 4);
+      const cleanQrButtons = (Array.isArray(lineQuickReplies) ? lineQuickReplies : [])
+        .map((btn) => (typeof btn === 'string' ? btn.trim() : String(btn?.label || btn?.text || '').trim()))
+        .filter(Boolean)
+        .slice(0, 13);
 
-      return db.prepare(`
-        SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url, ch.shop_code, ch.platform
+      db.prepare(`
+        INSERT INTO quick_replies (
+          id, workspace_id, channel_id, shortcut, title, content_text, media_url,
+          extra_bubbles_json, line_quick_replies_json
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        workspaceId,
+        channelId || null,
+        normalizedShortcut,
+        title.trim(),
+        String(contentText || '').trim(),
+        mediaUrl || null,
+        JSON.stringify(cleanExtra),
+        JSON.stringify(cleanQrButtons)
+      );
+
+      const row = db.prepare(`
+        SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url,
+               qr.extra_bubbles_json, qr.line_quick_replies_json, ch.shop_code, ch.platform
         FROM quick_replies qr
         LEFT JOIN channels ch ON ch.id = qr.channel_id
         WHERE qr.id = ?
       `).get(id);
+      return row
+        ? { ...row, extra_bubbles: safeJsonParse(row.extra_bubbles_json, []), line_quick_replies: safeJsonParse(row.line_quick_replies_json, []) }
+        : null;
     },
 
-    updateQuickReply(id, { channelId = null, shortcut, title, contentText, mediaUrl = null }, { workspaceId = null } = {}) {
+    updateQuickReply(
+      id,
+      { channelId = null, shortcut, title, contentText, mediaUrl = null, extraBubbles = [], lineQuickReplies = [] },
+      { workspaceId = null } = {}
+    ) {
       const existing = db.prepare('SELECT id, workspace_id FROM quick_replies WHERE id = ?').get(id);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) return null;
 
       const normalizedShortcut = shortcut.startsWith('/') ? shortcut.trim() : `/${shortcut.trim()}`;
+      const cleanExtra = (Array.isArray(extraBubbles) ? extraBubbles : [])
+        .map((b) => ({
+          text: String(b?.text || '').trim().slice(0, 2000),
+          mediaUrl: b?.mediaUrl ? String(b.mediaUrl).trim() : null,
+        }))
+        .filter((b) => b.text || b.mediaUrl)
+        .slice(0, 4);
+      const cleanQrButtons = (Array.isArray(lineQuickReplies) ? lineQuickReplies : [])
+        .map((btn) => (typeof btn === 'string' ? btn.trim() : String(btn?.label || btn?.text || '').trim()))
+        .filter(Boolean)
+        .slice(0, 13);
+
       db.prepare(`
         UPDATE quick_replies
-        SET channel_id = ?, shortcut = ?, title = ?, content_text = ?, media_url = ?
+        SET channel_id = ?, shortcut = ?, title = ?, content_text = ?, media_url = ?,
+            extra_bubbles_json = ?, line_quick_replies_json = ?
         WHERE id = ?
-      `).run(channelId || null, normalizedShortcut, title.trim(), contentText.trim(), mediaUrl || null, id);
+      `).run(
+        channelId || null,
+        normalizedShortcut,
+        title.trim(),
+        String(contentText || '').trim(),
+        mediaUrl || null,
+        JSON.stringify(cleanExtra),
+        JSON.stringify(cleanQrButtons),
+        id
+      );
 
-      return db.prepare(`
-        SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url, ch.shop_code, ch.platform
+      const row = db.prepare(`
+        SELECT qr.id, qr.workspace_id, qr.channel_id, qr.shortcut, qr.title, qr.content_text, qr.media_url,
+               qr.extra_bubbles_json, qr.line_quick_replies_json, ch.shop_code, ch.platform
         FROM quick_replies qr
         LEFT JOIN channels ch ON ch.id = qr.channel_id
         WHERE qr.id = ?
       `).get(id);
+      return row
+        ? { ...row, extra_bubbles: safeJsonParse(row.extra_bubbles_json, []), line_quick_replies: safeJsonParse(row.line_quick_replies_json, []) }
+        : null;
     },
 
     deleteQuickReply(id, { workspaceId = null } = {}) {

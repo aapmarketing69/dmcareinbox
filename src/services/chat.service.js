@@ -275,6 +275,8 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
       mediaUrl = null,
       stickerPackageId = null,
       stickerId = null,
+      bubbles = null,
+      quickReplyButtons = null,
     }) {
       const isLineOfficialSticker = messageType === 'sticker' && Boolean(stickerPackageId && stickerId);
       const isCustomSticker = messageType === 'sticker' && !isLineOfficialSticker && Boolean(mediaUrl);
@@ -287,7 +289,34 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
           : null;
       const effectiveMediaUrl = isSticker ? stickerImgUrl : mediaUrl;
       const hasMedia = Boolean(effectiveMediaUrl);
-      if (!cleanText && !hasMedia && !isSticker) {
+      const cleanQuickButtons = (Array.isArray(quickReplyButtons) ? quickReplyButtons : [])
+        .map((b) => (typeof b === 'string' ? b.trim() : String(b?.label || b?.text || '').trim()))
+        .filter(Boolean)
+        .slice(0, 13);
+
+      // Expand multi-bubble payload (max 5 atomic LINE/FB bubbles in 1 free Reply!)
+      const rawBubbles = Array.isArray(bubbles) ? bubbles : [];
+      const atomicBubbles = [];
+      if (!isSticker && rawBubbles.length > 0) {
+        for (const item of rawBubbles) {
+          const bImg = item?.mediaUrl ? String(item.mediaUrl).trim() : null;
+          const bTxt = String(item?.text || '').trim();
+          if (bImg && atomicBubbles.length < 5) {
+            atomicBubbles.push({ type: 'image', mediaUrl: bImg, text: '' });
+          }
+          if (bTxt && atomicBubbles.length < 5) {
+            atomicBubbles.push({ type: 'text', mediaUrl: null, text: bTxt });
+          }
+        }
+      }
+
+      const useMultiBubbleFlow = !isSticker && (atomicBubbles.length > 0 || cleanQuickButtons.length > 0);
+      if (useMultiBubbleFlow && atomicBubbles.length === 0) {
+        if (hasMedia) atomicBubbles.push({ type: 'image', mediaUrl: effectiveMediaUrl, text: '' });
+        if (cleanText) atomicBubbles.push({ type: 'text', mediaUrl: null, text: cleanText });
+      }
+
+      if (!cleanText && !hasMedia && !isSticker && atomicBubbles.length === 0) {
         const err = new Error('Message text or image is required');
         err.statusCode = 400;
         throw err;
@@ -317,7 +346,88 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
       const savedMessages = [];
       let deliveryResult;
 
-      if (isSticker) {
+      if (useMultiBubbleFlow) {
+        const prepared = atomicBubbles.slice(0, 5).map((b) => ({
+          ...b,
+          outboundMediaUrl: b.mediaUrl
+            ? resolveOutboundMediaUrl(b.mediaUrl, {
+                publicBaseUrl: config.publicBaseUrl,
+                isLiveRealToken,
+              })
+            : null,
+        }));
+
+        if (channel.platform === 'line') {
+          const lineMessages = prepared.map((b) =>
+            b.type === 'image'
+              ? { type: 'image', originalContentUrl: b.outboundMediaUrl, previewImageUrl: b.outboundMediaUrl }
+              : { type: 'text', text: b.text }
+          );
+          deliveryResult = await sendLineMessage({
+            accessToken,
+            externalUserId: conv.customer_external_id,
+            replyToken: conv.line_reply_token,
+            replyExpiresAt: conv.line_reply_expires_at,
+            messagesOverride: lineMessages,
+            quickReplyButtons: cleanQuickButtons,
+            liveDeliveryEnabled: config.liveDeliveryEnabled,
+            fetchImpl,
+          });
+          for (let i = 0; i < prepared.length; i += 1) {
+            const b = prepared[i];
+            const isLast = i === prepared.length - 1;
+            savedMessages.push(
+              await repo.insertMessage({
+                conversationId: conv.id,
+                channelId: channel.id,
+                platformMessageId: prepared.length === 1 ? deliveryResult.platformMessageId : `${deliveryResult.platformMessageId}_${i}`,
+                senderType: 'agent',
+                senderAgentId: agentId,
+                messageType: b.type,
+                contentText: b.text,
+                mediaUrl: b.mediaUrl,
+                deliveryStatus: 'sent',
+                deliveryMethod: deliveryResult.deliveryMethod,
+                rawPayload: isLast && cleanQuickButtons.length > 0 ? { quickReplyButtons: cleanQuickButtons } : null,
+                createdAt: new Date(baseMs + i).toISOString(),
+              })
+            );
+          }
+        } else {
+          for (let i = 0; i < prepared.length; i += 1) {
+            const b = prepared[i];
+            const isLast = i === prepared.length - 1;
+            const fbRes = await sendFacebookMessage({
+              accessToken,
+              recipientId: conv.customer_external_id,
+              text: b.text,
+              messageType: b.type,
+              mediaUrl: b.outboundMediaUrl,
+              quickReplyButtons: isLast ? cleanQuickButtons : null,
+              lastCustomerMsgAt: conv.last_customer_msg_at,
+              liveDeliveryEnabled: config.liveDeliveryEnabled,
+              fetchImpl,
+            });
+            deliveryResult = fbRes;
+            savedMessages.push(
+              await repo.insertMessage({
+                conversationId: conv.id,
+                channelId: channel.id,
+                platformMessageId: fbRes.platformMessageId,
+                senderType: 'agent',
+                senderAgentId: agentId,
+                messageType: b.type,
+                contentText: b.text,
+                mediaUrl: b.mediaUrl,
+                deliveryStatus: 'sent',
+                deliveryMethod: fbRes.deliveryMethod,
+                rawPayload: isLast && cleanQuickButtons.length > 0 ? { quickReplyButtons: cleanQuickButtons } : null,
+                createdAt: new Date(baseMs + i).toISOString(),
+              })
+            );
+          }
+        }
+      } else if (isSticker) {
         if (channel.platform === 'line' && isLineOfficialSticker) {
           deliveryResult = await sendLineMessage({
             accessToken,
@@ -514,9 +624,13 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
       const lastMsg = savedMessages[savedMessages.length - 1];
       const previewLabel = isSticker
         ? 'คุณ: [ส่งสติกเกอร์]'
-        : hasMedia
-          ? (cleanText ? `คุณ: [รูปภาพ] ${cleanText}` : 'คุณ: [ส่งรูปภาพ]')
-          : `คุณ: ${cleanText}`;
+        : useMultiBubbleFlow
+          ? (lastMsg?.content_text
+              ? `คุณ: ${savedMessages.length > 1 ? `(${savedMessages.length} บอลลูน) ` : ''}${lastMsg.content_text}`
+              : `คุณ: [ส่ง ${savedMessages.length} รายการ]`)
+          : hasMedia
+            ? (cleanText ? `คุณ: [รูปภาพ] ${cleanText}` : 'คุณ: [ส่งรูปภาพ]')
+            : `คุณ: ${cleanText}`;
 
       const updatedConv = await repo.updateConversationAfterAgentReply({
         conversationId: conv.id,
