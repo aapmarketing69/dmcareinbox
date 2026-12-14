@@ -28,6 +28,11 @@ const state = {
   pendingTaskAttachments: [],
   pendingAnnAttachments: [],
   geminiEnabled: false,
+  soidaoEnabled: false,
+  soidaoBaseUrl: '',
+  soidaoTab: 'lookup',
+  soidaoQueueStatus: 'PENDING',
+  soidaoLastLookup: '',
   liveDeliveryEnabled: false,
   publicBaseUrl: '',
   currentUser: null,
@@ -154,6 +159,9 @@ const els = {
   teamBoardBadge: document.getElementById('teamBoardBadge'),
   miniCrmBtn: document.getElementById('miniCrmBtn'),
   openCrmBtn: document.getElementById('openCrmBtn'),
+  miniSoidaoBtn: document.getElementById('miniSoidaoBtn'),
+  openSoidaoBtn: document.getElementById('openSoidaoBtn'),
+  chatSoidaoBtn: document.getElementById('chatSoidaoBtn'),
   miniAuditLogBtn: document.getElementById('miniAuditLogBtn'),
   openAuditLogBtn: document.getElementById('openAuditLogBtn'),
   miniDashboardBtn: document.getElementById('miniDashboardBtn'),
@@ -501,6 +509,30 @@ const els = {
   annAttachPreview: document.getElementById('annAttachPreview'),
   cancelNewAnnBtn: document.getElementById('cancelNewAnnBtn'),
   teamAnnouncementsList: document.getElementById('teamAnnouncementsList'),
+  soidaoDialog: document.getElementById('soidaoDialog'),
+  soidaoRoundBadge: document.getElementById('soidaoRoundBadge'),
+  soidaoExternalLink: document.getElementById('soidaoExternalLink'),
+  soidaoRefreshBtn: document.getElementById('soidaoRefreshBtn'),
+  soidaoUnconfiguredBox: document.getElementById('soidaoUnconfiguredBox'),
+  soidaoMainContent: document.getElementById('soidaoMainContent'),
+  soidaoStatPending: document.getElementById('soidaoStatPending'),
+  soidaoStatPendingCredit: document.getElementById('soidaoStatPendingCredit'),
+  soidaoStatLocked: document.getElementById('soidaoStatLocked'),
+  soidaoStatLockedCredit: document.getElementById('soidaoStatLockedCredit'),
+  soidaoStatPaid: document.getElementById('soidaoStatPaid'),
+  soidaoStatPaidCredit: document.getElementById('soidaoStatPaidCredit'),
+  soidaoTabLookupBtn: document.getElementById('soidaoTabLookupBtn'),
+  soidaoTabReconBtn: document.getElementById('soidaoTabReconBtn'),
+  soidaoLookupPanel: document.getElementById('soidaoLookupPanel'),
+  soidaoReconPanel: document.getElementById('soidaoReconPanel'),
+  soidaoSearchForm: document.getElementById('soidaoSearchForm'),
+  soidaoSearchInput: document.getElementById('soidaoSearchInput'),
+  soidaoSearchBtn: document.getElementById('soidaoSearchBtn'),
+  soidaoClearSearchBtn: document.getElementById('soidaoClearSearchBtn'),
+  soidaoQuickPeerBar: document.getElementById('soidaoQuickPeerBar'),
+  soidaoLookupResult: document.getElementById('soidaoLookupResult'),
+  soidaoQueueList: document.getElementById('soidaoQueueList'),
+  soidaoReconContent: document.getElementById('soidaoReconContent'),
   lightboxDialog: document.getElementById('lightboxDialog'),
   lightboxImg: document.getElementById('lightboxImg'),
   toast: document.getElementById('toast'),
@@ -1553,11 +1585,15 @@ function renderCurrentUserCard() {
   const canAg = hasUserPerm(u, 'can_manage_agents');
   const canCamp = hasUserPerm(u, 'can_manage_campaigns');
   const canAudit = hasUserPerm(u, 'can_view_audit_logs');
+  const canSoidao = hasUserPerm(u, 'can_use_soidao');
 
   els.openDashboardBtn.classList.toggle('hidden', !canDash);
   els.openSaasAdminBtn.classList.toggle('hidden', !isSuper);
   if (els.openAuditLogBtn) els.openAuditLogBtn.classList.toggle('hidden', !canAudit);
   if (els.miniAuditLogBtn) els.miniAuditLogBtn.classList.toggle('hidden', !canAudit);
+  if (els.openSoidaoBtn) els.openSoidaoBtn.classList.toggle('hidden', !canSoidao);
+  if (els.miniSoidaoBtn) els.miniSoidaoBtn.classList.toggle('hidden', !canSoidao);
+  if (els.chatSoidaoBtn) els.chatSoidaoBtn.classList.toggle('hidden', !canSoidao);
   if (els.miniDashboardBtn) els.miniDashboardBtn.classList.toggle('hidden', !canDash);
   if (els.miniAgentsBtn) els.miniAgentsBtn.classList.toggle('hidden', !canAg);
   if (els.miniSaasBtn) els.miniSaasBtn.classList.toggle('hidden', !isSuper);
@@ -1659,6 +1695,7 @@ function renderAgents() {
 // -----------------------------------------------------------------------------
 const ROLE_PERMISSION_DEFS = [
   { key: 'can_see_all_channels', label: '🏪 เห็นแชททุกร้านในองค์กร' },
+  { key: 'can_use_soidao', label: '🌟 เช็ค & เติมเครดิตสอยดาว' },
   { key: 'can_view_dashboard', label: '📊 ดูหน้า Dashboard สถิติ' },
   { key: 'can_view_audit_logs', label: '📜 ดูประวัติการทำงาน (Audit Log)' },
   { key: 'can_manage_team_board', label: '📋 แจกจ่ายงาน & โพสต์ประกาศทีม' },
@@ -3978,6 +4015,26 @@ function renderActiveChat(conv) {
       bubble.className = 'msg-bubble';
       bubble.textContent = m.content_text;
       row.append(bubble);
+
+      // Auto-detect Soi Dao claim codes (e.g. SD-W01-XXXXXX or SD-D05-M-XXXXXX) for 1-click popup check
+      if (hasUserPerm(state.currentUser, 'can_use_soidao')) {
+        const codeMatches = trimmedText.match(/\bSD-[A-Z0-9]{2,8}-(?:M-)?[A-Z0-9]{4,12}\b/gi);
+        if (codeMatches && codeMatches.length > 0) {
+          const uniqueCodes = Array.from(new Set(codeMatches.map((c) => c.toUpperCase()))).slice(0, 4);
+          const pillsWrap = document.createElement('div');
+          pillsWrap.className = 'msg-soidao-pills';
+          for (const sdCode of uniqueCodes) {
+            const pill = document.createElement('button');
+            pill.type = 'button';
+            pill.className = 'msg-soidao-pill';
+            pill.textContent = `🌟 เช็ครหัส ${sdCode}`;
+            pill.title = 'เปิด Popup เช็คสถานะ ล็อกเคส และเติมเครดิตสอยดาวทันที';
+            pill.addEventListener('click', () => openSoidaoPopup(sdCode));
+            pillsWrap.append(pill);
+          }
+          row.append(pillsWrap);
+        }
+      }
     }
 
     const meta = document.createElement('div');
@@ -5343,6 +5400,666 @@ function renderTeamAnnouncements() {
 }
 
 // -----------------------------------------------------------------------------
+// 11. Soi Dao Credit Quick Check & Fulfillment Popup (Bridge to Soidao Server)
+// -----------------------------------------------------------------------------
+function formatBaht(num) {
+  return Number(num || 0).toLocaleString('th-TH');
+}
+
+function soidaoStatusThai(status) {
+  const map = {
+    PENDING: '⏳ รอเติมเครดิต',
+    LOCKED: '🔒 กำลังดำเนินการ',
+    PAID: '✅ เติมเครดิตแล้ว',
+    MERGED: '📦 ถูกรวมบิลแล้ว',
+    VOIDED: '🚫 ยกเลิกแล้ว',
+  };
+  return map[status] || status;
+}
+
+function renderSoidaoQuickPeerBar() {
+  if (!els.soidaoQuickPeerBar) return;
+  const conv = state.activeConversation;
+  const chips = [];
+  if (conv?.customer_username) {
+    chips.push({ label: `ยูสในแชท: ${conv.customer_username}`, value: conv.customer_username });
+  }
+  if (conv?.customer_phone) {
+    chips.push({ label: `เบอร์ในแชท: ${conv.customer_phone}`, value: conv.customer_phone });
+  }
+  const recentCodes = [];
+  for (let i = (state.activeMessages || []).length - 1; i >= 0 && recentCodes.length < 3; i -= 1) {
+    const txt = String(state.activeMessages[i]?.content_text || '');
+    const matches = txt.match(/\bSD-[A-Z0-9]{2,8}-(?:M-)?[A-Z0-9]{4,12}\b/gi) || [];
+    for (const m of matches) {
+      const up = m.toUpperCase();
+      if (!recentCodes.includes(up)) recentCodes.push(up);
+    }
+  }
+  for (const code of recentCodes) {
+    chips.push({ label: `รหัสในแชท: ${code}`, value: code });
+  }
+
+  if (chips.length === 0) {
+    els.soidaoQuickPeerBar.classList.add('hidden');
+    els.soidaoQuickPeerBar.replaceChildren();
+    return;
+  }
+
+  const label = document.createElement('span');
+  label.textContent = 'ค้นหาด่วนจากแชทนี้:';
+  const btns = chips.map((ch) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'soidao-quick-chip';
+    b.textContent = ch.label;
+    b.addEventListener('click', () => {
+      els.soidaoSearchInput.value = ch.value;
+      lookupSoidaoClaim(ch.value);
+    });
+    return b;
+  });
+  els.soidaoQuickPeerBar.replaceChildren(label, ...btns);
+  els.soidaoQuickPeerBar.classList.remove('hidden');
+}
+
+function switchSoidaoTab(tab) {
+  state.soidaoTab = tab === 'recon' ? 'recon' : 'lookup';
+  els.soidaoTabLookupBtn?.classList.toggle('active', state.soidaoTab === 'lookup');
+  els.soidaoTabReconBtn?.classList.toggle('active', state.soidaoTab === 'recon');
+  els.soidaoLookupPanel?.classList.toggle('hidden', state.soidaoTab !== 'lookup');
+  els.soidaoReconPanel?.classList.toggle('hidden', state.soidaoTab !== 'recon');
+  if (state.soidaoTab === 'recon') {
+    loadSoidaoReconciliation();
+  }
+}
+
+async function openSoidaoPopup(initialCode = '') {
+  if (!els.soidaoDialog) return;
+  if (!hasUserPerm(state.currentUser, 'can_use_soidao')) {
+    showToast('คุณไม่มีสิทธิ์ใช้งานระบบเช็คสอยดาว');
+    return;
+  }
+
+  if (els.soidaoExternalLink) {
+    if (state.soidaoBaseUrl) {
+      els.soidaoExternalLink.href = `${state.soidaoBaseUrl}/admin`;
+      els.soidaoExternalLink.classList.remove('hidden');
+    } else {
+      els.soidaoExternalLink.classList.add('hidden');
+    }
+  }
+
+  switchSoidaoTab('lookup');
+  renderSoidaoQuickPeerBar();
+
+  if (!els.soidaoDialog.open) {
+    els.soidaoDialog.showModal();
+  }
+
+  if (!state.soidaoEnabled) {
+    els.soidaoUnconfiguredBox?.classList.remove('hidden');
+    els.soidaoMainContent?.classList.add('hidden');
+    return;
+  }
+
+  els.soidaoUnconfiguredBox?.classList.add('hidden');
+  els.soidaoMainContent?.classList.remove('hidden');
+
+  loadSoidaoSummary();
+  loadSoidaoQueue();
+
+  const preset = String(initialCode || '').trim();
+  if (preset) {
+    els.soidaoSearchInput.value = preset;
+    lookupSoidaoClaim(preset);
+  } else {
+    els.soidaoSearchInput?.focus();
+  }
+}
+
+async function loadSoidaoSummary() {
+  try {
+    const data = await api('/api/soidao/summary');
+    const st = data.stats || {};
+    if (els.soidaoRoundBadge) {
+      els.soidaoRoundBadge.textContent = data.activeWeek?.week_code
+        ? `รอบ ${data.activeWeek.week_code}`
+        : 'รอบปัจจุบัน';
+      els.soidaoRoundBadge.classList.remove('hidden');
+    }
+    if (els.soidaoStatPending) els.soidaoStatPending.textContent = `${formatBaht(st.pendingCount)} รายการ`;
+    if (els.soidaoStatPendingCredit) els.soidaoStatPendingCredit.textContent = `${formatBaht(st.pendingCredit)} เครดิต`;
+    if (els.soidaoStatLocked) els.soidaoStatLocked.textContent = `${formatBaht(st.lockedCount)} รายการ`;
+    if (els.soidaoStatLockedCredit) els.soidaoStatLockedCredit.textContent = `${formatBaht(st.lockedCredit)} เครดิต`;
+    if (els.soidaoStatPaid) els.soidaoStatPaid.textContent = `${formatBaht(st.paidCount)} รายการ`;
+    if (els.soidaoStatPaidCredit) els.soidaoStatPaidCredit.textContent = `${formatBaht(st.paidCredit)} เครดิต`;
+  } catch (err) {
+    showToast(`โหลดสรุปสอยดาวไม่สำเร็จ: ${err.message}`);
+  }
+}
+
+async function loadSoidaoQueue() {
+  if (!els.soidaoQueueList) return;
+  const loading = document.createElement('div');
+  loading.style.cssText = 'padding:18px;text-align:center;color:#64748b;font-size:12.5px;';
+  loading.textContent = 'กำลังโหลดคิวสอยดาว...';
+  els.soidaoQueueList.replaceChildren(loading);
+
+  try {
+    const qs = new URLSearchParams({ status: state.soidaoQueueStatus || 'PENDING', page: '1', pageSize: '20' });
+    const data = await api(`/api/soidao/claims?${qs.toString()}`);
+    const list = data.claims || [];
+    if (list.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'padding:22px;text-align:center;color:#64748b;font-size:12.5px;';
+      empty.textContent = 'ไม่มีรายการในหมวดนี้ 🎉';
+      els.soidaoQueueList.replaceChildren(empty);
+      return;
+    }
+
+    const rows = list.map((c) => {
+      const row = document.createElement('div');
+      row.className = 'soidao-queue-row';
+      row.addEventListener('click', () => {
+        els.soidaoSearchInput.value = c.claimCode;
+        lookupSoidaoClaim(c.claimCode);
+      });
+
+      const left = document.createElement('div');
+      left.className = 'soidao-queue-left';
+
+      const line1 = document.createElement('div');
+      line1.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+      const codeEl = document.createElement('strong');
+      codeEl.style.fontSize = '13px';
+      codeEl.textContent = `${c.isBundle ? '📦 ' : '⭐ '}${c.claimCode}`;
+      const badge = document.createElement('span');
+      badge.className = `soidao-status-badge ${c.status}`;
+      badge.textContent = soidaoStatusThai(c.status);
+      line1.append(codeEl, badge);
+
+      const line2 = document.createElement('div');
+      line2.style.cssText = 'font-size:11.5px;color:#64748b;';
+      const lockedNote = c.status === 'LOCKED' && c.lockedBy ? ` · ล็อกโดย ${c.lockedBy}` : '';
+      const paidNote = c.status === 'PAID' && c.paidBy ? ` · เติมโดย ${c.paidBy}` : '';
+      line2.textContent = `${c.memberName || '-'} (${c.phoneFormatted || c.phone || '-'}) · ${c.createdAt || ''}${lockedNote}${paidNote}`;
+
+      left.append(line1, line2);
+
+      const right = document.createElement('div');
+      right.className = 'soidao-queue-right';
+      const amt = document.createElement('strong');
+      amt.style.cssText = 'font-size:15px;color:#059669;';
+      amt.textContent = `${formatBaht(c.creditAmount)} ฿`;
+      const openBtn = document.createElement('span');
+      openBtn.className = 'btn btn-secondary compact';
+      openBtn.textContent = 'ตรวจสอบ';
+      right.append(amt, openBtn);
+
+      row.append(left, right);
+      return row;
+    });
+
+    els.soidaoQueueList.replaceChildren(...rows);
+  } catch (err) {
+    const errDiv = document.createElement('div');
+    errDiv.className = 'soidao-alert-box danger';
+    errDiv.textContent = `โหลดคิวสอยดาวไม่สำเร็จ: ${err.message}`;
+    els.soidaoQueueList.replaceChildren(errDiv);
+  }
+}
+
+function insertSoidaoReplyToChat(claim) {
+  if (!state.activeConversation || !els.replyInput) {
+    showToast('กรุณาเปิดห้องแชทลูกค้าก่อนแทรกข้อความ');
+    return;
+  }
+  const msg = `✅ เติมเครดิตกิจกรรมสอยดาว จำนวน ${formatBaht(claim.creditAmount)} เครดิต (รหัส ${claim.claimCode}) ให้ยูส ${claim.memberName || claim.phone} เรียบร้อยแล้วครับ 🎉`;
+  els.replyInput.value = msg;
+  els.soidaoDialog?.close();
+  els.replyInput.focus();
+  showToast('แทรกข้อความแจ้งลูกค้าในช่องแชทแล้ว กดส่งได้เลย 💬');
+}
+
+function renderSoidaoClaimCard(claim, { mergedIntoClaim = null, bundleChildren = [], phoneOpenClaims = [], phoneOpenTotalCredit = 0, canVoid = false, currentActor = '' } = {}) {
+  const card = document.createElement('div');
+  card.className = `soidao-claim-card status-${claim.status}`;
+
+  const top = document.createElement('div');
+  top.className = 'soidao-claim-top';
+
+  const leftHead = document.createElement('div');
+  leftHead.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+  const codeEl = document.createElement('span');
+  codeEl.className = 'soidao-claim-code';
+  codeEl.textContent = `${claim.isBundle ? '📦 ' : '⭐ '}${claim.claimCode}`;
+  const badge = document.createElement('span');
+  badge.className = `soidao-status-badge ${claim.status}`;
+  badge.textContent = soidaoStatusThai(claim.status);
+  leftHead.append(codeEl, badge);
+  if (claim.isBundle) {
+    const bTag = document.createElement('span');
+    bTag.className = 'soidao-round-pill';
+    bTag.textContent = `รวม ${claim.bundleCount} ดวง`;
+    leftHead.append(bTag);
+  }
+
+  const creditEl = document.createElement('div');
+  creditEl.className = 'soidao-credit-amount';
+  creditEl.textContent = `${formatBaht(claim.creditAmount)} เครดิต`;
+
+  top.append(leftHead, creditEl);
+  card.append(top);
+
+  const meta = document.createElement('div');
+  meta.className = 'soidao-claim-meta';
+  const fields = [
+    `👤 ยูสเซอร์: ${claim.memberName || '-'}`,
+    `📱 เบอร์: ${claim.phoneFormatted || claim.phone || '-'}`,
+    `🎁 รางวัล: ${claim.emoji ? `${claim.emoji} ` : ''}${claim.prizeTitle || '-'}`,
+    `📅 รอบ: ${claim.weekCode || '-'} · ${claim.createdAt || ''}`,
+  ];
+  for (const f of fields) {
+    const sp = document.createElement('span');
+    sp.textContent = f;
+    meta.append(sp);
+  }
+  card.append(meta);
+
+  if (claim.status === 'MERGED') {
+    const box = document.createElement('div');
+    box.className = 'soidao-alert-box danger';
+    const msg = document.createElement('div');
+    msg.style.fontWeight = '700';
+    msg.textContent = `⛔ คำเตือนกันเติมซ้ำ: รหัสนี้ถูกรวมเข้าบิล ${claim.mergedIntoCode || '-'} ไปแล้ว ห้ามเติมเครดิตแยกรายการนี้เด็ดขาด!`;
+    box.append(msg);
+    if (mergedIntoClaim) {
+      const info = document.createElement('div');
+      info.style.marginTop = '4px';
+      info.textContent = `สถานะบิลรวมปลายทาง (${mergedIntoClaim.claimCode}): ${soidaoStatusThai(mergedIntoClaim.status)} · ยอดรวม ${formatBaht(mergedIntoClaim.creditAmount)} เครดิต`;
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'btn btn-primary compact';
+      jumpBtn.style.marginTop = '6px';
+      jumpBtn.textContent = `👉 เปิดดูบิลรวม ${mergedIntoClaim.claimCode}`;
+      jumpBtn.addEventListener('click', () => {
+        els.soidaoSearchInput.value = mergedIntoClaim.claimCode;
+        lookupSoidaoClaim(mergedIntoClaim.claimCode);
+      });
+      box.append(info, jumpBtn);
+    }
+    card.append(box);
+  } else if (claim.status === 'PAID') {
+    const box = document.createElement('div');
+    box.className = 'soidao-alert-box success';
+    box.textContent = `✅ เติมเครดิตเรียบร้อยแล้วโดย "${claim.paidBy || '-'}" เมื่อ ${claim.paidAt || '-'}${claim.payoutRef ? ` · Ref: ${claim.payoutRef}` : ''} — ห้ามเติมซ้ำ!`;
+    card.append(box);
+  } else if (claim.status === 'VOIDED') {
+    const box = document.createElement('div');
+    box.className = 'soidao-alert-box danger';
+    box.textContent = `🚫 รหัสนี้ถูกยกเลิกโดย "${claim.voidedBy || '-'}" เมื่อ ${claim.voidedAt || '-'} · เหตุผล: ${claim.voidReason || '-'}`;
+    card.append(box);
+  } else if (claim.status === 'LOCKED') {
+    const isMine = claim.lockedBy === currentActor;
+    const box = document.createElement('div');
+    box.className = `soidao-alert-box ${isMine ? 'info' : 'danger'}`;
+    box.textContent = isMine
+      ? `🔒 คุณกำลังล็อกเคสนี้อยู่ (หมดล็อก ${claim.lockExpiresDisplay || '-'}) — เติมเครดิตหลังบ้านเสร็จแล้วกรอกยูสยืนยันด้านล่างได้เลย`
+      : `⚠️ เคสนี้กำลังถูกล็อกโดย "${claim.lockedBy}" (หมดล็อก ${claim.lockExpiresDisplay || '-'}) — ระวังเติมซ้ำกัน!`;
+    card.append(box);
+  }
+
+  if (Array.isArray(bundleChildren) && bundleChildren.length > 0) {
+    const bBox = document.createElement('div');
+    bBox.className = 'soidao-bundle-list';
+    const bHead = document.createElement('strong');
+    bHead.textContent = `📦 รายการย่อยในบิลรวมนี้ (${bundleChildren.length} ดวง):`;
+    bBox.append(bHead);
+    for (const ch of bundleChildren) {
+      const row = document.createElement('div');
+      row.textContent = `• ${ch.claimCode} — ${ch.prizeTitle || ''} (${formatBaht(ch.creditAmount)} เครดิต)`;
+      bBox.append(row);
+    }
+    card.append(bBox);
+  }
+
+  const otherOpen = (phoneOpenClaims || []).filter((x) => x.claimCode !== claim.claimCode);
+  if (otherOpen.length > 0) {
+    const note = document.createElement('div');
+    note.className = 'soidao-alert-box info';
+    note.textContent = `💡 เบอร์นี้ยังมีบิลค้างรอเติมอื่นอีก ${otherOpen.length} รายการ (รวมค้างทั้งหมด ${formatBaht(phoneOpenTotalCredit)} เครดิต): ${otherOpen.map((x) => `${x.claimCode} (${formatBaht(x.creditAmount)}฿)`).join(', ')}`;
+    card.append(note);
+  }
+
+  const isActionable = claim.status === 'PENDING' || claim.status === 'LOCKED';
+  const lockedByOther = claim.status === 'LOCKED' && claim.lockedBy !== currentActor && !canVoid;
+
+  if (isActionable && !lockedByOther) {
+    const payBox = document.createElement('div');
+    payBox.className = 'soidao-pay-box';
+
+    const stepHint = document.createElement('div');
+    stepHint.style.cssText = 'font-size:12px;font-weight:700;color:#1e293b;';
+    stepHint.textContent = claim.status === 'PENDING'
+      ? 'ขั้นตอน: กด "🔒 ล็อกเคส" ก่อนเติมหลังบ้าน → แล้วกรอกยูสเซอร์เต็ม (พร้อม Prefix) เพื่อยืนยันเติมเครดิต'
+      : 'ขั้นตอนที่ 2: กรอกยูสเซอร์เต็ม (พร้อม Prefix) หลังเติมเครดิตเสร็จแล้วกด "✅ ยืนยันเติมเครดิตแล้ว"';
+    payBox.append(stepHint);
+
+    const grid = document.createElement('div');
+    grid.className = 'soidao-pay-grid';
+
+    const userInput = document.createElement('input');
+    userInput.type = 'text';
+    userInput.className = 'text-input';
+    userInput.placeholder = `พิมพ์ยูสเซอร์ยืนยัน (เช่น ${String(claim.memberName || 'APPG08...').slice(0, 4)}...)`;
+    userInput.autocomplete = 'off';
+
+    const refInput = document.createElement('input');
+    refInput.type = 'text';
+    refInput.className = 'text-input';
+    refInput.placeholder = 'หมายเหตุ / Ref หลังบ้าน (ไม่บังคับ)';
+    refInput.autocomplete = 'off';
+
+    grid.append(userInput, refInput);
+    payBox.append(grid);
+
+    const actionRow = document.createElement('div');
+    actionRow.className = 'soidao-action-row';
+
+    if (claim.status === 'PENDING') {
+      const lockBtn = document.createElement('button');
+      lockBtn.type = 'button';
+      lockBtn.className = 'btn btn-primary compact';
+      lockBtn.textContent = '🔒 ล็อกเคสรับงาน';
+      lockBtn.addEventListener('click', async () => {
+        lockBtn.disabled = true;
+        try {
+          await api('/api/soidao/lock', {
+            method: 'POST',
+            body: JSON.stringify({ claimCode: claim.claimCode }),
+          });
+          showToast(`🔒 ล็อกเคส ${claim.claimCode} เรียบร้อยแล้ว`);
+          await Promise.all([lookupSoidaoClaim(claim.claimCode), loadSoidaoSummary(), loadSoidaoQueue()]);
+        } catch (err) {
+          showToast(`ล็อกเคสไม่สำเร็จ: ${err.message}`);
+          lockBtn.disabled = false;
+        }
+      });
+      actionRow.append(lockBtn);
+    }
+
+    if (claim.status === 'LOCKED') {
+      const unlockBtn = document.createElement('button');
+      unlockBtn.type = 'button';
+      unlockBtn.className = 'btn btn-secondary compact';
+      unlockBtn.textContent = '🔓 ปลดล็อก';
+      unlockBtn.addEventListener('click', async () => {
+        unlockBtn.disabled = true;
+        try {
+          await api('/api/soidao/unlock', {
+            method: 'POST',
+            body: JSON.stringify({ claimCode: claim.claimCode }),
+          });
+          showToast(`🔓 ปลดล็อก ${claim.claimCode} แล้ว`);
+          await Promise.all([lookupSoidaoClaim(claim.claimCode), loadSoidaoSummary(), loadSoidaoQueue()]);
+        } catch (err) {
+          showToast(`ปลดล็อกไม่สำเร็จ: ${err.message}`);
+          unlockBtn.disabled = false;
+        }
+      });
+      actionRow.append(unlockBtn);
+    }
+
+    const payBtn = document.createElement('button');
+    payBtn.type = 'button';
+    payBtn.className = 'btn btn-approve compact';
+    payBtn.textContent = `✅ ยืนยันเติม ${formatBaht(claim.creditAmount)} เครดิตแล้ว`;
+    payBtn.addEventListener('click', async () => {
+      const confirmUsername = userInput.value.trim();
+      if (!confirmUsername) {
+        showToast('กรุณากรอกยูสเซอร์ลูกค้าพร้อม Prefix เพื่อยืนยัน (เช่น APPG...)');
+        userInput.focus();
+        return;
+      }
+      payBtn.disabled = true;
+      try {
+        await api('/api/soidao/pay', {
+          method: 'POST',
+          body: JSON.stringify({
+            claimCode: claim.claimCode,
+            confirmUsername,
+            payoutRef: refInput.value.trim(),
+          }),
+        });
+        showToast(`✅ ยืนยันเติม ${formatBaht(claim.creditAmount)} เครดิต (${claim.claimCode}) เรียบร้อย!`);
+        await Promise.all([lookupSoidaoClaim(claim.claimCode), loadSoidaoSummary(), loadSoidaoQueue()]);
+      } catch (err) {
+        showToast(err.message);
+        payBtn.disabled = false;
+      }
+    });
+    actionRow.append(payBtn);
+
+    if (canVoid) {
+      const voidBtn = document.createElement('button');
+      voidBtn.type = 'button';
+      voidBtn.className = 'btn btn-danger compact';
+      voidBtn.textContent = '🚫 ยกเลิกรหัส (VOID)';
+      voidBtn.addEventListener('click', async () => {
+        const reason = window.prompt(`ระบุเหตุผลในการยกเลิกรหัส ${claim.claimCode}:`);
+        if (!reason || !reason.trim()) return;
+        const restoreStars = window.confirm('ต้องการคืนดาว + คืนโควตาให้สมาชิกสอยใหม่ด้วยหรือไม่?\n(กด OK = คืนดาว, กด Cancel = ยกเลิกอย่างเดียวไม่คืนดาว)');
+        voidBtn.disabled = true;
+        try {
+          await api('/api/soidao/void', {
+            method: 'POST',
+            body: JSON.stringify({ claimCode: claim.claimCode, reason: reason.trim(), restoreStars }),
+          });
+          showToast(`🚫 ยกเลิกรหัส ${claim.claimCode} เรียบร้อยแล้ว`);
+          await Promise.all([lookupSoidaoClaim(claim.claimCode), loadSoidaoSummary(), loadSoidaoQueue()]);
+        } catch (err) {
+          showToast(`ยกเลิกไม่สำเร็จ: ${err.message}`);
+          voidBtn.disabled = false;
+        }
+      });
+      actionRow.append(voidBtn);
+    }
+
+    payBox.append(actionRow);
+    card.append(payBox);
+  }
+
+  if (claim.status === 'PAID' && state.activeConversation) {
+    const replyRow = document.createElement('div');
+    replyRow.className = 'soidao-action-row';
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'btn btn-primary compact';
+    sendBtn.textContent = '💬 แทรกข้อความยืนยันเติมเครดิตลงช่องแชทนี้';
+    sendBtn.addEventListener('click', () => insertSoidaoReplyToChat(claim));
+    replyRow.append(sendBtn);
+    card.append(replyRow);
+  }
+
+  return card;
+}
+
+async function lookupSoidaoClaim(rawQuery) {
+  const query = String(rawQuery || '').trim();
+  if (!query || !els.soidaoLookupResult) return;
+  state.soidaoLastLookup = query;
+  els.soidaoClearSearchBtn?.classList.remove('hidden');
+  els.soidaoLookupResult.classList.remove('hidden');
+
+  const loading = document.createElement('div');
+  loading.style.cssText = 'padding:14px;text-align:center;color:#64748b;font-size:13px;';
+  loading.textContent = `กำลังค้นหา "${query}" จากเซิร์ฟเวอร์สอยดาว...`;
+  els.soidaoLookupResult.replaceChildren(loading);
+
+  try {
+    const data = await api(`/api/soidao/lookup?code=${encodeURIComponent(query)}`);
+    if (!data.found) {
+      const notFound = document.createElement('div');
+      notFound.className = 'soidao-alert-box danger';
+      notFound.textContent = `❌ ไม่พบรหัสเคลมหรือเบอร์โทร "${query}" ในระบบสอยดาว (ห้ามเติมเครดิตจากภาพแคปเด็ดขาด!)`;
+      els.soidaoLookupResult.replaceChildren(notFound);
+      return;
+    }
+
+    if (data.mode === 'EXACT_CODE' && data.claim) {
+      const card = renderSoidaoClaimCard(data.claim, {
+        mergedIntoClaim: data.mergedIntoClaim,
+        bundleChildren: data.bundleChildren,
+        phoneOpenClaims: data.phoneOpenClaims,
+        phoneOpenTotalCredit: data.phoneOpenTotalCredit,
+        canVoid: Boolean(data.canVoid),
+        currentActor: data.currentActor || '',
+      });
+      els.soidaoLookupResult.replaceChildren(card);
+      return;
+    }
+
+    if (data.mode === 'PHONE') {
+      const nodes = [];
+      const banner = document.createElement('div');
+      banner.className = 'soidao-alert-box info';
+      banner.textContent = `📱 พบประวัติสอยดาวของเบอร์ ${data.phoneFormatted || data.phone} ทั้งหมด ${(data.claims || []).length} รายการ · ค้างรอเติม ${(data.phoneOpenClaims || []).length} รายการ (รวม ${formatBaht(data.phoneOpenTotalCredit)} เครดิต)`;
+      nodes.push(banner);
+
+      for (const c of (data.claims || []).slice(0, 10)) {
+        const row = document.createElement('div');
+        row.className = 'soidao-queue-row';
+        row.addEventListener('click', () => {
+          els.soidaoSearchInput.value = c.claimCode;
+          lookupSoidaoClaim(c.claimCode);
+        });
+        const left = document.createElement('div');
+        left.className = 'soidao-queue-left';
+        const l1 = document.createElement('div');
+        l1.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+        const codeEl = document.createElement('strong');
+        codeEl.textContent = `${c.isBundle ? '📦 ' : '⭐ '}${c.claimCode}`;
+        const badge = document.createElement('span');
+        badge.className = `soidao-status-badge ${c.status}`;
+        badge.textContent = soidaoStatusThai(c.status);
+        l1.append(codeEl, badge);
+        const l2 = document.createElement('div');
+        l2.style.cssText = 'font-size:11.5px;color:#64748b;';
+        l2.textContent = `${c.memberName || '-'} · ${c.prizeTitle || '-'} · ${c.createdAt || ''}`;
+        left.append(l1, l2);
+
+        const right = document.createElement('div');
+        right.className = 'soidao-queue-right';
+        const amt = document.createElement('strong');
+        amt.style.color = '#059669';
+        amt.textContent = `${formatBaht(c.creditAmount)} ฿`;
+        const btn = document.createElement('span');
+        btn.className = 'btn btn-primary compact';
+        btn.textContent = 'เปิดจัดการ';
+        right.append(amt, btn);
+        row.append(left, right);
+        nodes.push(row);
+      }
+      els.soidaoLookupResult.replaceChildren(...nodes);
+    }
+  } catch (err) {
+    const errDiv = document.createElement('div');
+    errDiv.className = 'soidao-alert-box danger';
+    errDiv.textContent = `ค้นหาไม่สำเร็จ: ${err.message}`;
+    els.soidaoLookupResult.replaceChildren(errDiv);
+  }
+}
+
+async function loadSoidaoReconciliation() {
+  if (!els.soidaoReconContent) return;
+  const loading = document.createElement('div');
+  loading.style.cssText = 'padding:20px;text-align:center;color:#64748b;font-size:13px;';
+  loading.textContent = 'กำลังโหลดรายงานกระทบยอดปิดกะ...';
+  els.soidaoReconContent.replaceChildren(loading);
+
+  try {
+    const data = await api('/api/soidao/reconciliation');
+    const frag = document.createDocumentFragment();
+
+    const h1 = document.createElement('strong');
+    h1.style.fontSize = '13px';
+    h1.textContent = '👤 ยอดเติมเครดิตแยกตามวัน & แอดมิน (ใช้กระทบยอดปิดกะ)';
+    frag.append(h1);
+
+    const byAdmin = data.byAdmin || [];
+    if (byAdmin.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'padding:12px;color:#64748b;font-size:12.5px;';
+      empty.textContent = 'ยังไม่มีรายการยืนยันเติมเครดิต';
+      frag.append(empty);
+    } else {
+      const tbl = document.createElement('table');
+      tbl.className = 'soidao-recon-table';
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      for (const col of ['วันที่ (เวลาไทย)', 'ผู้เติมเครดิต', 'จำนวนบิล', 'ยอดเครดิตรวม']) {
+        const th = document.createElement('th');
+        th.textContent = col;
+        hr.append(th);
+      }
+      thead.append(hr);
+      const tbody = document.createElement('tbody');
+      for (const r of byAdmin) {
+        const tr = document.createElement('tr');
+        const td1 = document.createElement('td'); td1.textContent = r.paid_date_bkk || '-';
+        const td2 = document.createElement('td'); td2.style.fontWeight = '700'; td2.textContent = r.paid_by || '-';
+        const td3 = document.createElement('td'); td3.textContent = `${formatBaht(r.claim_count)} บิล`;
+        const td4 = document.createElement('td'); td4.style.cssText = 'font-weight:700;color:#059669;'; td4.textContent = `${formatBaht(r.total_credit)} ฿`;
+        tr.append(td1, td2, td3, td4);
+        tbody.append(tr);
+      }
+      tbl.append(thead, tbody);
+      frag.append(tbl);
+    }
+
+    const h2 = document.createElement('strong');
+    h2.style.cssText = 'font-size:13px;margin-top:6px;';
+    h2.textContent = '📅 สรุปยอดแยกตามรอบกิจกรรม';
+    frag.append(h2);
+
+    const byWeek = data.byWeek || [];
+    if (byWeek.length > 0) {
+      const tbl2 = document.createElement('table');
+      tbl2.className = 'soidao-recon-table';
+      const thead2 = document.createElement('thead');
+      const hr2 = document.createElement('tr');
+      for (const col of ['รอบ', 'บิลทั้งหมด', 'เติมแล้ว', 'เครดิตที่เติมแล้ว', 'ค้างรอเติม']) {
+        const th = document.createElement('th');
+        th.textContent = col;
+        hr2.append(th);
+      }
+      thead2.append(hr2);
+      const tbody2 = document.createElement('tbody');
+      for (const w of byWeek) {
+        const tr = document.createElement('tr');
+        const td1 = document.createElement('td'); td1.style.fontWeight = '700'; td1.textContent = w.week_code || '-';
+        const td2 = document.createElement('td'); td2.textContent = `${formatBaht(w.total_claims)}`;
+        const td3 = document.createElement('td'); td3.textContent = `${formatBaht(w.paid_claims)}`;
+        const td4 = document.createElement('td'); td4.style.cssText = 'font-weight:700;color:#059669;'; td4.textContent = `${formatBaht(w.paid_credit)} ฿`;
+        const td5 = document.createElement('td'); td5.style.cssText = 'font-weight:700;color:#b45309;'; td5.textContent = `${formatBaht(w.unpaid_credit)} ฿`;
+        tr.append(td1, td2, td3, td4, td5);
+        tbody2.append(tr);
+      }
+      tbl2.append(thead2, tbody2);
+      frag.append(tbl2);
+    }
+
+    els.soidaoReconContent.replaceChildren(frag);
+  } catch (err) {
+    const errDiv = document.createElement('div');
+    errDiv.className = 'soidao-alert-box danger';
+    errDiv.textContent = `โหลดรายงานกระทบยอดไม่สำเร็จ: ${err.message}`;
+    els.soidaoReconContent.replaceChildren(errDiv);
+  }
+}
+
+// -----------------------------------------------------------------------------
 // Event Bindings
 // -----------------------------------------------------------------------------
 function bindEvents() {
@@ -6333,6 +7050,61 @@ function bindEvents() {
 
   // Audit Log Viewer modal events
   els.openAuditLogBtn?.addEventListener('click', () => openAuditLogViewer());
+
+  // Soi Dao Quick Check & Fulfillment Popup events
+  els.openSoidaoBtn?.addEventListener('click', () => openSoidaoPopup());
+  els.miniSoidaoBtn?.addEventListener('click', () => openSoidaoPopup());
+  els.chatSoidaoBtn?.addEventListener('click', () => {
+    let autoCode = '';
+    for (let i = (state.activeMessages || []).length - 1; i >= 0; i -= 1) {
+      const m = state.activeMessages[i];
+      const match = String(m?.content_text || '').match(/\bSD-[A-Z0-9]{2,8}-(?:M-)?[A-Z0-9]{4,12}\b/i);
+      if (match) {
+        autoCode = match[0].toUpperCase();
+        break;
+      }
+    }
+    openSoidaoPopup(autoCode || state.activeConversation?.customer_username || state.activeConversation?.customer_phone || '');
+  });
+  els.soidaoRefreshBtn?.addEventListener('click', () => {
+    if (!state.soidaoEnabled) return;
+    loadSoidaoSummary();
+    if (state.soidaoTab === 'recon') {
+      loadSoidaoReconciliation();
+    } else {
+      loadSoidaoQueue();
+      if (state.soidaoLastLookup) lookupSoidaoClaim(state.soidaoLastLookup);
+    }
+  });
+  els.soidaoTabLookupBtn?.addEventListener('click', () => switchSoidaoTab('lookup'));
+  els.soidaoTabReconBtn?.addEventListener('click', () => switchSoidaoTab('recon'));
+  els.soidaoSearchForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = els.soidaoSearchInput?.value.trim() || '';
+    if (!q) {
+      showToast('กรุณากรอกรหัสเคลม เบอร์โทร หรือยูสเซอร์ลูกค้า');
+      els.soidaoSearchInput?.focus();
+      return;
+    }
+    lookupSoidaoClaim(q);
+  });
+  els.soidaoClearSearchBtn?.addEventListener('click', () => {
+    state.soidaoLastLookup = '';
+    if (els.soidaoSearchInput) els.soidaoSearchInput.value = '';
+    els.soidaoClearSearchBtn?.classList.add('hidden');
+    els.soidaoLookupResult?.classList.add('hidden');
+    els.soidaoLookupResult?.replaceChildren();
+    els.soidaoSearchInput?.focus();
+  });
+  document.querySelectorAll('#soidaoQueueFilterPills .team-filter-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.soidaoQueueStatus = btn.dataset.soidaoStatus || 'PENDING';
+      document.querySelectorAll('#soidaoQueueFilterPills .team-filter-pill').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      loadSoidaoQueue();
+    });
+  });
   document.querySelectorAll('#auditCatFilterPills .ch-filter-pill').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.auditFilterCat = btn.dataset.auditCat || 'all';
@@ -7336,6 +8108,8 @@ async function startAuthenticatedSession(user) {
   state.teamAnnouncements = boot.teamAnnouncements || [];
   state.teamTasks = boot.teamTasks || [];
   state.geminiEnabled = Boolean(boot.geminiEnabled);
+  state.soidaoEnabled = Boolean(boot.soidaoEnabled);
+  state.soidaoBaseUrl = boot.soidaoBaseUrl || '';
   state.liveDeliveryEnabled = Boolean(boot.liveDeliveryEnabled);
   state.publicBaseUrl = boot.publicBaseUrl || '';
   state.presence = boot.presence || {};

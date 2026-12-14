@@ -10,6 +10,7 @@ import { createSseHub } from './realtime/sse.hub.js';
 import { createChatService } from './services/chat.service.js';
 import { createPresenceService } from './services/presence.service.js';
 import { createUploadService } from './services/upload.service.js';
+import { createSoidaoService } from './services/soidao.service.js';
 import { parseVoucherUpload, buildSpreadsheetXls, buildSampleVouchersXls } from './services/xls.service.js';
 import { verifyEvidenceBundle, createManualEvidenceSubmission } from './services/fraud-ai.service.js';
 import {
@@ -98,6 +99,11 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
     fetchImpl,
   });
   const chatService = createChatService({ repo, sseHub, config, uploadService, fetchImpl });
+  const soidaoService = createSoidaoService({
+    baseUrl: config.soidaoBaseUrl,
+    bridgeSecret: config.soidaoBridgeSecret,
+    fetchImpl,
+  });
   const publicDir = path.join(ROOT_DIR, 'public');
 
   const runWebhookCleanup = () => {
@@ -1051,7 +1057,138 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           liveDeliveryEnabled: config.liveDeliveryEnabled,
           publicBaseUrl: config.publicBaseUrl || '',
           geminiEnabled: Boolean(config.geminiApiKey),
+          soidaoEnabled: soidaoService.isConfigured,
+          soidaoBaseUrl: soidaoService.baseUrl,
         });
+      }
+
+      // --- REST API: Soi Dao Credit Bridge (Popup Lookup / Lock / Pay / Reconciliation) ---
+      if (pathname.startsWith('/api/soidao/')) {
+        assertPerm('can_use_soidao', 'คุณไม่มีสิทธิ์ใช้งานระบบเช็คสอยดาว');
+        const actorName = authUser.display_name || authUser.email || 'dmcare-admin';
+        const isSupervisorOrAbove = getAgentRank(authUser) >= 2;
+        const bridgeRole = isSupervisorOrAbove ? 'SUPER_ADMIN' : 'STAFF';
+
+        if (method === 'GET' && pathname === '/api/soidao/summary') {
+          const data = await soidaoService.getSummary({ actor: actorName, role: bridgeRole });
+          return sendJson(res, 200, {
+            activeWeek: data.activeWeek,
+            stats: data.stats,
+            todayBangkok: data.todayBangkok,
+            canVoid: isSupervisorOrAbove,
+          });
+        }
+
+        if (method === 'GET' && pathname === '/api/soidao/lookup') {
+          const code = (url.searchParams.get('code') || '').trim();
+          if (!code) return sendJson(res, 400, { error: 'กรุณากรอกรหัสเคลม เบอร์โทร หรือยูสเซอร์ลูกค้า' });
+          const data = await soidaoService.lookupClaim({ code, actor: actorName, role: bridgeRole });
+          return sendJson(res, 200, { ...data, canVoid: isSupervisorOrAbove, currentActor: actorName });
+        }
+
+        if (method === 'GET' && pathname === '/api/soidao/claims') {
+          const status = url.searchParams.get('status') || 'PENDING';
+          const q = url.searchParams.get('q') || '';
+          const page = Number(url.searchParams.get('page') || 1) || 1;
+          const pageSize = Math.min(50, Math.max(10, Number(url.searchParams.get('pageSize') || 20) || 20));
+          const data = await soidaoService.listClaims({ status, q, page, pageSize, actor: actorName, role: bridgeRole });
+          return sendJson(res, 200, { ...data, canVoid: isSupervisorOrAbove, currentActor: actorName });
+        }
+
+        if (method === 'POST' && pathname === '/api/soidao/lock') {
+          const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+          const data = await soidaoService.lockClaims({
+            claimCode: body.claimCode,
+            claimCodes: body.claimCodes,
+            actor: actorName,
+            role: bridgeRole,
+          });
+          const codeLabel = body.claimCode || (body.claimCodes || []).join(',');
+          await recordAudit({
+            category: 'chat_crm',
+            action: 'soidao_claim_locked',
+            targetType: 'soidao_claim',
+            targetId: codeLabel,
+            summary: `ล็อกเคสสอยดาว ${codeLabel} (${Number(data.totalCredit || 0)} เครดิต)`,
+            details: { totalCredit: data.totalCredit, count: (data.lockedClaims || []).length },
+          });
+          return sendJson(res, 200, data);
+        }
+
+        if (method === 'POST' && pathname === '/api/soidao/unlock') {
+          const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+          const data = await soidaoService.unlockClaim({
+            claimCode: body.claimCode,
+            actor: actorName,
+            role: bridgeRole,
+          });
+          await recordAudit({
+            category: 'chat_crm',
+            action: 'soidao_claim_unlocked',
+            targetType: 'soidao_claim',
+            targetId: body.claimCode || '',
+            summary: `ปลดล็อกเคสสอยดาว ${body.claimCode || ''}`,
+          });
+          return sendJson(res, 200, data);
+        }
+
+        if (method === 'POST' && pathname === '/api/soidao/pay') {
+          const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+          const data = await soidaoService.payClaims({
+            claimCode: body.claimCode,
+            claimCodes: body.claimCodes,
+            confirmUsername: body.confirmUsername,
+            payoutRef: body.payoutRef || '',
+            actor: actorName,
+            role: bridgeRole,
+          });
+          const codeLabel = body.claimCode || (body.claimCodes || []).join(',');
+          await recordAudit({
+            category: 'chat_crm',
+            action: 'soidao_claim_paid',
+            targetType: 'soidao_claim',
+            targetId: codeLabel,
+            summary: `ยืนยันเติมเครดิตสอยดาว ${codeLabel} (${Number(data.totalCredit || 0)} เครดิต) ให้ยูส ${body.confirmUsername || '-'}`,
+            details: {
+              confirmUsername: body.confirmUsername,
+              payoutRef: body.payoutRef || '',
+              totalCredit: data.totalCredit,
+              count: (data.paidClaims || []).length,
+            },
+          });
+          return sendJson(res, 200, data);
+        }
+
+        if (method === 'POST' && pathname === '/api/soidao/void') {
+          if (!isSupervisorOrAbove) {
+            return sendJson(res, 403, { error: 'สิทธิ์เฉพาะหัวหน้าทีมขึ้นไป (Tier 0–2) เท่านั้นที่ยกเลิกรหัสสอยดาวได้' });
+          }
+          const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+          const data = await soidaoService.voidClaim({
+            claimCode: body.claimCode,
+            reason: body.reason,
+            restoreStars: Boolean(body.restoreStars),
+            restoreSalt: body.restoreSalt !== false,
+            actor: actorName,
+            role: 'SUPER_ADMIN',
+          });
+          await recordAudit({
+            category: 'chat_crm',
+            action: 'soidao_claim_voided',
+            targetType: 'soidao_claim',
+            targetId: body.claimCode || '',
+            summary: `ยกเลิกรหัสสอยดาว ${body.claimCode || ''} (เหตุผล: ${body.reason || '-'})`,
+            details: { reason: body.reason, restoreStars: Boolean(body.restoreStars) },
+          });
+          return sendJson(res, 200, data);
+        }
+
+        if (method === 'GET' && pathname === '/api/soidao/reconciliation') {
+          const data = await soidaoService.getReconciliation({ actor: actorName, role: bridgeRole });
+          return sendJson(res, 200, data);
+        }
+
+        return sendJson(res, 404, { error: 'Soidao API route not found' });
       }
 
       // --- REST API: Team Board (Shift To-Do List & Team Announcements) ---

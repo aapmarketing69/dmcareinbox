@@ -25,8 +25,8 @@ async function loginAs(email, password) {
   return { res, cookie: cookiePair };
 }
 
-async function completeOnboarding(cookie, currentPassword, newPassword) {
-  const injectFn = app.rawInject || app.inject;
+async function completeOnboarding(cookie, currentPassword, newPassword, customInject = null) {
+  const injectFn = customInject || app.rawInject || app.inject;
   if (newPassword) {
     const pwRes = await injectFn({
       method: 'POST',
@@ -2834,4 +2834,145 @@ test('Team Board Image & File Attachments: upload PNG/PDF, reject HTML, persist 
   assert.equal(savedAnn.attachments.length, 2);
   assert.equal(savedAnn.attachments[0].url, imgAtt.url);
   assert.equal(savedAnn.attachments[1].url, pdfAtt.url);
+});
+
+test('Soi Dao Bridge API: Lookup/Lock/Pay/Reconcile, Real Actor Attribution, Tier 3 Void 403 & Audit Logs', async () => {
+  const capturedCalls = [];
+  const mockSoidaoFetch = async (urlStr, opts = {}) => {
+    const parsed = new URL(urlStr);
+    const bodyObj = opts.body ? JSON.parse(opts.body) : null;
+    capturedCalls.push({ path: parsed.pathname, search: parsed.search, method: opts.method || 'GET', headers: opts.headers || {}, body: bodyObj });
+
+    const makeRes = (status, jsonObj) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => jsonObj,
+    });
+
+    if (parsed.pathname === '/api/admin/dashboard') {
+      return makeRes(200, { activeWeek: { week_code: 'D09' }, stats: { pendingCount: 3, pendingCredit: 300, lockedCount: 1, lockedCredit: 100, paidCount: 5, paidCredit: 500 } });
+    }
+    if (parsed.pathname === '/api/admin/claims/lookup') {
+      return makeRes(200, {
+        mode: 'EXACT_CODE',
+        found: true,
+        claim: { claimCode: 'SD-D09-ABC123', status: 'PENDING', creditAmount: 100, memberName: 'APPG0899991111', phone: '0899991111' },
+      });
+    }
+    if (parsed.pathname === '/api/admin/claims/lock') {
+      return makeRes(200, { lockedClaims: [{ claimCode: bodyObj.claimCode, status: 'LOCKED' }], totalCredit: 100 });
+    }
+    if (parsed.pathname === '/api/admin/claims/pay') {
+      return makeRes(200, { paidClaims: [{ claimCode: bodyObj.claimCode, status: 'PAID' }], totalCredit: 100 });
+    }
+    if (parsed.pathname === '/api/admin/claims/void') {
+      return makeRes(200, { claim: { claimCode: bodyObj.claimCode, status: 'VOIDED' } });
+    }
+    if (parsed.pathname === '/api/admin/reconciliation') {
+      return makeRes(200, { byAdmin: [{ paid_date_bkk: '2026-12-14', paid_by: 'แอดมินเมย์', claim_count: 1, total_credit: 100 }], byWeek: [] });
+    }
+    return makeRes(404, { error: 'Not found' });
+  };
+
+  const bridgeApp = await createApp({
+    dbPath: ':memory:',
+    uploadsDir: tmpUploadsDir,
+    fetchImpl: mockSoidaoFetch,
+    configOverride: {
+      isProduction: false,
+      databaseUrl: '',
+      r2AccountId: '',
+      encryptionKey: 'test_soidao_key',
+      soidaoBaseUrl: 'https://apollosoidao.apl-pgtech.io',
+      soidaoBridgeSecret: 'dmcare_super_secret_bridge_2026_ok',
+    },
+  });
+
+  try {
+    // Login as Tier 0/Supervisor
+    const supLogin = await bridgeApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: { email: 'may@shop.local', password: 'admin1234' },
+    });
+    assert.equal(supLogin.status, 200);
+    const supCookie = String(supLogin.headers['Set-Cookie'] || supLogin.headers['set-cookie'] || '').split(';')[0];
+
+    // 1. Bootstrap reports soidaoEnabled = true
+    const bootRes = await bridgeApp.inject({ method: 'GET', url: '/api/bootstrap', headers: { Cookie: supCookie } });
+    assert.equal(bootRes.status, 200);
+    assert.equal(bootRes.json().soidaoEnabled, true);
+    assert.equal(bootRes.json().soidaoBaseUrl, 'https://apollosoidao.apl-pgtech.io');
+
+    // 2. Lookup + Lock + Pay + Void + Reconciliation as Supervisor
+    const sumRes = await bridgeApp.inject({ method: 'GET', url: '/api/soidao/summary', headers: { Cookie: supCookie } });
+    assert.equal(sumRes.status, 200);
+    assert.equal(sumRes.json().activeWeek.week_code, 'D09');
+    assert.equal(sumRes.json().canVoid, true);
+
+    const lookupRes = await bridgeApp.inject({ method: 'GET', url: '/api/soidao/lookup?code=SD-D09-ABC123', headers: { Cookie: supCookie } });
+    assert.equal(lookupRes.status, 200);
+    assert.equal(lookupRes.json().claim.claimCode, 'SD-D09-ABC123');
+
+    const payRes = await bridgeApp.inject({
+      method: 'POST',
+      url: '/api/soidao/pay',
+      headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+      body: { claimCode: 'SD-D09-ABC123', confirmUsername: 'APPG0899991111', payoutRef: 'REF01' },
+    });
+    assert.equal(payRes.status, 200);
+    const lastPayCall = capturedCalls.find((c) => c.path === '/api/admin/claims/pay');
+    assert.equal(lastPayCall.headers['X-DmCare-Bridge-Key'], 'dmcare_super_secret_bridge_2026_ok');
+    assert.equal(lastPayCall.headers['X-DmCare-Role'], 'SUPER_ADMIN');
+    assert.equal(decodeURIComponent(lastPayCall.headers['X-DmCare-Actor']), 'แอดมินเมย์');
+
+    const voidRes = await bridgeApp.inject({
+      method: 'POST',
+      url: '/api/soidao/void',
+      headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+      body: { claimCode: 'SD-D09-ABC123', reason: 'ซ้ำ' },
+    });
+    assert.equal(voidRes.status, 200);
+
+    // 3. Tier 3 แอดมิน can lookup & pay (as STAFF) but is BLOCKED 403 on void
+    const createStaff = await bridgeApp.inject({
+      method: 'POST',
+      url: '/api/agents',
+      headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+      body: { displayName: 'AP111 - อุ้ม', email: 'aum_sd@shop.local', password: 'initpassword1', role: 'agent' },
+    });
+    assert.equal(createStaff.status, 201);
+    const staffLogin = await bridgeApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: { email: 'aum_sd@shop.local', password: 'initpassword1' },
+    });
+    const staffCookie = String(staffLogin.headers['Set-Cookie'] || staffLogin.headers['set-cookie'] || '').split(';')[0];
+    await completeOnboarding(staffCookie, 'initpassword1', 'AumSoidao99!', bridgeApp.inject);
+
+    const staffLookup = await bridgeApp.inject({ method: 'GET', url: '/api/soidao/lookup?code=SD-D09-ABC123', headers: { Cookie: staffCookie } });
+    assert.equal(staffLookup.status, 200);
+    assert.equal(staffLookup.json().canVoid, false);
+    const staffCall = capturedCalls[capturedCalls.length - 1];
+    assert.equal(staffCall.headers['X-DmCare-Role'], 'STAFF');
+    assert.equal(decodeURIComponent(staffCall.headers['X-DmCare-Actor']), 'AP111 - อุ้ม');
+
+    const staffVoid = await bridgeApp.inject({
+      method: 'POST',
+      url: '/api/soidao/void',
+      headers: { 'Content-Type': 'application/json', Cookie: staffCookie },
+      body: { claimCode: 'SD-D09-ABC123', reason: 'test' },
+    });
+    assert.equal(staffVoid.status, 403);
+
+    // 4. Confirm DmCare recorded Soidao pay/void into its own Audit Log
+    const auditRes = await bridgeApp.inject({ method: 'GET', url: '/api/audit-logs', headers: { Cookie: supCookie } });
+    const actions = auditRes.json().logs.map((l) => l.action);
+    assert.ok(actions.includes('soidao_claim_paid'));
+    assert.ok(actions.includes('soidao_claim_voided'));
+  } finally {
+    await bridgeApp.close();
+  }
 });

@@ -150,6 +150,7 @@ export const PERMISSION_KEYS = [
   'can_manage_channels',
   'can_manage_agents',
   'can_view_audit_logs',
+  'can_use_soidao',
 ];
 
 export const DEFAULT_WORKSPACE_ROLES = [
@@ -166,6 +167,7 @@ export const DEFAULT_WORKSPACE_ROLES = [
       can_manage_channels: true,
       can_manage_agents: true,
       can_view_audit_logs: true,
+      can_use_soidao: true,
     },
   },
   {
@@ -181,6 +183,7 @@ export const DEFAULT_WORKSPACE_ROLES = [
       can_manage_channels: false,
       can_manage_agents: true,
       can_view_audit_logs: true,
+      can_use_soidao: true,
     },
   },
   {
@@ -196,6 +199,7 @@ export const DEFAULT_WORKSPACE_ROLES = [
       can_manage_channels: false,
       can_manage_agents: false,
       can_view_audit_logs: false,
+      can_use_soidao: true,
     },
   },
 ];
@@ -232,7 +236,7 @@ export function resolveEffectivePermissions(
     } else if (hasCustomRole && typeof customRolePermissions[key] === 'boolean') {
       effective[key] = customRolePermissions[key];
     } else {
-      effective[key] = legacyMgr;
+      effective[key] = key === 'can_use_soidao' ? true : legacyMgr;
     }
   }
   return effective;

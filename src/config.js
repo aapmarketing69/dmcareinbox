@@ -56,5 +56,8 @@ export function getConfig() {
     r2SecretAccessKey: process.env.R2_SECRET_ACCESS_KEY || '',
     r2Bucket: process.env.R2_BUCKET || '',
     r2PublicUrl: (process.env.R2_PUBLIC_URL || '').replace(/\/+$/, ''),
+    // Soi Dao Credit Bridge (optional; links DmCare popup directly to Soidao live server)
+    soidaoBaseUrl: (process.env.SOIDAO_BASE_URL || '').trim().replace(/\/+$/, ''),
+    soidaoBridgeSecret: (process.env.SOIDAO_BRIDGE_SECRET || '').trim(),
   };
 }

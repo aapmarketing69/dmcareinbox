@@ -234,6 +234,7 @@
           📋<span id="miniTeamBoardDot" class="mini-badge hidden"></span>
         </button>
         <button type="button" id="miniCrmBtn" class="mini-rail-btn" title="ลูกค้า CRM">📇</button>
+        <button type="button" id="miniSoidaoBtn" class="mini-rail-btn" title="เช็ค &amp; เติมเครดิตสอยดาว">🌟</button>
         <button type="button" id="miniDashboardBtn" class="mini-rail-btn hidden" title="Dashboard">📊</button>
         <button type="button" id="miniAuditLogBtn" class="mini-rail-btn hidden" title="ประวัติงาน (Audit Log)">📜</button>
         <button type="button" id="miniAgentsBtn" class="mini-rail-btn hidden" title="ทีม &amp; สิทธิ์">👥</button>
@@ -263,6 +264,12 @@
             <span class="menu-item-left">
               <span class="menu-icon" aria-hidden="true">📇</span>
               <span class="menu-label">ลูกค้า CRM</span>
+            </span>
+          </button>
+          <button type="button" id="openSoidaoBtn" class="sidebar-menu-item" title="เปิด Popup ค้นหารหัส ล็อกเคส และยืนยันเติมเครดิตสอยดาว">
+            <span class="menu-item-left">
+              <span class="menu-icon" aria-hidden="true">🌟</span>
+              <span class="menu-label">เช็คสอยดาว</span>
             </span>
           </button>
           <button type="button" id="openAuditLogBtn" class="sidebar-menu-item hidden" title="ประวัติการทำงานในองค์กร (Audit Log)">
@@ -473,6 +480,9 @@
           </div>
 
           <div class="chat-controls">
+            <button type="button" id="chatSoidaoBtn" class="btn btn-soidao compact" title="เปิด Popup เช็ครหัส &amp; เติมเครดิตสอยดาวสำหรับลูกค้าคนนี้">
+              🌟 สอยดาว
+            </button>
             <button type="button" id="markRepliedBtn" class="btn btn-mark-read compact" title="เปลี่ยนสถานะเป็นอ่านแล้ว/ไม่ต้องตอบ เพื่อนำออกจากกล่องรอตอบโดยไม่ส่งข้อความหาลูกค้า">
               ✓ ไม่ต้องตอบ
             </button>
@@ -1801,6 +1811,105 @@
 
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-close-dialog="auditLogDialog">ปิดหน้าต่าง</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal 14: Soi Dao Credit Quick Check & Fulfillment Popup -->
+  <dialog id="soidaoDialog" class="modal modal-xl soidao-popup-modal">
+    <div class="modal-body soidao-modal-body">
+      <div class="modal-header">
+        <div class="soidao-header-title">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3>🌟 เช็ค &amp; เติมเครดิตสอยดาว</h3>
+            <span id="soidaoRoundBadge" class="soidao-round-pill hidden">รอบ -</span>
+          </div>
+          <span class="soidao-subtitle">ค้นหารหัสเคลม / เบอร์ / ยูส APPG · ล็อกเคสกันเติมซ้ำ · ยืนยันเติมเครดิตแล้วตอบแชทได้ทันที</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <a id="soidaoExternalLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary compact hidden" title="เปิดหลังบ้านสอยดาวเต็มระบบในแท็บใหม่">↗ เปิดเว็บสอยดาว</a>
+          <button type="button" id="soidaoRefreshBtn" class="btn btn-secondary compact" title="รีเฟรชข้อมูลล่าสุด">↻ รีเฟรช</button>
+          <button type="button" class="icon-btn" data-close-dialog="soidaoDialog" aria-label="ปิด">&times;</button>
+        </div>
+      </div>
+
+      <div id="soidaoUnconfiguredBox" class="soidao-setup-box hidden">
+        <strong>⚙️ ยังไม่ได้ตั้งค่าการเชื่อมกับเซิร์ฟเวอร์สอยดาว</strong>
+        <p>กรุณาตั้งค่า Environment Variables บน Railway ทั้ง 2 เซิร์ฟเวอร์ (DmCare และ Soidao):</p>
+        <ul>
+          <li>ฝั่ง <strong>DmCare</strong>: ตั้ง <code>SOIDAO_BASE_URL=https://apollosoidao.apl-pgtech.io</code> และ <code>SOIDAO_BRIDGE_SECRET=...</code></li>
+          <li>ฝั่ง <strong>Soidao</strong>: ตั้ง <code>SOIDAO_BRIDGE_SECRET=...</code> (ใช้รหัสลับเดียวกัน อย่างน้อย 16 ตัวอักษร)</li>
+        </ul>
+      </div>
+
+      <div id="soidaoMainContent">
+        <div class="soidao-stats-strip">
+          <div class="soidao-stat-card pending">
+            <span class="soidao-stat-label">รอเติม (PENDING)</span>
+            <strong id="soidaoStatPending">-</strong>
+            <span id="soidaoStatPendingCredit" class="soidao-stat-sub">0 เครดิต</span>
+          </div>
+          <div class="soidao-stat-card locked">
+            <span class="soidao-stat-label">กำลังล็อก (LOCKED)</span>
+            <strong id="soidaoStatLocked">-</strong>
+            <span id="soidaoStatLockedCredit" class="soidao-stat-sub">0 เครดิต</span>
+          </div>
+          <div class="soidao-stat-card paid">
+            <span class="soidao-stat-label">เติมแล้วรอบนี้ (PAID)</span>
+            <strong id="soidaoStatPaid">-</strong>
+            <span id="soidaoStatPaidCredit" class="soidao-stat-sub">0 เครดิต</span>
+          </div>
+        </div>
+
+        <div class="team-board-tabs" role="tablist" style="margin-bottom:10px;">
+          <button type="button" id="soidaoTabLookupBtn" class="team-tab-btn active" data-soidao-tab="lookup">
+            🔍 ค้นหา &amp; เติมเครดิต
+          </button>
+          <button type="button" id="soidaoTabReconBtn" class="team-tab-btn" data-soidao-tab="recon">
+            📊 กระทบยอดปิดกะ
+          </button>
+        </div>
+
+        <!-- Tab 1: Lookup + Fulfillment + Live Queue -->
+        <div id="soidaoLookupPanel">
+          <form id="soidaoSearchForm" class="soidao-search-row">
+            <input
+              id="soidaoSearchInput"
+              type="text"
+              class="text-input soidao-search-input"
+              placeholder="วางรหัสเคลม (SD-...) หรือกรอกเบอร์โทร 10 หลัก / ยูส APPG..."
+              autocomplete="off"
+            />
+            <button type="submit" id="soidaoSearchBtn" class="btn btn-primary compact">🔍 เช็ครหัส</button>
+            <button type="button" id="soidaoClearSearchBtn" class="btn btn-secondary compact hidden">ล้าง</button>
+          </form>
+
+          <div id="soidaoQuickPeerBar" class="soidao-quick-peer hidden"></div>
+
+          <div id="soidaoLookupResult" class="soidao-lookup-result hidden"></div>
+
+          <div class="soidao-queue-section">
+            <div class="soidao-queue-head">
+              <strong>📋 คิวรายการสอยดาวล่าสุด</strong>
+              <div class="team-filter-pills" id="soidaoQueueFilterPills">
+                <button type="button" class="team-filter-pill active" data-soidao-status="PENDING">รอเติม</button>
+                <button type="button" class="team-filter-pill" data-soidao-status="LOCKED">กำลังล็อก</button>
+                <button type="button" class="team-filter-pill" data-soidao-status="PAID">เติมแล้ว</button>
+                <button type="button" class="team-filter-pill" data-soidao-status="ALL">ทั้งหมด</button>
+              </div>
+            </div>
+            <div id="soidaoQueueList" class="soidao-queue-list"></div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Shift Reconciliation -->
+        <div id="soidaoReconPanel" class="hidden">
+          <div id="soidaoReconContent" class="soidao-recon-wrap"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog="soidaoDialog">ปิดหน้าต่าง (Esc)</button>
       </div>
     </div>
   </dialog>

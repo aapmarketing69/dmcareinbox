@@ -4806,3 +4806,402 @@ dialog.page-view-panel .modal-footer {
   color: #059669;
   font-weight: 600;
 }
+
+/* ============================================================================
+   Soi Dao Credit Quick Check & Fulfillment Popup + Chat Auto-Detect Pills
+   ============================================================================ */
+.btn-soidao {
+  background: linear-gradient(135deg, #fef3c7, #fde68a);
+  color: #92400e;
+  border: 1px solid #f59e0b;
+  font-weight: 700;
+}
+
+.btn-soidao:hover {
+  background: linear-gradient(135deg, #fde68a, #fcd34d);
+  color: #78350f;
+}
+
+.msg-soidao-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.msg-soidao-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.msg-soidao-pill:hover {
+  background: #fef3c7;
+  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.25);
+  transform: translateY(-1px);
+}
+
+dialog.soidao-popup-modal {
+  width: min(880px, 95vw);
+  max-height: 90vh;
+  border-radius: 16px;
+}
+
+.soidao-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 88vh;
+  overflow-y: auto;
+}
+
+.soidao-header-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.soidao-subtitle {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.soidao-round-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.soidao-setup-box {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 12px;
+  padding: 14px 16px;
+  font-size: 13px;
+  color: #78350f;
+}
+
+.soidao-setup-box p {
+  margin: 6px 0;
+}
+
+.soidao-setup-box ul {
+  margin: 6px 0 0 18px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.soidao-setup-box code {
+  background: rgba(255, 255, 255, 0.85);
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+.soidao-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.soidao-stat-card {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 10px 12px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.soidao-stat-card.pending { border-left: 4px solid #f59e0b; background: #fffbeb; }
+.soidao-stat-card.locked { border-left: 4px solid #2563eb; background: #eff6ff; }
+.soidao-stat-card.paid { border-left: 4px solid #059669; background: #ecfdf5; }
+
+.soidao-stat-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.soidao-stat-card strong {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.soidao-stat-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.soidao-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.soidao-search-input {
+  flex: 1;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.soidao-quick-peer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.soidao-quick-chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.soidao-quick-chip:hover {
+  background: #dbeafe;
+}
+
+.soidao-lookup-result {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.soidao-claim-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.soidao-claim-card.status-PENDING { border-left: 5px solid #f59e0b; }
+.soidao-claim-card.status-LOCKED { border-left: 5px solid #2563eb; background: #f8fbff; }
+.soidao-claim-card.status-PAID { border-left: 5px solid #059669; background: #f3fdf8; }
+.soidao-claim-card.status-MERGED { border-left: 5px solid #dc2626; background: #fef2f2; }
+.soidao-claim-card.status-VOIDED { border-left: 5px solid #64748b; background: #f8fafc; opacity: 0.9; }
+
+.soidao-claim-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.soidao-claim-code {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  color: var(--text);
+}
+
+.soidao-credit-amount {
+  font-size: 20px;
+  font-weight: 800;
+  color: #059669;
+}
+
+.soidao-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.soidao-status-badge.PENDING { background: #fef3c7; color: #b45309; }
+.soidao-status-badge.LOCKED { background: #dbeafe; color: #1d4ed8; }
+.soidao-status-badge.PAID { background: #dcfce7; color: #15803d; }
+.soidao-status-badge.MERGED { background: #fee2e2; color: #b91c1c; }
+.soidao-status-badge.VOIDED { background: #e2e8f0; color: #475569; }
+
+.soidao-claim-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  font-size: 12.5px;
+  color: #334155;
+}
+
+.soidao-alert-box {
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.soidao-alert-box.danger {
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+  color: #991b1b;
+}
+
+.soidao-alert-box.info {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+}
+
+.soidao-alert-box.success {
+  background: #dcfce7;
+  border: 1px solid #86efac;
+  color: #166534;
+}
+
+.soidao-bundle-list {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.soidao-pay-box {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.soidao-pay-grid {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: 8px;
+}
+
+.soidao-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.soidao-queue-section {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.soidao-queue-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.soidao-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.soidao-queue-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.soidao-queue-row:hover {
+  background: #f8fafc;
+  border-color: #93c5fd;
+}
+
+.soidao-queue-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.soidao-queue-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.soidao-recon-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.soidao-recon-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.soidao-recon-table th,
+.soidao-recon-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.soidao-recon-table th {
+  background: var(--surface-alt);
+  font-weight: 700;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+@media (max-width: 680px) {
+  .soidao-stats-strip,
+  .soidao-pay-grid {
+    grid-template-columns: 1fr;
+  }
+}
