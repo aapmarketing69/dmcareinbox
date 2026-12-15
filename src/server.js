@@ -1385,6 +1385,13 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         if (body.resetTotp === true) agChanges.push('ปลดล็อก 2FA');
         if (typeof body.password === 'string' && body.password.length > 0) agChanges.push('รีเซ็ตรหัสผ่าน');
         if (body.roleId || body.role) agChanges.push(`เปลี่ยน Role เป็น ${updated.role_name || updated.role}`);
+        if (typeof body.department === 'string' && body.department.trim() !== String(targetAgent.department || '').trim()) {
+          const nextDept = body.department.trim();
+          const prevDept = String(targetAgent.department || '').trim();
+          if (!nextDept && prevDept) agChanges.push(`นำออกจากทีม "${prevDept}"`);
+          else if (nextDept.toUpperCase() === 'ALL_AREA') agChanges.push('ย้ายเข้ากลุ่ม 🌐 All Area');
+          else if (nextDept) agChanges.push(`ย้ายเข้าทีม "${nextDept}"`);
+        }
         if (shopScope === 'all') agChanges.push('กำหนดร้าน: เห็นทุกร้าน');
         else if (shopScope === 'selected') agChanges.push(`กำหนดร้านเฉพาะ (${(updated.channel_ids || []).length} ร้าน)`);
         if (agChanges.length === 0) agChanges.push('แก้ไขข้อมูล/สิทธิ์');

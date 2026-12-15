@@ -2192,7 +2192,7 @@ function isAllAreaDept(val) {
 function formatDepartmentLabel(val, { long = false } = {}) {
   const clean = String(val || '').trim();
   if (!clean) return '';
-  if (isAllAreaDept(clean)) return long ? '🌐 All Area (อยู่ทุกทีม)' : '🌐 All Area';
+  if (isAllAreaDept(clean)) return long ? '🌐 All Area (เรียกใช้ได้ทุกทีม)' : '🌐 All Area';
   return clean;
 }
 
@@ -2400,7 +2400,7 @@ function populateAgentDepartmentSelect(selectedDept = '') {
   noneOpt.textContent = '— ไม่ระบุฝ่าย —';
   const allAreaOpt = document.createElement('option');
   allAreaOpt.value = ALL_AREA_DEPT;
-  allAreaOpt.textContent = '🌐 All Area (อยู่ทุกทีม)';
+  allAreaOpt.textContent = '🌐 All Area (เรียกใช้ได้ทุกทีม)';
   const opts = depts.map((name) => {
     const opt = document.createElement('option');
     opt.value = name;
@@ -2847,7 +2847,7 @@ function renderAgentsManagementList() {
         groupOrder.push(ALL_AREA_KEY);
         groupMeta.set(ALL_AREA_KEY, {
           key: ALL_AREA_KEY,
-          label: '🌐 All Area (อยู่ทุกทีม)',
+          label: '🌐 All Area (เรียกใช้ได้ทุกทีม)',
           deptValue: ALL_AREA_DEPT,
           color: '#4f46e5',
           total: 0,
@@ -2916,11 +2916,9 @@ function renderAgentsManagementList() {
       const p = document.createElement('button');
       p.type = 'button';
       p.className = `ch-filter-pill${state.agTeamFilter === key ? ' active' : ''}`;
-      const isSpecificTeam = key !== ALL_AREA_KEY && key !== UNASSIGNED_KEY;
-      const countText = isSpecificTeam && allAreaCount > 0 ? `${gm.total}+${allAreaCount}` : `${gm.total}`;
-      p.textContent = `${key === ALL_AREA_KEY ? '🌐 All Area' : gm.label} (${countText})`;
-      if (isSpecificTeam && allAreaCount > 0) {
-        p.title = `สมาชิกในทีม ${gm.total} คน + All Area ${allAreaCount} คน`;
+      p.textContent = `${key === ALL_AREA_KEY ? '🌐 All Area' : gm.label} (${gm.total})`;
+      if (key === ALL_AREA_KEY) {
+        p.title = 'กลุ่ม All Area แยกอิสระ สามารถเรียกใช้และมอบหมายงาน/ร้านค้าได้ทุกทีม';
       }
       p.addEventListener('click', () => {
         state.agTeamFilter = key;
@@ -2933,11 +2931,6 @@ function renderAgentsManagementList() {
 
   // Filter agents by selected team / online status & search text
   const q = (state.agSearch || '').trim().toLowerCase();
-  const isSpecificTeamFilter =
-    state.agTeamFilter !== 'all' &&
-    state.agTeamFilter !== ONLINE_FILTER_KEY &&
-    state.agTeamFilter !== ALL_AREA_KEY &&
-    state.agTeamFilter !== UNASSIGNED_KEY;
 
   const filtered = allAgents.filter((ag) => {
     const cleanDept = String(ag.department || '').trim();
@@ -2945,13 +2938,8 @@ function renderAgentsManagementList() {
     const key = isAllArea ? ALL_AREA_KEY : (cleanDept ? cleanDept.toLowerCase() : UNASSIGNED_KEY);
     if (state.agTeamFilter === ONLINE_FILTER_KEY) {
       if (!onlineSet.has(ag.id)) return false;
-    } else if (state.agTeamFilter !== 'all') {
-      // When filtering by a specific team (e.g. TEAM AOM), also include All Area staff who cover every team!
-      if (isSpecificTeamFilter) {
-        if (key !== state.agTeamFilter && !isAllArea) return false;
-      } else if (key !== state.agTeamFilter) {
-        return false;
-      }
+    } else if (state.agTeamFilter !== 'all' && key !== state.agTeamFilter) {
+      return false;
     }
     if (q) {
       const deptSearch = isAllArea ? 'all area ทุกทีม' : cleanDept;
@@ -2977,19 +2965,16 @@ function renderAgentsManagementList() {
     return;
   }
 
-  // Group filtered members into their team buckets & sort cleanly by Online -> Tier Rank -> Name
+  // Group filtered members strictly into their own team buckets (All Area stays in its own clean card)
   const grouped = new Map();
   for (const ag of filtered) {
     const cleanDept = String(ag.department || '').trim();
     const isAllArea = isAllAreaDept(cleanDept);
-    // When viewing a specific team filter, show All Area members right inside that team's card
-    const key = isSpecificTeamFilter
-      ? state.agTeamFilter
-      : isAllArea
-        ? ALL_AREA_KEY
-        : cleanDept
-          ? cleanDept.toLowerCase()
-          : UNASSIGNED_KEY;
+    const key = isAllArea
+      ? ALL_AREA_KEY
+      : cleanDept
+        ? cleanDept.toLowerCase()
+        : UNASSIGNED_KEY;
     if (!grouped.has(key)) grouped.set(key, []);
     grouped.get(key).push(ag);
   }
@@ -3245,6 +3230,34 @@ function renderAgentsManagementList() {
           editBtn.textContent = 'แก้ไข';
           editBtn.addEventListener('click', () => openAgentEditor(ag));
           actions.append(editBtn);
+
+          const currentDept = String(ag.department || '').trim();
+          if (currentDept) {
+            const deptLabel = formatDepartmentLabel(currentDept);
+            const leaveTeamBtn = document.createElement('button');
+            leaveTeamBtn.type = 'button';
+            leaveTeamBtn.className = 'ch-ghost-btn';
+            leaveTeamBtn.textContent = 'ออกจากทีม';
+            leaveTeamBtn.title = `นำ "${ag.display_name}" ออกจาก ${deptLabel} (บัญชีไม่ถูกลบ)`;
+            leaveTeamBtn.addEventListener('click', async () => {
+              if (!window.confirm(`นำ "${ag.display_name}" ออกจากทีม "${deptLabel}" ใช่หรือไม่?\n\n(บัญชีจะย้ายไปอยู่หมวด "ยังไม่ระบุทีม / ฝ่าย" ไม่ถูกลบออกจากระบบ)`)) return;
+              try {
+                await api(`/api/agents/${ag.id}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ department: '' }),
+                });
+                if (state.currentUser && ag.id === state.currentUser.id) {
+                  state.currentUser.department = '';
+                  renderCurrentUserCard();
+                }
+                await loadAgentsManagementList();
+                showToast(`นำ ${ag.display_name} ออกจากทีม ${deptLabel} เรียบร้อยแล้ว`);
+              } catch (err) {
+                showToast(`นำออกจากทีมไม่สำเร็จ: ${err.message}`);
+              }
+            });
+            actions.append(leaveTeamBtn);
+          }
 
           if (ag.totp_enabled && ag.id !== state.currentUser?.id) {
             const reset2faBtn = document.createElement('button');
