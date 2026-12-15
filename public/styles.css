@@ -6163,3 +6163,130 @@ dialog.soidao-popup-modal {
   .srv-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .srv-two-col { grid-template-columns: 1fr; }
 }
+
+/* --- Sidebar Per-User Custom Shop Color Picker --- */
+.ch-color-dot-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  margin-right: 4px;
+  margin-left: -4px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.ch-color-dot-btn .dot {
+  margin: 0 !important;
+  width: 10px;
+  height: 10px;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.ch-color-dot-btn:hover,
+.ch-color-dot-btn:focus-visible {
+  background: rgba(37, 99, 235, 0.12);
+  outline: none;
+}
+
+.ch-color-dot-btn:hover .dot,
+.ch-color-dot-btn:focus-visible .dot {
+  transform: scale(1.28);
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px #2563eb;
+}
+
+.ch-color-quick-icon {
+  font-size: 11px;
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  cursor: pointer;
+  padding: 2px 3px;
+  border-radius: 5px;
+  line-height: 1;
+}
+
+.nav-item:hover .ch-color-quick-icon,
+.nav-item.active .ch-color-quick-icon {
+  opacity: 0.72;
+}
+
+.ch-color-quick-icon:hover {
+  opacity: 1 !important;
+  background: rgba(37, 99, 235, 0.12);
+  transform: scale(1.12);
+}
+
+.shop-color-popover {
+  position: fixed;
+  z-index: 9500;
+  width: 256px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 13px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.08);
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.shop-color-popover.hidden {
+  display: none;
+}
+
+.shop-color-pop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shop-color-pop-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.3;
+}
+
+.shop-color-pop-sub {
+  font-size: 11px;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.shop-color-pop-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+}
+
+.shop-color-pop-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+  flex-wrap: wrap;
+}
+
+.shop-color-pop-org-btn {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px dashed #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+}
+
+.shop-color-pop-org-btn:hover {
+  background: #dbeafe;
+}

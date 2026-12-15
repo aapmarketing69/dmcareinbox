@@ -2213,16 +2213,44 @@ function createChannelButton(ch) {
   if (state.filter.channelId === ch.id) btn.classList.add('active');
 
   const label = document.createElement('span');
+  const dotBtn = document.createElement('span');
+  dotBtn.className = 'ch-color-dot-btn';
+  dotBtn.setAttribute('role', 'button');
+  dotBtn.setAttribute('tabindex', '0');
+  dotBtn.title = '🎨 คลิกเพื่อเปลี่ยนสีร้านนี้ (ปรับสี Inbox เฉพาะหน้าจอของคุณ)';
+  dotBtn.setAttribute('aria-label', `เปลี่ยนสีร้าน ${ch.shop_code}`);
   const dot = document.createElement('span');
   dot.className = `dot ${ch.platform}`;
-  if (ch.theme_color) {
-    dot.style.background = ch.theme_color;
+  const effectiveColor = getChannelThemeColor(ch.id, ch.theme_color);
+  if (effectiveColor) {
+    dot.style.background = effectiveColor;
   }
+  dotBtn.appendChild(dot);
+
+  const openPicker = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openSidebarShopColorPopover(ch, dotBtn);
+  };
+  dotBtn.addEventListener('click', openPicker);
+  dotBtn.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') openPicker(e);
+  });
+
   const pauseSuffix = ch.is_active === false ? ' (พัก)' : '';
-  label.append(dot, `${ch.shop_code} · ${ch.name.replace(/^ร้าน |^เพจ /, '')}${pauseSuffix}`);
+  label.append(dotBtn, `${ch.shop_code} · ${ch.name.replace(/^ร้าน |^เพจ /, '')}${pauseSuffix}`);
 
   const rightIndicator = document.createElement('span');
   rightIndicator.className = 'conv-notify-indicator';
+
+  const paletteHint = document.createElement('span');
+  paletteHint.className = 'ch-color-quick-icon';
+  paletteHint.setAttribute('role', 'button');
+  paletteHint.title = '🎨 เปลี่ยนสีร้านนี้ (เฉพาะหน้าจอของคุณ)';
+  paletteHint.textContent = '🎨';
+  paletteHint.addEventListener('click', openPicker);
+  rightIndicator.append(paletteHint);
+
   if (ch.unread_count > 0) {
     const pulseDot = document.createElement('span');
     pulseDot.className = `notify-dot ${ch.platform}`;
@@ -3502,10 +3530,201 @@ const SHOP_THEME_PRESETS = [
   { hex: '#334155', name: 'กรมท่า' },
 ];
 
+function getCustomShopColorsStorageKey() {
+  return `dmcare_custom_shop_colors_${state.currentUser?.id || 'default'}`;
+}
+
+function loadUserCustomShopColors() {
+  try {
+    const raw = localStorage.getItem(getCustomShopColorsStorageKey());
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveUserCustomShopColor(channelId, hexOrNull) {
+  const map = loadUserCustomShopColors();
+  const clean = /^#[0-9a-fA-F]{6}$/.test(String(hexOrNull || ''))
+    ? String(hexOrNull).toLowerCase()
+    : null;
+  if (clean) map[channelId] = clean;
+  else delete map[channelId];
+  state.customShopColors = map;
+  try {
+    localStorage.setItem(getCustomShopColorsStorageKey(), JSON.stringify(map));
+  } catch {
+    // ignore quota error
+  }
+  renderChannels();
+  renderConversations();
+  if (state.activeConversation) {
+    renderActiveChat(state.activeConversation);
+  }
+}
+
 function getChannelThemeColor(channelId, fallbackColor = null) {
+  if (channelId) {
+    const customMap = state.customShopColors || loadUserCustomShopColors();
+    if (customMap && customMap[channelId]) return customMap[channelId];
+  }
   if (fallbackColor) return fallbackColor;
   const ch = state.channels.find((c) => c.id === channelId);
   return ch?.theme_color || null;
+}
+
+let activeShopColorPopoverEl = null;
+let activeShopColorPopoverChannelId = null;
+
+function closeSidebarShopColorPopover() {
+  if (activeShopColorPopoverEl) {
+    activeShopColorPopoverEl.classList.add('hidden');
+  }
+  activeShopColorPopoverChannelId = null;
+}
+
+function ensureSidebarShopColorPopover() {
+  if (activeShopColorPopoverEl) return activeShopColorPopoverEl;
+  const pop = document.createElement('div');
+  pop.id = 'sidebarShopColorPopover';
+  pop.className = 'shop-color-popover hidden';
+  pop.addEventListener('click', (e) => e.stopPropagation());
+  document.body.appendChild(pop);
+  document.addEventListener('click', () => closeSidebarShopColorPopover());
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeSidebarShopColorPopover();
+  });
+  activeShopColorPopoverEl = pop;
+  return pop;
+}
+
+function openSidebarShopColorPopover(ch, anchorEl) {
+  if (!ch || !anchorEl) return;
+  if (activeShopColorPopoverChannelId === ch.id && activeShopColorPopoverEl && !activeShopColorPopoverEl.classList.contains('hidden')) {
+    closeSidebarShopColorPopover();
+    return;
+  }
+  const pop = ensureSidebarShopColorPopover();
+  activeShopColorPopoverChannelId = ch.id;
+
+  const customMap = state.customShopColors || loadUserCustomShopColors();
+  const hasPersonal = Boolean(customMap[ch.id]);
+  const current = getChannelThemeColor(ch.id, ch.theme_color) || '';
+
+  const head = document.createElement('div');
+  head.className = 'shop-color-pop-head';
+  const titleWrap = document.createElement('div');
+  const title = document.createElement('div');
+  title.className = 'shop-color-pop-title';
+  title.textContent = `🎨 สีร้าน: ${ch.shop_code} · ${ch.name.replace(/^ร้าน |^เพจ /, '')}`;
+  const sub = document.createElement('div');
+  sub.className = 'shop-color-pop-sub';
+  sub.textContent = hasPersonal
+    ? 'กำลังใช้สีที่คุณปรับเอง (ไม่กระทบหน้าจอคนอื่น)'
+    : 'เลือกสีที่ชอบได้อิสระ (ปรับเฉพาะหน้าจอของคุณ)';
+  titleWrap.append(title, sub);
+
+  const closeX = document.createElement('button');
+  closeX.type = 'button';
+  closeX.className = 'icon-btn';
+  closeX.style.cssText = 'width:24px;height:24px;font-size:16px;';
+  closeX.textContent = '×';
+  closeX.addEventListener('click', () => closeSidebarShopColorPopover());
+  head.append(titleWrap, closeX);
+
+  const swatches = document.createElement('div');
+  swatches.className = 'shop-color-pop-swatches';
+
+  const footer = document.createElement('div');
+  footer.className = 'shop-color-pop-footer';
+
+  const customWrap = document.createElement('label');
+  customWrap.className = 'shop-color-custom-wrap';
+  const colorInput = document.createElement('input');
+  colorInput.type = 'color';
+  colorInput.className = 'shop-color-custom-input';
+  colorInput.value = /^#[0-9a-fA-F]{6}$/.test(current) ? current : '#8b5cf6';
+
+  const resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.className = `shop-color-reset-btn${!hasPersonal ? ' active' : ''}`;
+  resetBtn.textContent = 'คืนค่าเดิม';
+  resetBtn.title = 'กลับไปใช้สีเริ่มต้นขององค์กร';
+
+  for (const preset of SHOP_THEME_PRESETS) {
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = `shop-color-swatch${current.toLowerCase() === preset.hex ? ' active' : ''}`;
+    sw.style.background = preset.hex;
+    sw.title = `${preset.name} (${preset.hex})`;
+    sw.addEventListener('click', () => {
+      saveUserCustomShopColor(ch.id, preset.hex);
+      colorInput.value = preset.hex;
+      swatches.querySelectorAll('.shop-color-swatch').forEach((el) => el.classList.remove('active'));
+      sw.classList.add('active');
+      resetBtn.classList.remove('active');
+      sub.textContent = 'กำลังใช้สีที่คุณปรับเอง (ไม่กระทบหน้าจอคนอื่น)';
+      showToast(`🎨 เปลี่ยนสีร้าน ${ch.shop_code} เป็นสี${preset.name}แล้ว (เฉพาะหน้าจอของคุณ)`);
+    });
+    swatches.appendChild(sw);
+  }
+
+  colorInput.addEventListener('input', () => {
+    saveUserCustomShopColor(ch.id, colorInput.value);
+    swatches.querySelectorAll('.shop-color-swatch').forEach((el) => el.classList.remove('active'));
+    resetBtn.classList.remove('active');
+    sub.textContent = 'กำลังใช้สีที่คุณปรับเอง (ไม่กระทบหน้าจอคนอื่น)';
+  });
+  customWrap.append(colorInput, document.createTextNode('กำหนดสีเอง'));
+
+  resetBtn.addEventListener('click', () => {
+    saveUserCustomShopColor(ch.id, null);
+    showToast(`คืนค่าสีเริ่มต้นของร้าน ${ch.shop_code} แล้ว`);
+    closeSidebarShopColorPopover();
+  });
+
+  footer.append(customWrap, resetBtn);
+
+  // Optional: Managers with can_manage_channels can also push their chosen color as the org-wide default
+  if (hasUserPerm(state.currentUser, 'can_manage_channels')) {
+    const orgBtn = document.createElement('button');
+    orgBtn.type = 'button';
+    orgBtn.className = 'shop-color-pop-org-btn';
+    orgBtn.textContent = '🌐 ใช้สีนี้เป็นสีเริ่มต้นของทุกคนในองค์กร';
+    orgBtn.addEventListener('click', async () => {
+      const chosen = getChannelThemeColor(ch.id, ch.theme_color) || colorInput.value;
+      try {
+        await api(`/api/channels/${ch.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ themeColor: chosen }),
+        });
+        ch.theme_color = chosen;
+        saveUserCustomShopColor(ch.id, null);
+        showToast(`🌐 ตั้งสีเริ่มต้นของร้าน ${ch.shop_code} สำหรับทั้งองค์กรเรียบร้อยแล้ว`);
+        closeSidebarShopColorPopover();
+      } catch (err) {
+        showToast(`บันทึกสีองค์กรไม่สำเร็จ: ${err.message}`);
+      }
+    });
+    footer.append(orgBtn);
+  }
+
+  pop.replaceChildren(head, swatches, footer);
+  pop.classList.remove('hidden');
+
+  // Position cleanly beside the clicked sidebar item within viewport bounds
+  const rect = anchorEl.getBoundingClientRect();
+  const popWidth = 260;
+  const popHeight = pop.offsetHeight || 220;
+  let left = Math.min(window.innerWidth - popWidth - 12, rect.right + 14);
+  if (left < 12) left = 12;
+  let top = rect.top - 12;
+  if (top + popHeight > window.innerHeight - 12) {
+    top = Math.max(12, window.innerHeight - popHeight - 12);
+  }
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
 }
 
 function applyShopPillTheme(pillEl, color) {
@@ -4579,7 +4798,7 @@ async function loadCrmDirectory() {
 
       const av = document.createElement('div');
       av.className = 'ch-avatar';
-      av.style.background = c.channel_theme_color || (c.platform === 'line' ? '#06c755' : '#1877f2');
+      av.style.background = getChannelThemeColor(c.channel_id, c.channel_theme_color) || (c.platform === 'line' ? '#06c755' : '#1877f2');
       av.style.fontWeight = '700';
       av.style.fontSize = '13px';
       av.textContent = (c.customer_name || '?').slice(0, 2);
@@ -6647,7 +6866,8 @@ function renderTeamTasks() {
       const chPill = document.createElement('span');
       chPill.className = `channel-pill ${task.channel_platform || 'line'}`;
       chPill.textContent = `${task.channel_platform === 'facebook' ? 'FB' : 'LINE'} ${task.channel_shop_code}`;
-      if (task.channel_theme_color) applyShopPillTheme(chPill, task.channel_theme_color);
+      const taskColor = getChannelThemeColor(task.channel_id, task.channel_theme_color);
+      if (taskColor) applyShopPillTheme(chPill, taskColor);
       meta.append(chPill);
     }
 
@@ -7818,7 +8038,8 @@ async function loadSlipQueue() {
         const chPill = document.createElement('span');
         chPill.className = `channel-pill ${s.channel_platform || 'line'}`;
         chPill.textContent = `${s.channel_platform === 'facebook' ? 'FB' : 'LINE'} ${s.channel_shop_code}`;
-        if (s.channel_theme_color) applyShopPillTheme(chPill, s.channel_theme_color);
+        const slipColor = getChannelThemeColor(s.channel_id, s.channel_theme_color);
+        if (slipColor) applyShopPillTheme(chPill, slipColor);
         titleSide.append(chPill);
       }
 
@@ -10426,6 +10647,7 @@ async function startAuthenticatedSession(user) {
   scheduleSessionExpiry(boot.sessionExpiresAt);
   state.currentUser = boot.user || user;
   state.currentAgentId = state.currentUser.id;
+  state.customShopColors = loadUserCustomShopColors();
   state.workspace = boot.workspace || null;
   state.workspaces = boot.workspaces || [];
   state.brandName = boot.brandName || 'DmCare';
