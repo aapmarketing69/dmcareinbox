@@ -1231,7 +1231,13 @@
           </div>
 
           <div id="agShopsSection" class="field-group">
-            <span>ร้านค้าที่อนุญาตให้เห็นและตอบแชทได้ (เฉพาะ Role ที่ไม่ได้เปิด "เห็นทุกร้าน"):</span>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+              <span>🏪 สิทธิ์การมองเห็นร้านค้า (กำหนดรายคนได้ เช่น วันนี้ทำร้านไหน):</span>
+              <select id="agShopScopeSelect" class="select-input compact" style="width:auto;min-width:200px;">
+                <option value="all">🌐 เห็นทุกร้าน (ทั้งหมด)</option>
+                <option value="selected">🎯 เลือกเฉพาะร้านที่กำหนดด้านล่าง</option>
+              </select>
+            </div>
             <div id="agShopCheckboxes" class="shop-checkbox-grid"></div>
           </div>
 
@@ -1316,6 +1322,44 @@
 
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-close-dialog="agentsDialog">ปิดหน้าต่าง</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Quick Shop Roster Assignment Modal (Tier 0-2: "วันนี้ใครทำร้านไหน") -->
+  <dialog id="assignShopsDialog" class="modal">
+    <div class="modal-body" style="max-width:540px;">
+      <div class="modal-header">
+        <div>
+          <h3 id="assignShopsTitle" style="margin:0;">🏪 เลือกร้านค้าให้ทีมงาน</h3>
+          <div id="assignShopsSub" style="font-size:12px;color:#64748b;margin-top:2px;">กำหนดว่าวันนี้พนักงานคนนี้รับผิดชอบร้านไหน (มีผลทันทีแบบ Real-time)</div>
+        </div>
+        <button type="button" class="icon-btn" id="assignShopsCloseX" aria-label="ปิด">&times;</button>
+      </div>
+
+      <div class="assign-scope-toggle" role="group" aria-label="ขอบเขตร้านค้า">
+        <button type="button" id="assignShopsScopeAllBtn" class="assign-scope-btn">🌐 เห็นทุกร้าน (ทั้งหมด)</button>
+        <button type="button" id="assignShopsScopeSelBtn" class="assign-scope-btn active">🎯 เลือกเฉพาะร้าน (จัดเวรวันนี้)</button>
+      </div>
+
+      <div id="assignShopsGridWrap" style="margin-top:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <span style="font-size:12px;font-weight:600;color:#334155;">ติ๊กเลือกร้านค้าที่ให้รับผิดชอบ:</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="assignShopsSelectAllBtn" class="ch-ghost-btn" style="padding:3px 8px;font-size:11.5px;">เลือกทั้งหมด</button>
+            <button type="button" id="assignShopsClearBtn" class="ch-ghost-btn" style="padding:3px 8px;font-size:11.5px;">ล้างทั้งหมด</button>
+          </div>
+        </div>
+        <div id="assignShopsCheckboxes" class="shop-checkbox-grid"></div>
+      </div>
+
+      <div id="assignShopsAllHint" class="hidden" style="margin-top:10px;padding:12px 14px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:12.5px;">
+        🌐 พนักงานคนนี้จะสามารถมองเห็นและตอบแชทได้ <strong>ทุกร้านค้าในองค์กร</strong> (รวมถึงร้านที่จะเพิ่มใหม่ในอนาคต)
+      </div>
+
+      <div class="modal-footer" style="margin-top:14px;">
+        <button type="button" id="assignShopsCancelBtn" class="btn btn-secondary">ยกเลิก</button>
+        <button type="button" id="assignShopsSaveBtn" class="btn btn-primary">💾 บันทึกร้านค้า</button>
       </div>
     </div>
   </dialog>

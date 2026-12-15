@@ -12,6 +12,9 @@ const state = {
   workspaces: [],
   editingWorkspaceId: null,
   channels: [],
+  workspaceChannels: [],
+  assignShopsTargetId: null,
+  assignShopsScope: 'selected',
   agents: [],
   roles: [],
   editingRoleId: null,
@@ -412,9 +415,23 @@ const els = {
   agFullNameInput: document.getElementById('agFullNameInput'),
   agBirthDateInput: document.getElementById('agBirthDateInput'),
   agShopsSection: document.getElementById('agShopsSection'),
+  agShopScopeSelect: document.getElementById('agShopScopeSelect'),
   agShopCheckboxes: document.getElementById('agShopCheckboxes'),
   cancelAgentEditorBtn: document.getElementById('cancelAgentEditorBtn'),
   agentsListContainer: document.getElementById('agentsListContainer'),
+  assignShopsDialog: document.getElementById('assignShopsDialog'),
+  assignShopsTitle: document.getElementById('assignShopsTitle'),
+  assignShopsSub: document.getElementById('assignShopsSub'),
+  assignShopsCloseX: document.getElementById('assignShopsCloseX'),
+  assignShopsScopeAllBtn: document.getElementById('assignShopsScopeAllBtn'),
+  assignShopsScopeSelBtn: document.getElementById('assignShopsScopeSelBtn'),
+  assignShopsGridWrap: document.getElementById('assignShopsGridWrap'),
+  assignShopsAllHint: document.getElementById('assignShopsAllHint'),
+  assignShopsCheckboxes: document.getElementById('assignShopsCheckboxes'),
+  assignShopsSelectAllBtn: document.getElementById('assignShopsSelectAllBtn'),
+  assignShopsClearBtn: document.getElementById('assignShopsClearBtn'),
+  assignShopsCancelBtn: document.getElementById('assignShopsCancelBtn'),
+  assignShopsSaveBtn: document.getElementById('assignShopsSaveBtn'),
   agTabStaffBtn: document.getElementById('agTabStaffBtn'),
   agTabRolesBtn: document.getElementById('agTabRolesBtn'),
   agTabRolesCount: document.getElementById('agTabRolesCount'),
@@ -2199,12 +2216,13 @@ function renderCurrentUserCard() {
   if (els.miniSoidaoBtn) els.miniSoidaoBtn.classList.toggle('hidden', !canSoidao);
   if (els.chatSoidaoBtn) els.chatSoidaoBtn.classList.toggle('hidden', !canSoidao);
   if (els.miniDashboardBtn) els.miniDashboardBtn.classList.toggle('hidden', !canDash);
-  if (els.miniAgentsBtn) els.miniAgentsBtn.classList.toggle('hidden', !canAg);
+  const canOpenTeamMenu = canAg || getClientAgentRank(u) >= 2;
+  if (els.miniAgentsBtn) els.miniAgentsBtn.classList.toggle('hidden', !canOpenTeamMenu);
   if (els.miniSaasBtn) els.miniSaasBtn.classList.toggle('hidden', !isSuper);
   if (els.miniManageChannelsBtn) els.miniManageChannelsBtn.classList.toggle('hidden', !canCh);
   if (els.toggleNewTaskBtn) els.toggleNewTaskBtn.classList.toggle('hidden', !canBoard);
   if (els.toggleNewAnnBtn) els.toggleNewAnnBtn.classList.toggle('hidden', !canBoard);
-  els.openAgentsBtn.classList.toggle('hidden', !canAg);
+  els.openAgentsBtn.classList.toggle('hidden', !canOpenTeamMenu);
   if (els.aiVerifyPanelWrap) {
     els.aiVerifyPanelWrap.classList.toggle('hidden', !state.workspace?.ai_enabled);
   }
@@ -2383,9 +2401,15 @@ function populateAgentDepartmentSelect(selectedDept = '') {
   els.agDeptSelect.value = selectedDept || '';
 }
 
+function getAssignableWorkspaceChannels() {
+  return (state.workspaceChannels && state.workspaceChannels.length > 0)
+    ? state.workspaceChannels
+    : (state.channels || []);
+}
+
 function renderAgentShopCheckboxes(selectedIds = []) {
   const sel = new Set(selectedIds);
-  const nodes = state.channels.map((ch) => {
+  const nodes = getAssignableWorkspaceChannels().map((ch) => {
     const label = document.createElement('label');
     label.className = 'shop-checkbox-label';
     const cb = document.createElement('input');
@@ -2400,10 +2424,52 @@ function renderAgentShopCheckboxes(selectedIds = []) {
   els.agShopCheckboxes.replaceChildren(...nodes);
 }
 
-function toggleAgentShopsVisibility() {
+function toggleAgentShopsVisibility(syncFromRole = false) {
   const selectedRole = (state.roles || []).find((r) => r.id === els.agRoleSelect.value);
-  const seesAll = Boolean(selectedRole?.permissions?.can_see_all_channels);
-  els.agShopsSection.classList.toggle('hidden', seesAll);
+  if (syncFromRole && els.agShopScopeSelect) {
+    const roleSeesAll = Boolean(selectedRole?.permissions?.can_see_all_channels);
+    els.agShopScopeSelect.value = roleSeesAll ? 'all' : 'selected';
+  }
+  const isSuperTarget = Boolean(els.agRoleSelect.disabled);
+  els.agShopsSection.classList.toggle('hidden', isSuperTarget);
+  if (els.agShopCheckboxes && els.agShopScopeSelect) {
+    els.agShopCheckboxes.classList.toggle('hidden', els.agShopScopeSelect.value === 'all');
+  }
+}
+
+function setAssignShopsScopeUI(scope) {
+  state.assignShopsScope = scope === 'all' ? 'all' : 'selected';
+  els.assignShopsScopeAllBtn?.classList.toggle('active', state.assignShopsScope === 'all');
+  els.assignShopsScopeSelBtn?.classList.toggle('active', state.assignShopsScope === 'selected');
+  els.assignShopsGridWrap?.classList.toggle('hidden', state.assignShopsScope === 'all');
+  els.assignShopsAllHint?.classList.toggle('hidden', state.assignShopsScope !== 'all');
+}
+
+function openAssignShopsModal(ag) {
+  if (!ag || !els.assignShopsDialog) return;
+  state.assignShopsTargetId = ag.id;
+  if (els.assignShopsTitle) els.assignShopsTitle.textContent = `🏪 เลือกร้านค้าให้: ${ag.display_name}`;
+  if (els.assignShopsSub) {
+    els.assignShopsSub.textContent = `${ag.email} · กำหนดว่าวันนี้รับผิดชอบร้านไหน (มีผลทันทีแบบ Real-time)`;
+  }
+  const currentlySeesAll = hasUserPerm(ag, 'can_see_all_channels');
+  const sel = new Set(ag.channel_ids || []);
+  const nodes = getAssignableWorkspaceChannels().map((ch) => {
+    const label = document.createElement('label');
+    label.className = 'shop-checkbox-label';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = ch.id;
+    cb.checked = currentlySeesAll ? false : sel.has(ch.id);
+    const dot = document.createElement('span');
+    dot.className = `dot ${ch.platform}`;
+    const nameHint = ch.name && ch.name !== ch.shop_code ? ` (${ch.name})` : '';
+    label.append(cb, dot, `${ch.platform === 'line' ? 'LINE' : 'FB'} ${ch.shop_code}${nameHint}`);
+    return label;
+  });
+  els.assignShopsCheckboxes?.replaceChildren(...nodes);
+  setAssignShopsScopeUI(currentlySeesAll ? 'all' : 'selected');
+  els.assignShopsDialog.showModal();
 }
 
 function openAgentEditor(agent = null, presetDepartment = '') {
@@ -2425,6 +2491,10 @@ function openAgentEditor(agent = null, presetDepartment = '') {
     if (els.agBirthDateInput) els.agBirthDateInput.value = isSuper ? (agent.birth_date || '') : '';
     populateAgentDepartmentSelect(agent.department || '');
     renderAgentShopCheckboxes(agent.channel_ids || []);
+    if (els.agShopScopeSelect) {
+      els.agShopScopeSelect.value = hasUserPerm(agent, 'can_see_all_channels') ? 'all' : 'selected';
+    }
+    toggleAgentShopsVisibility(false);
   } else {
     els.agentEditorTitle.textContent = presetDepartment
       ? `เพิ่มแอดมินใหม่เข้าทีม "${presetDepartment}"`
@@ -2439,8 +2509,8 @@ function openAgentEditor(agent = null, presetDepartment = '') {
     if (els.agBirthDateInput) els.agBirthDateInput.value = '';
     populateAgentDepartmentSelect(presetDepartment || '');
     renderAgentShopCheckboxes([]);
+    toggleAgentShopsVisibility(true);
   }
-  toggleAgentShopsVisibility();
   els.agentEditorForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
@@ -2710,6 +2780,9 @@ function getClientAgentRank(u) {
 async function loadAgentsManagementList() {
   const data = await api('/api/agents');
   state.agents = data.agents || [];
+  if (Array.isArray(data.workspaceChannels)) {
+    state.workspaceChannels = data.workspaceChannels;
+  }
   renderAgents();
   if (els.agentsQuotaPill && state.workspace) {
     els.agentsQuotaPill.textContent = `${state.agents.length} / ${state.workspace.max_agents} คน`;
@@ -2719,7 +2792,7 @@ async function loadAgentsManagementList() {
 
 function renderAgentsManagementList() {
   const allAgents = state.agents || [];
-  const chMap = new Map(state.channels.map((c) => [c.id, c]));
+  const chMap = new Map(getAssignableWorkspaceChannels().map((c) => [c.id, c]));
   const deptColorMap = new Map(
     (state.departments || []).map((d) => [String(d.name || '').trim().toLowerCase(), d.color || '#7c3aed'])
   );
@@ -3025,73 +3098,110 @@ function renderAgentsManagementList() {
         lockBadge.title = 'บัญชีที่มีระดับสิทธิ์สูงกว่าไม่สามารถถูกแก้ไข เตะออก หรือระงับได้';
         actions.append(lockBadge);
       } else {
-        const editBtn = document.createElement('button');
-        editBtn.type = 'button';
-        editBtn.className = 'ch-ghost-btn edit';
-        editBtn.textContent = 'แก้ไข';
-        editBtn.addEventListener('click', () => openAgentEditor(ag));
-        actions.append(editBtn);
+        const canFullManage = hasUserPerm(state.currentUser, 'can_manage_agents');
 
-        if (ag.totp_enabled && ag.id !== state.currentUser?.id) {
-          const reset2faBtn = document.createElement('button');
-          reset2faBtn.type = 'button';
-          reset2faBtn.className = 'ch-ghost-btn';
-          reset2faBtn.textContent = 'ปลด 2FA';
-          reset2faBtn.title = 'รีเซ็ต 2FA กรณีแอดมินทำมือถือหาย';
-          reset2faBtn.addEventListener('click', async () => {
-            if (!window.confirm(`ยืนยันปลดล็อก 2FA ให้ ${ag.display_name} ใช่หรือไม่?`)) return;
-            try {
-              await api(`/api/agents/${ag.id}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ resetTotp: true }),
-              });
-              await loadAgentsManagementList();
-              showToast(`ปลดล็อก 2FA ให้ ${ag.display_name} เรียบร้อยแล้ว`);
-            } catch (err) {
-              showToast(`ปลดล็อก 2FA ไม่สำเร็จ: ${err.message}`);
-            }
-          });
-          actions.append(reset2faBtn);
+        // Tier 0-2 quick shop assignment button ("วันนี้ใครทำร้านไหน")
+        if (!ag.is_super_admin && (actorRank >= 2 || canFullManage)) {
+          const shopsBtn = document.createElement('button');
+          shopsBtn.type = 'button';
+          shopsBtn.className = 'ch-ghost-btn shops';
+          shopsBtn.textContent = '🏪 เลือกร้าน';
+          shopsBtn.title = 'กำหนดร้านค้าที่รับผิดชอบวันนี้ (มีผลทันที)';
+          shopsBtn.addEventListener('click', () => openAssignShopsModal(ag));
+          actions.append(shopsBtn);
         }
 
-        if (ag.id !== state.currentUser?.id) {
-          const kickBtn = document.createElement('button');
-          kickBtn.type = 'button';
-          kickBtn.className = 'ch-ghost-btn';
-          kickBtn.textContent = '🚪 เตะออก';
-          kickBtn.title = 'บังคับออกจากระบบทุกเครื่องทันที';
-          kickBtn.addEventListener('click', async () => {
-            if (!window.confirm(`บังคับออกจากระบบบัญชี "${ag.display_name}" ทุกเครื่องทันทีใช่หรือไม่?`)) return;
-            try {
-              await api(`/api/agents/${ag.id}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ forceLogout: true }),
-              });
-              showToast(`บังคับออกจากระบบบัญชี ${ag.display_name} เรียบร้อยแล้ว`);
-            } catch (err) {
-              showToast(`ทำรายการไม่สำเร็จ: ${err.message}`);
-            }
-          });
-          actions.append(kickBtn);
+        if (canFullManage) {
+          const editBtn = document.createElement('button');
+          editBtn.type = 'button';
+          editBtn.className = 'ch-ghost-btn edit';
+          editBtn.textContent = 'แก้ไข';
+          editBtn.addEventListener('click', () => openAgentEditor(ag));
+          actions.append(editBtn);
 
-          const toggleBtn = document.createElement('button');
-          toggleBtn.type = 'button';
-          toggleBtn.className = ag.is_active ? 'ch-ghost-btn danger' : 'ch-ghost-btn copied';
-          toggleBtn.style.padding = '6px 9px';
-          toggleBtn.textContent = ag.is_active ? 'ระงับ' : 'เปิดใช้';
-          toggleBtn.addEventListener('click', async () => {
-            try {
-              await api(`/api/agents/${ag.id}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ isActive: !ag.is_active }),
+          if (ag.totp_enabled && ag.id !== state.currentUser?.id) {
+            const reset2faBtn = document.createElement('button');
+            reset2faBtn.type = 'button';
+            reset2faBtn.className = 'ch-ghost-btn';
+            reset2faBtn.textContent = 'ปลด 2FA';
+            reset2faBtn.title = 'รีเซ็ต 2FA กรณีแอดมินทำมือถือหาย';
+            reset2faBtn.addEventListener('click', async () => {
+              if (!window.confirm(`ยืนยันปลดล็อก 2FA ให้ ${ag.display_name} ใช่หรือไม่?`)) return;
+              try {
+                await api(`/api/agents/${ag.id}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ resetTotp: true }),
+                });
+                await loadAgentsManagementList();
+                showToast(`ปลดล็อก 2FA ให้ ${ag.display_name} เรียบร้อยแล้ว`);
+              } catch (err) {
+                showToast(`ปลดล็อก 2FA ไม่สำเร็จ: ${err.message}`);
+              }
+            });
+            actions.append(reset2faBtn);
+          }
+
+          if (ag.id !== state.currentUser?.id) {
+            const kickBtn = document.createElement('button');
+            kickBtn.type = 'button';
+            kickBtn.className = 'ch-ghost-btn';
+            kickBtn.textContent = '🚪 เตะออก';
+            kickBtn.title = 'บังคับออกจากระบบทุกเครื่องทันที';
+            kickBtn.addEventListener('click', async () => {
+              if (!window.confirm(`บังคับออกจากระบบบัญชี "${ag.display_name}" ทุกเครื่องทันทีใช่หรือไม่?`)) return;
+              try {
+                await api(`/api/agents/${ag.id}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ forceLogout: true }),
+                });
+                showToast(`บังคับออกจากระบบบัญชี ${ag.display_name} เรียบร้อยแล้ว`);
+              } catch (err) {
+                showToast(`ทำรายการไม่สำเร็จ: ${err.message}`);
+              }
+            });
+            actions.append(kickBtn);
+
+            const toggleBtn = document.createElement('button');
+            toggleBtn.type = 'button';
+            toggleBtn.className = ag.is_active ? 'ch-ghost-btn danger' : 'ch-ghost-btn copied';
+            toggleBtn.style.padding = '6px 9px';
+            toggleBtn.textContent = ag.is_active ? 'ระงับ' : 'เปิดใช้';
+            toggleBtn.addEventListener('click', async () => {
+              try {
+                await api(`/api/agents/${ag.id}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ isActive: !ag.is_active }),
+                });
+                await loadAgentsManagementList();
+                showToast(ag.is_active ? `ระงับบัญชี ${ag.display_name} แล้ว` : `เปิดใช้งาน ${ag.display_name} แล้ว`);
+              } catch (err) {
+                showToast(err.message);
+              }
+            });
+            actions.append(toggleBtn);
+
+            if (!ag.is_super_admin) {
+              const delBtn = document.createElement('button');
+              delBtn.type = 'button';
+              delBtn.className = 'ch-ghost-btn danger';
+              delBtn.textContent = '🗑 ลบ';
+              delBtn.title = 'ลบบัญชีที่ไม่ได้ใช้ออกจากระบบถาวร (ประวัติแชทเดิมยังอยู่ครบ)';
+              delBtn.addEventListener('click', async () => {
+                const ok = window.confirm(
+                  `ลบบัญชี "${ag.display_name}" (${ag.email}) ออกจากระบบถาวรใช่หรือไม่?\n\n• ประวัติแชทและข้อความที่เคยตอบจะยังอยู่ครบ\n• คืนโควตาจำนวนพนักงานทันที`
+                );
+                if (!ok) return;
+                try {
+                  await api(`/api/agents/${ag.id}`, { method: 'DELETE' });
+                  await loadAgentsManagementList();
+                  showToast(`ลบบัญชี ${ag.display_name} ออกจากระบบเรียบร้อยแล้ว`);
+                } catch (err) {
+                  showToast(`ลบบัญชีไม่สำเร็จ: ${err.message}`);
+                }
               });
-              await loadAgentsManagementList();
-              showToast(ag.is_active ? `ระงับบัญชี ${ag.display_name} แล้ว` : `เปิดใช้งาน ${ag.display_name} แล้ว`);
-            } catch (err) {
-              showToast(err.message);
+              actions.append(delBtn);
             }
-          });
-          actions.append(toggleBtn);
+          }
         }
       }
 
@@ -5529,10 +5639,27 @@ function connectSse() {
     if (payload.agentId && payload.agentId === state.currentUser?.id) {
       api('/api/auth/logout', { method: 'POST' }).catch(() => {});
       showLoginScreen(
-        payload.reason === 'suspended'
-          ? 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ'
-          : 'บัญชีนี้ถูกบังคับออกจากระบบโดยผู้ดูแล กรุณาเข้าสู่ระบบใหม่'
+        payload.reason === 'deleted'
+          ? 'บัญชีนี้ถูกลบออกจากระบบโดยผู้ดูแล'
+          : payload.reason === 'suspended'
+            ? 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ'
+            : 'บัญชีนี้ถูกบังคับออกจากระบบโดยผู้ดูแล กรุณาเข้าสู่ระบบใหม่'
       );
+    }
+  });
+
+  es.addEventListener('agent:shops_updated', async (event) => {
+    const payload = JSON.parse(event.data);
+    if (payload.agentId && payload.agentId === state.currentUser?.id) {
+      try {
+        await bootstrap();
+        await loadConversations();
+        showToast(`🏪 ${payload.actorName || 'หัวหน้า'} อัปเดตร้านค้าที่คุณรับผิดชอบแล้ว`);
+      } catch {
+        // ignore transient refresh failure
+      }
+    } else if (els.agentsDialog?.open) {
+      loadAgentsManagementList().catch(() => {});
     }
   });
 
@@ -7896,14 +8023,22 @@ function bindEvents() {
     }
   });
 
-  // Team, Custom Roles & Department Management (Tier 1 & Tier 2)
+  // Team, Custom Roles & Department Management (Tier 0, Tier 1 & Tier 2)
   els.openAgentsBtn.addEventListener('click', async () => {
     els.agentEditorForm.classList.add('hidden');
     els.roleEditorForm?.classList.add('hidden');
     els.deptEditorForm?.classList.add('hidden');
+    const canFullManage = hasUserPerm(state.currentUser, 'can_manage_agents');
+    els.agTabRolesBtn?.classList.toggle('hidden', !canFullManage);
+    els.agTabDeptsBtn?.classList.toggle('hidden', !canFullManage);
+    els.openNewAgentFormBtn?.classList.toggle('hidden', !canFullManage);
     switchAgentsDialogTab('staff');
     openWorkspacePage(els.agentsDialog, els.openAgentsBtn);
-    await Promise.all([loadRolesManagementList(), loadAgentsManagementList(), loadDepartmentsManagementList()]);
+    if (canFullManage) {
+      await Promise.all([loadRolesManagementList(), loadAgentsManagementList(), loadDepartmentsManagementList()]);
+    } else {
+      await loadAgentsManagementList();
+    }
   });
   els.agTabStaffBtn?.addEventListener('click', () => switchAgentsDialogTab('staff'));
   els.agTabRolesBtn?.addEventListener('click', async () => {
@@ -7989,19 +8124,66 @@ function bindEvents() {
     renderAgentsManagementList();
   });
   els.cancelAgentEditorBtn.addEventListener('click', () => els.agentEditorForm.classList.add('hidden'));
-  els.agRoleSelect.addEventListener('change', toggleAgentShopsVisibility);
+  els.agRoleSelect.addEventListener('change', () => toggleAgentShopsVisibility(true));
+  els.agShopScopeSelect?.addEventListener('change', () => toggleAgentShopsVisibility(false));
+
+  // Quick Shop Roster Assignment Modal bindings (Tier 0-2)
+  els.assignShopsCloseX?.addEventListener('click', () => els.assignShopsDialog?.close());
+  els.assignShopsCancelBtn?.addEventListener('click', () => els.assignShopsDialog?.close());
+  els.assignShopsScopeAllBtn?.addEventListener('click', () => setAssignShopsScopeUI('all'));
+  els.assignShopsScopeSelBtn?.addEventListener('click', () => setAssignShopsScopeUI('selected'));
+  els.assignShopsSelectAllBtn?.addEventListener('click', () => {
+    els.assignShopsCheckboxes?.querySelectorAll('input[type="checkbox"]').forEach((cb) => { cb.checked = true; });
+  });
+  els.assignShopsClearBtn?.addEventListener('click', () => {
+    els.assignShopsCheckboxes?.querySelectorAll('input[type="checkbox"]').forEach((cb) => { cb.checked = false; });
+  });
+  els.assignShopsSaveBtn?.addEventListener('click', async () => {
+    const targetId = state.assignShopsTargetId;
+    if (!targetId) return;
+    const channelIds = state.assignShopsScope === 'selected'
+      ? Array.from(els.assignShopsCheckboxes.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value)
+      : [];
+    try {
+      els.assignShopsSaveBtn.disabled = true;
+      await api(`/api/agents/${targetId}/shops`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          shopScope: state.assignShopsScope,
+          channelIds,
+        }),
+      });
+      els.assignShopsDialog?.close();
+      await loadAgentsManagementList();
+      if (targetId === state.currentUser?.id) {
+        await bootstrap();
+        await loadConversations();
+      }
+      showToast(
+        state.assignShopsScope === 'all'
+          ? 'อัปเดตสิทธิ์เป็น "เห็นทุกร้าน" เรียบร้อยแล้ว 🏪'
+          : `บันทึกร้านค้าที่รับผิดชอบ (${channelIds.length} ร้าน) เรียบร้อยแล้ว 🏪`
+      );
+    } catch (err) {
+      showToast(`บันทึกร้านค้าไม่สำเร็จ: ${err.message}`);
+    } finally {
+      els.assignShopsSaveBtn.disabled = false;
+    }
+  });
 
   els.agentEditorForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const checkedChannels = Array.from(els.agShopCheckboxes.querySelectorAll('input[type="checkbox"]:checked')).map(
-      (cb) => cb.value
-    );
+    const shopScope = els.agShopScopeSelect ? els.agShopScopeSelect.value : 'all';
+    const checkedChannels = shopScope === 'selected'
+      ? Array.from(els.agShopCheckboxes.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value)
+      : [];
     const payload = {
       displayName: els.agNameInput.value.trim(),
       email: els.agEmailInput.value.trim(),
       roleId: els.agRoleSelect.disabled ? undefined : els.agRoleSelect.value,
       jobTitle: els.agJobTitleInput ? els.agJobTitleInput.value.trim() : '',
       department: els.agDeptSelect ? els.agDeptSelect.value : '',
+      shopScope: els.agRoleSelect.disabled ? undefined : shopScope,
       channelIds: checkedChannels,
     };
     if (state.currentUser?.is_super_admin) {

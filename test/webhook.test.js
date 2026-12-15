@@ -3447,3 +3447,145 @@ test('30. Failover Health Check (/health/failover): verifies DB + LINE API reach
     await foApp.close();
   }
 });
+
+test('31. Delete Unused User (DELETE /api/agents/:id) & Tier 0-2 Shop Roster Assignment (PATCH /api/agents/:id/shops)', async () => {
+  // Create a Tier 2 supervisor (without can_manage_agents) and a Tier 2 officer (with can_see_all_channels role) + unused user
+  const roles = (await app.inject({ method: 'GET', url: '/api/roles' })).json().roles;
+  const staffRole = roles.find((r) => !r.permissions?.can_manage_agents) || roles[roles.length - 1];
+
+  const supCreate = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'หัวหน้ากะเช้า',
+      email: 'shift_lead@shop.local',
+      password: 'password123',
+      role: 'supervisor',
+      permissions: { can_manage_team_board: true, can_see_all_channels: true, can_manage_agents: false },
+    },
+  });
+  assert.equal(supCreate.status, 201);
+  const supId = supCreate.json().agent.id;
+
+  const officerCreate = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'AP201 - TestOfficer',
+      email: 'ap201@shop.local',
+      password: 'password123',
+      role: 'supervisor',
+      permissions: { can_see_all_channels: true },
+    },
+  });
+  assert.equal(officerCreate.status, 201);
+  const officerId = officerCreate.json().agent.id;
+
+  const unusedCreate = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'AP999 - Unused',
+      email: 'ap999@shop.local',
+      password: 'password123',
+      roleId: staffRole.id,
+    },
+  });
+  assert.equal(unusedCreate.status, 201);
+  const unusedId = unusedCreate.json().agent.id;
+
+  // Clear onboarding flags for test login
+  app.db.prepare('UPDATE agents SET must_change_password = 0, must_setup_2fa = 0 WHERE id IN (?, ?)').run(supId, officerId);
+
+  const supLogin = await app.rawInject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: { 'Content-Type': 'application/json' },
+    body: { email: 'shift_lead@shop.local', password: 'password123' },
+  });
+  const supCookie = (supLogin.headers['set-cookie'] || supLogin.headers['Set-Cookie']).split(';')[0];
+
+  const offLogin = await app.rawInject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: { 'Content-Type': 'application/json' },
+    body: { email: 'ap201@shop.local', password: 'password123' },
+  });
+  const offCookie = (offLogin.headers['set-cookie'] || offLogin.headers['Set-Cookie']).split(';')[0];
+
+  const tonLogin = await app.rawInject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: { 'Content-Type': 'application/json' },
+    body: { email: 'ton@shop.local', password: 'agent1234' },
+  });
+  const tonCookie = (tonLogin.headers['set-cookie'] || tonLogin.headers['Set-Cookie']).split(';')[0];
+
+  // 1. Tier 2 supervisor can view /api/agents (with workspaceChannels) and assign specific shops to AP201 today
+  const t2AgentsRes = await app.rawInject({ method: 'GET', url: '/api/agents', headers: { Cookie: supCookie } });
+  assert.equal(t2AgentsRes.status, 200);
+  assert.ok(Array.isArray(t2AgentsRes.json().workspaceChannels) && t2AgentsRes.json().workspaceChannels.length >= 2);
+
+  const assignRes = await app.rawInject({
+    method: 'PATCH',
+    url: `/api/agents/${officerId}/shops`,
+    headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+    body: { shopScope: 'selected', channelIds: ['ch_line_a1', 'ch_fb_b1'] },
+  });
+  assert.equal(assignRes.status, 200);
+  assert.equal(assignRes.json().agent.permissions.can_see_all_channels, false);
+  assert.deepEqual(assignRes.json().agent.channel_ids.sort(), ['ch_fb_b1', 'ch_line_a1']);
+
+  // Verify AP201 now ONLY sees those 2 assigned shops
+  const offChannelsRes = await app.rawInject({ method: 'GET', url: '/api/channels', headers: { Cookie: offCookie } });
+  assert.equal(offChannelsRes.status, 200);
+  assert.deepEqual(offChannelsRes.json().channels.map((c) => c.id).sort(), ['ch_fb_b1', 'ch_line_a1']);
+
+  // 2. Tier 2 supervisor switches AP201 back to "all shops"
+  const backAllRes = await app.rawInject({
+    method: 'PATCH',
+    url: `/api/agents/${officerId}/shops`,
+    headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+    body: { shopScope: 'all' },
+  });
+  assert.equal(backAllRes.status, 200);
+  assert.equal(backAllRes.json().agent.permissions.can_see_all_channels, true);
+
+  // 3. Tier 3 regular admin is blocked (403) from assigning shops; Tier 2 blocked from restricting Tier 0 Super Admin
+  const t3Assign = await app.rawInject({
+    method: 'PATCH',
+    url: `/api/agents/${officerId}/shops`,
+    headers: { 'Content-Type': 'application/json', Cookie: tonCookie },
+    body: { shopScope: 'selected', channelIds: ['ch_line_a1'] },
+  });
+  assert.equal(t3Assign.status, 403);
+
+  const restrictSuper = await app.rawInject({
+    method: 'PATCH',
+    url: '/api/agents/agent_1/shops',
+    headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+    body: { shopScope: 'selected', channelIds: ['ch_line_a1'] },
+  });
+  assert.equal(restrictSuper.status, 403);
+
+  // 4. Delete unused user: cannot delete self (400), Tier 3 blocked (403), Super Admin deletes unused user cleanly (200)
+  const delSelf = await app.inject({ method: 'DELETE', url: '/api/agents/agent_1' });
+  assert.equal(delSelf.status, 400);
+
+  const t3Del = await app.rawInject({ method: 'DELETE', url: `/api/agents/${unusedId}`, headers: { Cookie: tonCookie } });
+  assert.equal(t3Del.status, 403);
+
+  const delUnused = await app.inject({ method: 'DELETE', url: `/api/agents/${unusedId}` });
+  assert.equal(delUnused.status, 200);
+  assert.equal(delUnused.json().deleted, true);
+
+  const listAfter = (await app.inject({ method: 'GET', url: '/api/agents' })).json().agents;
+  assert.equal(listAfter.some((a) => a.id === unusedId), false);
+
+  // Clean up test accounts
+  await app.inject({ method: 'DELETE', url: `/api/agents/${supId}` });
+  await app.inject({ method: 'DELETE', url: `/api/agents/${officerId}` });
+});

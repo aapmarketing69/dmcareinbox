@@ -582,8 +582,8 @@ export function createRepository(db, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    updateAgent(agentId, { displayName, role, roleId, department, jobTitle, fullName, birthDate, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
-      const existing = db.prepare('SELECT id, workspace_id, role FROM agents WHERE id = ?').get(agentId);
+    updateAgent(agentId, { displayName, role, roleId, department, jobTitle, fullName, birthDate, permissions, shopScope, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+      const existing = db.prepare('SELECT id, workspace_id, role, permissions FROM agents WHERE id = ?').get(agentId);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
         const err = new Error('คุณไม่มีสิทธิ์แก้ไขบัญชีแอดมินนอกองค์กร');
@@ -633,6 +633,13 @@ export function createRepository(db, encryptionKey) {
             JSON.stringify(sanitizePermissions(permissions)),
             agentId
           );
+        } else if ((shopScope === 'all' || shopScope === 'selected') && existing.role !== 'super_admin') {
+          const currentOwnPerms = sanitizePermissions(safeJsonParse(existing.permissions, {}));
+          currentOwnPerms.can_see_all_channels = shopScope === 'all';
+          db.prepare('UPDATE agents SET permissions = ? WHERE id = ?').run(
+            JSON.stringify(currentOwnPerms),
+            agentId
+          );
         }
         if (typeof isActive === 'boolean') {
           db.prepare('UPDATE agents SET is_active = ? WHERE id = ?').run(isActive ? 1 : 0, agentId);
@@ -664,6 +671,26 @@ export function createRepository(db, encryptionKey) {
       }
 
       return this.getAgentById(agentId);
+    },
+
+    deleteAgent(agentId, { workspaceId = null } = {}) {
+      const existing = db.prepare('SELECT id, workspace_id, display_name, email, role FROM agents WHERE id = ?').get(agentId);
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์ลบบัญชีแอดมินนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare('UPDATE conversations SET last_read_by_agent_id = NULL WHERE last_read_by_agent_id = ?').run(agentId);
+        db.prepare('DELETE FROM agents WHERE id = ?').run(agentId);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return { deleted: true, id: existing.id, display_name: existing.display_name, email: existing.email };
     },
 
     updateAgentPassword(agentId, newPassword) {

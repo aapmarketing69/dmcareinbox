@@ -4345,6 +4345,50 @@ dialog.modal-2xl {
   color: #1d4ed8;
 }
 
+.ch-ghost-btn.shops {
+  color: #0f766e;
+  background: #f0fdfa;
+  border-color: #ccfbf1;
+}
+
+.ch-ghost-btn.shops:hover {
+  background: #ccfbf1;
+  color: #115e59;
+  border-color: #99f6e4;
+}
+
+.assign-scope-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.assign-scope-btn {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1.5px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.assign-scope-btn:hover {
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+}
+
+.assign-scope-btn.active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+}
+
 .ch-ghost-btn.danger {
   color: #94a3b8;
   padding: 6px 7px;

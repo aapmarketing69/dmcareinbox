@@ -1146,8 +1146,8 @@ export function createPgRepository(pool, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    async updateAgent(agentId, { displayName, role, roleId, department, jobTitle, fullName, birthDate, permissions, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
-      const existingRes = await pool.query('SELECT id, workspace_id, role FROM agents WHERE id = $1', [agentId]);
+    async updateAgent(agentId, { displayName, role, roleId, department, jobTitle, fullName, birthDate, permissions, shopScope, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+      const existingRes = await pool.query('SELECT id, workspace_id, role, permissions FROM agents WHERE id = $1', [agentId]);
       const existing = existingRes.rows[0];
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
@@ -1197,6 +1197,13 @@ export function createPgRepository(pool, encryptionKey) {
             JSON.stringify(sanitizePermissions(permissions)),
             agentId,
           ]);
+        } else if ((shopScope === 'all' || shopScope === 'selected') && existing.role !== 'super_admin') {
+          const currentOwnPerms = sanitizePermissions(safeJsonParse(existing.permissions, {}));
+          currentOwnPerms.can_see_all_channels = shopScope === 'all';
+          await client.query('UPDATE agents SET permissions = $1 WHERE id = $2', [
+            JSON.stringify(currentOwnPerms),
+            agentId,
+          ]);
         }
         if (typeof isActive === 'boolean') {
           await client.query('UPDATE agents SET is_active = $1 WHERE id = $2', [isActive ? 1 : 0, agentId]);
@@ -1231,6 +1238,30 @@ export function createPgRepository(pool, encryptionKey) {
         client.release();
       }
       return this.getAgentById(agentId);
+    },
+
+    async deleteAgent(agentId, { workspaceId = null } = {}) {
+      const existingRes = await pool.query('SELECT id, workspace_id, display_name, email, role FROM agents WHERE id = $1', [agentId]);
+      const existing = existingRes.rows[0];
+      if (!existing) return null;
+      if (workspaceId && existing.workspace_id !== workspaceId) {
+        const err = new Error('คุณไม่มีสิทธิ์ลบบัญชีแอดมินนอกองค์กร');
+        err.statusCode = 403;
+        throw err;
+      }
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('UPDATE conversations SET last_read_by_agent_id = NULL WHERE last_read_by_agent_id = $1', [agentId]);
+        await client.query('DELETE FROM agents WHERE id = $1', [agentId]);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+      return { deleted: true, id: existing.id, display_name: existing.display_name, email: existing.email };
     },
 
     async updateAgentPassword(agentId, newPassword) {

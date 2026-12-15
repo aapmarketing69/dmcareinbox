@@ -1009,9 +1009,22 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
       // --- Authenticated Team Management Routes ---
       if (method === 'GET' && pathname === '/api/agents') {
-        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและฝ่าย');
-        const list = await repo.listAgents(workspaceId);
-        return sendJson(res, 200, { agents: list.map(redactPersonalInfoForViewer) });
+        if (!hasPerm('can_manage_agents') && getAgentRank(authUser) < 2) {
+          return sendJson(res, 403, { error: 'ต้องมีสิทธิ์จัดการทีมและฝ่าย (Tier 0–2)' });
+        }
+        const [list, allWsChannels] = await Promise.all([
+          repo.listAgents(workspaceId),
+          repo.listChannelsWithStats(null, workspaceId),
+        ]);
+        const workspaceChannels = allWsChannels.map((c) => ({
+          id: c.id,
+          shop_code: c.shop_code,
+          name: c.name,
+          platform: c.platform,
+          theme_color: c.theme_color || null,
+          is_active: c.is_active,
+        }));
+        return sendJson(res, 200, { agents: list.map(redactPersonalInfoForViewer), workspaceChannels });
       }
 
       if (method === 'POST' && pathname === '/api/agents') {
@@ -1034,6 +1047,9 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             return sendJson(res, 403, { error: 'ไม่สามารถสร้างบัญชีที่มีระดับสิทธิ์สูงกว่าคุณ (เจ้าขององค์กร) ได้' });
           }
         }
+        const createPerms = { ...(body.permissions && typeof body.permissions === 'object' ? body.permissions : {}) };
+        if (body.shopScope === 'selected') createPerms.can_see_all_channels = false;
+        else if (body.shopScope === 'all') createPerms.can_see_all_channels = true;
         const created = await repo.createAgent({
           workspaceId,
           displayName: body.displayName,
@@ -1045,7 +1061,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           jobTitle: body.jobTitle || '',
           fullName: authUser.is_super_admin ? (body.fullName || '') : '',
           birthDate: authUser.is_super_admin ? (body.birthDate || '') : '',
-          permissions: body.permissions || {},
+          permissions: createPerms,
           avatarColor: body.avatarColor || '#2563eb',
           channelIds: Array.isArray(body.channelIds) ? body.channelIds : [],
         });
@@ -1099,6 +1115,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             return sendJson(res, 403, { error: 'ไม่สามารถมอบ Role ระดับเจ้าขององค์กรที่สูงกว่าสิทธิ์ของคุณได้' });
           }
         }
+        const shopScope = body.shopScope === 'all' || body.shopScope === 'selected' ? body.shopScope : undefined;
         const updated = await repo.updateAgent(
           agentItemMatch[1],
           {
@@ -1110,6 +1127,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             fullName: authUser.is_super_admin ? body.fullName : undefined,
             birthDate: authUser.is_super_admin ? body.birthDate : undefined,
             permissions: body.permissions,
+            shopScope,
             isActive: body.isActive,
             password: body.password,
             channelIds: body.channelIds,
@@ -1126,6 +1144,13 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             { workspaceId }
           );
         }
+        if (shopScope || Array.isArray(body.channelIds)) {
+          sseHub.broadcast(
+            'agent:shops_updated',
+            { agentId: updated.id, actorName: authUser.display_name },
+            { workspaceId }
+          );
+        }
         const agChanges = [];
         if (body.isActive === false) agChanges.push('ระงับบัญชี');
         else if (body.isActive === true) agChanges.push('เปิดใช้งานบัญชี');
@@ -1133,6 +1158,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         if (body.resetTotp === true) agChanges.push('ปลดล็อก 2FA');
         if (typeof body.password === 'string' && body.password.length > 0) agChanges.push('รีเซ็ตรหัสผ่าน');
         if (body.roleId || body.role) agChanges.push(`เปลี่ยน Role เป็น ${updated.role_name || updated.role}`);
+        if (shopScope === 'all') agChanges.push('กำหนดร้าน: เห็นทุกร้าน');
+        else if (shopScope === 'selected') agChanges.push(`กำหนดร้านเฉพาะ (${(updated.channel_ids || []).length} ร้าน)`);
         if (agChanges.length === 0) agChanges.push('แก้ไขข้อมูล/สิทธิ์');
         await recordAudit({
           category: 'team',
@@ -1142,6 +1169,92 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           summary: `${agChanges.join(', ')} ของ "${updated.display_name}"`,
         });
         return sendJson(res, 200, { agent: redactPersonalInfoForViewer(updated) });
+      }
+
+      // Dedicated quick shop-roster assignment (Tier 0, Tier 1 & Tier 2 — "วันนี้ใครทำร้านไหน")
+      const agentShopsMatch = pathname.match(/^\/api\/agents\/([a-zA-Z0-9_-]+)\/shops$/);
+      if (method === 'PATCH' && agentShopsMatch) {
+        const actorRank = getAgentRank(authUser);
+        if (actorRank < 2 && !hasPerm('can_manage_agents')) {
+          return sendJson(res, 403, { error: 'ต้องมีสิทธิ์ระดับ Tier 0–2 เพื่อกำหนดร้านค้าให้ทีม' });
+        }
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const targetAgent = await repo.getAgentById(agentShopsMatch[1]);
+        if (!targetAgent) return sendJson(res, 404, { error: 'ไม่พบบัญชีแอดมินนี้' });
+        if (targetAgent.workspace_id !== workspaceId) {
+          return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์กำหนดร้านค้าให้บัญชีนอกองค์กร' });
+        }
+        const targetRank = getAgentRank(targetAgent);
+        if (targetAgent.is_super_admin) {
+          return sendJson(res, 403, { error: 'ไม่สามารถจำกัดร้านค้าของบัญชี Tier 0 เจ้าของระบบได้' });
+        }
+        if (targetRank > actorRank) {
+          return sendJson(res, 403, { error: 'ไม่สามารถปรับร้านค้าให้บัญชีที่มีระดับสิทธิ์สูงกว่าคุณได้' });
+        }
+        const shopScope = body.shopScope === 'all' ? 'all' : 'selected';
+        const channelIds = shopScope === 'selected' && Array.isArray(body.channelIds) ? body.channelIds : [];
+        const updated = await repo.updateAgent(
+          agentShopsMatch[1],
+          { shopScope, channelIds },
+          { workspaceId }
+        );
+        if (!updated) return sendJson(res, 404, { error: 'ไม่พบบัญชีแอดมินนี้' });
+        sseHub.broadcast(
+          'agent:shops_updated',
+          { agentId: updated.id, actorName: authUser.display_name },
+          { workspaceId }
+        );
+        const wsChannels = await repo.listChannelsWithStats(null, workspaceId);
+        const chCodeMap = new Map(wsChannels.map((c) => [c.id, `${c.platform === 'line' ? 'LINE' : 'FB'} ${c.shop_code}`]));
+        const shopSummary =
+          shopScope === 'all'
+            ? 'เห็นทุกร้าน'
+            : (updated.channel_ids || []).length === 0
+              ? 'ไม่เปิดร้านใดเลย (0 ร้าน)'
+              : (updated.channel_ids || []).map((cid) => chCodeMap.get(cid) || cid).join(', ');
+        await recordAudit({
+          category: 'team',
+          action: 'agent_shops_updated',
+          targetType: 'agent',
+          targetId: updated.id,
+          summary: `กำหนดร้านค้าให้ "${updated.display_name}": ${shopSummary}`,
+        });
+        return sendJson(res, 200, { agent: redactPersonalInfoForViewer(updated) });
+      }
+
+      if (method === 'DELETE' && agentItemMatch) {
+        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและฝ่าย');
+        const targetAgent = await repo.getAgentById(agentItemMatch[1]);
+        if (!targetAgent) return sendJson(res, 404, { error: 'ไม่พบบัญชีแอดมินนี้' });
+        if (targetAgent.workspace_id !== workspaceId) {
+          return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์ลบบัญชีแอดมินนอกองค์กร' });
+        }
+        if (targetAgent.id === authUser.id) {
+          return sendJson(res, 400, { error: 'ไม่สามารถลบบัญชีของตัวเองได้' });
+        }
+        if (targetAgent.is_super_admin) {
+          return sendJson(res, 403, { error: 'ไม่สามารถลบบัญชีผู้ดูแลสูงสุด (Tier 0 Super Admin) ได้' });
+        }
+        const actorRank = getAgentRank(authUser);
+        const targetRank = getAgentRank(targetAgent);
+        if (targetRank > actorRank) {
+          return sendJson(res, 403, { error: 'ไม่สามารถลบบัญชีที่มีระดับสิทธิ์สูงกว่าคุณได้' });
+        }
+        const deleted = await repo.deleteAgent(targetAgent.id, { workspaceId });
+        if (!deleted) return sendJson(res, 404, { error: 'ไม่พบบัญชีแอดมินนี้' });
+        sseHub.broadcast(
+          'session:revoked',
+          { agentId: targetAgent.id, reason: 'deleted' },
+          { workspaceId }
+        );
+        await recordAudit({
+          category: 'team',
+          action: 'agent_deleted',
+          targetType: 'agent',
+          targetId: targetAgent.id,
+          summary: `ลบบัญชีทีม "${targetAgent.display_name}" (${targetAgent.email}) ออกจากระบบถาวร`,
+        });
+        return sendJson(res, 200, deleted);
       }
 
       // --- Real-time SSE Stream (Workspace Isolated) ---
