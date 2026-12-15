@@ -375,6 +375,272 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
     }
   }
 
+  // --- Server Health Watchdog & Auto-Pause Webhooks (default: 3 min continuous outage) ---
+  const serverStartedAtMs = Date.now();
+  let degradedSinceMs = null;
+  let primaryDownSinceMs = null;
+  let lastWatchdogCheckAt = null;
+  let watchdogBootGapChecked = false;
+  const recentServerIncidents = [];
+
+  function recordServerIncident(entry) {
+    recentServerIncidents.unshift({
+      at: new Date().toISOString(),
+      serverLabel: config.serverLabel,
+      ...entry,
+    });
+    if (recentServerIncidents.length > 20) recentServerIncidents.length = 20;
+  }
+
+  async function probePeerHealthUrl(targetUrl, timeoutMs = 4_000) {
+    if (!targetUrl || !/^https:\/\//i.test(targetUrl)) {
+      return { configured: false, ok: true, skipped: true };
+    }
+    const started = Date.now();
+    try {
+      const resp = await fetchImpl(targetUrl, {
+        method: 'GET',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const latencyMs = Date.now() - started;
+      let body = null;
+      try {
+        body = await resp.json();
+      } catch {
+        // non-JSON response
+      }
+      const ok = resp.status >= 200 && resp.status < 300;
+      return {
+        configured: true,
+        url: targetUrl,
+        ok,
+        statusCode: resp.status,
+        latencyMs,
+        serverLabel: body?.serverLabel || null,
+        error: ok ? null : `HTTP ${resp.status}`,
+      };
+    } catch (err) {
+      return {
+        configured: true,
+        url: targetUrl,
+        ok: false,
+        statusCode: null,
+        latencyMs: Date.now() - started,
+        serverLabel: null,
+        error: String(err?.cause?.code || err?.message || 'Peer unreachable'),
+      };
+    }
+  }
+
+  async function triggerAutoPauseForWorkspace(ws, reason, nowMs) {
+    const chs = await repo.listChannelsWithStats(null, ws.id);
+    const activeCount = chs.filter((c) => c.is_active).length;
+    if (activeCount === 0) return { triggered: false, workspaceId: ws.id, reason: 'no_active_channels' };
+    const paused = await repo.pauseWorkspaceChannels(ws.id, { reason });
+    recordServerIncident({
+      type: 'auto_pause',
+      workspaceId: ws.id,
+      workspaceName: ws.name,
+      pausedCount: paused.pausedCount,
+      reason,
+      at: new Date(nowMs).toISOString(),
+    });
+    try {
+      await repo.createAuditLog({
+        workspaceId: ws.id,
+        actor: { id: null, display_name: 'System Watchdog', role: 'system' },
+        category: 'system',
+        action: 'webhooks_auto_paused',
+        targetType: 'workspace',
+        targetId: ws.id,
+        summary: `พักรับ Webhook อัตโนมัติ ${paused.pausedCount} ร้านค้า: ${reason}`,
+        details: { pausedCount: paused.pausedCount, pausedChannelIds: paused.pausedChannelIds, reason },
+      });
+    } catch {
+      // non-fatal
+    }
+    sseHub.broadcast('channels:updated', { workspaceId: ws.id, reason: 'auto_paused' }, { workspaceId: ws.id });
+    sseHub.broadcast(
+      'server:status_updated',
+      {
+        workspaceId: ws.id,
+        autoPaused: true,
+        pausedCount: paused.pausedCount,
+        pausedAt: paused.pausedAt,
+        reason,
+      },
+      { workspaceId: ws.id }
+    );
+    return { triggered: true, workspaceId: ws.id, pausedCount: paused.pausedCount, reason };
+  }
+
+  async function runWatchdogTick({
+    nowMs = Date.now(),
+    bypassCache = false,
+    forceCheckLine = false,
+    simulatedDbOk = null,
+    simulatedLineOk = null,
+    simulatedPrimaryOk = null,
+  } = {}) {
+    const dbCheck =
+      simulatedDbOk !== null
+        ? { ok: Boolean(simulatedDbOk), latencyMs: 1, error: simulatedDbOk ? null : 'Simulated DB failure' }
+        : await pingDatabaseWithTimeout(3_000);
+
+    const shouldCheckLine = simulatedLineOk !== null || forceCheckLine || config.liveDeliveryEnabled;
+    const lineCheck =
+      simulatedLineOk !== null
+        ? { ok: Boolean(simulatedLineOk), latencyMs: 1, error: simulatedLineOk ? null : 'Simulated LINE API failure' }
+        : shouldCheckLine
+          ? await probeLineApi({ bypassCache })
+          : { ok: true, skipped: true };
+
+    let previousHeartbeats = [];
+    if (dbCheck.ok && typeof repo.listServerHeartbeats === 'function') {
+      try {
+        previousHeartbeats = await repo.listServerHeartbeats();
+      } catch {
+        previousHeartbeats = [];
+      }
+    }
+
+    let primaryCheck = { configured: false, ok: true, skipped: true };
+    if (simulatedPrimaryOk !== null) {
+      primaryCheck = {
+        configured: true,
+        ok: Boolean(simulatedPrimaryOk),
+        error: simulatedPrimaryOk ? null : 'Simulated Primary VPS failure',
+      };
+    } else if (config.primaryHealthUrl) {
+      primaryCheck = await probePeerHealthUrl(config.primaryHealthUrl);
+    } else if (/backup|railway/i.test(config.serverLabel)) {
+      const primaryHb = previousHeartbeats.find(
+        (h) => h.server_label !== config.serverLabel && /primary|vps|sgp/i.test(h.server_label)
+      );
+      if (primaryHb) {
+        const ageMs = nowMs - Date.parse(primaryHb.last_seen_at || '');
+        primaryCheck = {
+          configured: true,
+          ok: Number.isFinite(ageMs) && ageMs < 90_000 && primaryHb.status === 'ok',
+          ageSec: Number.isFinite(ageMs) ? Math.max(0, Math.round(ageMs / 1000)) : null,
+          serverLabel: primaryHb.server_label,
+          error: ageMs >= 90_000 ? `Primary heartbeat stale (${Math.round(ageMs / 1000)}s)` : null,
+        };
+      }
+    }
+
+    const healthy = Boolean(dbCheck.ok && lineCheck.ok);
+    if (!healthy) {
+      if (degradedSinceMs === null) degradedSinceMs = nowMs;
+    } else {
+      degradedSinceMs = null;
+    }
+
+    if (primaryCheck.configured && !primaryCheck.ok) {
+      if (primaryDownSinceMs === null) primaryDownSinceMs = nowMs;
+    } else {
+      primaryDownSinceMs = null;
+    }
+
+    const actions = [];
+    if (dbCheck.ok) {
+      // Check boot-recovery downtime gap before overwriting heartbeat
+      let maxHeartbeatGapMs = 0;
+      if (!watchdogBootGapChecked && previousHeartbeats.length > 0) {
+        const latestMs = Math.max(
+          ...previousHeartbeats.map((h) => Date.parse(h.last_seen_at || '')).filter((t) => Number.isFinite(t))
+        );
+        if (Number.isFinite(latestMs) && nowMs > latestMs) {
+          maxHeartbeatGapMs = nowMs - latestMs;
+        }
+      }
+      watchdogBootGapChecked = true;
+
+      if (typeof repo.upsertServerHeartbeat === 'function') {
+        try {
+          await repo.upsertServerHeartbeat({
+            serverLabel: config.serverLabel,
+            status: healthy ? 'ok' : 'degraded',
+            lastSeenAt: new Date(nowMs).toISOString(),
+            details: {
+              dbEngine,
+              dbOk: dbCheck.ok,
+              lineOk: lineCheck.ok,
+              lineLatencyMs: lineCheck.latencyMs ?? null,
+              uptimeSec: Math.max(0, Math.round((nowMs - serverStartedAtMs) / 1000)),
+              sseClients: sseHub.getClientCount(),
+            },
+          });
+        } catch {
+          // non-fatal
+        }
+      }
+
+      const workspaces = await repo.listWorkspacesWithStats();
+      for (const ws of workspaces) {
+        if (!ws.is_active || !ws.auto_pause_webhooks_enabled) continue;
+        const thresholdMin = Math.max(1, Math.min(30, Number(ws.auto_pause_threshold_min || 3)));
+        const thresholdMs = thresholdMin * 60_000;
+
+        if (maxHeartbeatGapMs >= thresholdMs) {
+          const downMin = Math.max(thresholdMin, Math.round(maxHeartbeatGapMs / 60_000));
+          const act = await triggerAutoPauseForWorkspace(
+            ws,
+            `เซิร์ฟเวอร์ขาดการเชื่อมต่อนาน ~${downMin} นาที (ครบเกณฑ์ ${thresholdMin} นาที) — พักรับ Webhook ทุกร้านอัตโนมัติ`,
+            nowMs
+          );
+          if (act.triggered) actions.push(act);
+          continue;
+        }
+
+        if (degradedSinceMs !== null && nowMs - degradedSinceMs >= thresholdMs) {
+          const detail = !lineCheck.ok ? 'LINE API / การเชื่อมต่อภายนอกขัดข้อง' : 'ระบบฐานข้อมูลขัดข้อง';
+          const act = await triggerAutoPauseForWorkspace(
+            ws,
+            `${detail}ต่อเนื่องครบ ${thresholdMin} นาที — พักรับ Webhook ทุกร้านอัตโนมัติ`,
+            nowMs
+          );
+          if (act.triggered) actions.push(act);
+          continue;
+        }
+
+        if (ws.auto_pause_on_primary_down && primaryDownSinceMs !== null && nowMs - primaryDownSinceMs >= thresholdMs) {
+          const act = await triggerAutoPauseForWorkspace(
+            ws,
+            `เซิร์ฟเวอร์หลัก (Primary) ล่มต่อเนื่องครบ ${thresholdMin} นาที — พักรับ Webhook ทุกร้านอัตโนมัติ`,
+            nowMs
+          );
+          if (act.triggered) actions.push(act);
+        }
+      }
+    }
+
+    lastWatchdogCheckAt = new Date(nowMs).toISOString();
+    return {
+      ok: healthy,
+      checkedAt: lastWatchdogCheckAt,
+      dbCheck,
+      lineCheck,
+      primaryCheck,
+      degradedSince: degradedSinceMs ? new Date(degradedSinceMs).toISOString() : null,
+      primaryDownSince: primaryDownSinceMs ? new Date(primaryDownSinceMs).toISOString() : null,
+      actions,
+    };
+  }
+
+  let watchdogTimer = null;
+  if (dbPath !== ':memory:') {
+    // Run initial heartbeat/recovery check shortly after startup, then every watchdogIntervalMs (default 30s)
+    const bootTimer = setTimeout(() => {
+      runWatchdogTick().catch(() => {});
+    }, 5_000);
+    bootTimer.unref?.();
+    watchdogTimer = setInterval(() => {
+      runWatchdogTick().catch(() => {});
+    }, config.watchdogIntervalMs);
+    watchdogTimer.unref?.();
+  }
+
   const handleRequest = async (req, res) => {
     try {
       const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -1582,6 +1848,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           workspaces,
           sessionExpiresAt: sessionPayload?.exp ? new Date(sessionPayload.exp).toISOString() : null,
           brandName: config.brandName,
+          serverLabel: config.serverLabel,
           isProduction: config.isProduction,
           dbEngine,
           storageProvider: uploadService.storageProvider,
@@ -1610,6 +1877,162 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           soidaoBaseUrl: soidaoService.baseUrl,
           pendingSlipChecks: await repo.countPendingSlipChecks(workspaceId),
         });
+      }
+
+      // --- REST API: Server Status Monitor & Auto-Pause Webhook Controls ---
+      if (method === 'GET' && pathname === '/api/server/status') {
+        const actorRank = getAgentRank(authUser);
+        if (
+          actorRank < 2 &&
+          !hasPerm('can_manage_channels') &&
+          !hasPerm('can_manage_agents') &&
+          !hasPerm('can_view_dashboard')
+        ) {
+          return sendJson(res, 403, { error: 'สิทธิ์เฉพาะหัวหน้าทีมขึ้นไป (Tier 0–2) ที่ดูสถานะเซิร์ฟเวอร์ได้' });
+        }
+        const bypassCache = url.searchParams.get('nocache') === '1';
+        const [dbCheck, lineCheck, primaryNode, backupNode, heartbeats, wsChannels] = await Promise.all([
+          pingDatabaseWithTimeout(3_000),
+          probeLineApi({ bypassCache }),
+          config.primaryHealthUrl ? probePeerHealthUrl(config.primaryHealthUrl) : Promise.resolve({ configured: false, skipped: true }),
+          config.backupHealthUrl ? probePeerHealthUrl(config.backupHealthUrl) : Promise.resolve({ configured: false, skipped: true }),
+          typeof repo.listServerHeartbeats === 'function' ? repo.listServerHeartbeats() : Promise.resolve([]),
+          repo.listChannelsWithStats(null, workspaceId),
+        ]);
+        const wsFresh = await repo.getWorkspaceById(workspaceId);
+        const activeCount = wsChannels.filter((c) => c.is_active).length;
+        const pausedCount = wsChannels.length - activeCount;
+        const nowMs = Date.now();
+        const canControl = actorRank >= 3 || hasPerm('can_manage_channels');
+        return sendJson(res, 200, {
+          checkedAt: new Date(nowMs).toISOString(),
+          canControl,
+          activeServer: {
+            label: config.serverLabel,
+            isBackup: /backup|railway/i.test(config.serverLabel),
+            environment: config.isProduction ? 'production' : 'development',
+            dbEngine,
+            storageProvider: uploadService.storageProvider,
+            uptimeSec: Math.max(0, Math.round((nowMs - serverStartedAtMs) / 1000)),
+            startedAt: new Date(serverStartedAtMs).toISOString(),
+            sseClients: sseHub.getClientCount(),
+            onlineAgents: sseHub.getOnlineAgentIds(workspaceId).length,
+            lastWatchdogCheckAt,
+          },
+          checks: {
+            db: dbCheck,
+            lineApi: lineCheck,
+            primaryNode,
+            backupNode,
+          },
+          heartbeats: heartbeats.map((hb) => {
+            const ageSec = Math.max(0, Math.round((nowMs - Date.parse(hb.last_seen_at || '')) / 1000));
+            return {
+              ...hb,
+              ageSec: Number.isFinite(ageSec) ? ageSec : null,
+              online: Number.isFinite(ageSec) && ageSec < 120 && hb.status === 'ok',
+            };
+          }),
+          channelsSummary: {
+            total: wsChannels.length,
+            active: activeCount,
+            paused: pausedCount,
+          },
+          autoPause: {
+            enabled: Boolean(wsFresh?.auto_pause_webhooks_enabled),
+            thresholdMin: Number(wsFresh?.auto_pause_threshold_min || 3),
+            onPrimaryDown: Boolean(wsFresh?.auto_pause_on_primary_down),
+            pausedAt: wsFresh?.auto_paused_at || null,
+            pausedReason: wsFresh?.auto_paused_reason || '',
+            pausedChannelIds: wsFresh?.auto_paused_channel_ids || [],
+            degradedSince: degradedSinceMs ? new Date(degradedSinceMs).toISOString() : null,
+            degradedSeconds: degradedSinceMs ? Math.max(0, Math.round((nowMs - degradedSinceMs) / 1000)) : 0,
+            primaryDownSince: primaryDownSinceMs ? new Date(primaryDownSinceMs).toISOString() : null,
+            primaryDownSeconds: primaryDownSinceMs ? Math.max(0, Math.round((nowMs - primaryDownSinceMs) / 1000)) : 0,
+          },
+          recentIncidents: recentServerIncidents.filter((inc) => !inc.workspaceId || inc.workspaceId === workspaceId).slice(0, 10),
+        });
+      }
+
+      if (method === 'PATCH' && pathname === '/api/server/auto-pause') {
+        const actorRank = getAgentRank(authUser);
+        if (actorRank < 3 && !hasPerm('can_manage_channels')) {
+          return sendJson(res, 403, { error: 'ต้องมีสิทธิ์ระดับเจ้าขององค์กร (Tier 0–1) หรือสิทธิ์ตั้งค่าร้านค้า' });
+        }
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const updatedWs = await repo.updateWorkspace({
+          id: workspaceId,
+          autoPauseWebhooksEnabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+          autoPauseThresholdMin: body.thresholdMin !== undefined ? Number(body.thresholdMin) : undefined,
+          autoPauseOnPrimaryDown: typeof body.onPrimaryDown === 'boolean' ? body.onPrimaryDown : undefined,
+        });
+        await recordAudit({
+          category: 'system',
+          action: 'auto_pause_config_updated',
+          targetType: 'workspace',
+          targetId: workspaceId,
+          summary: `ตั้งค่า Auto-Pause Webhook: ${updatedWs.auto_pause_webhooks_enabled ? `เปิด (พักอัตโนมัติเมื่อล่ม ${updatedWs.auto_pause_threshold_min} นาที)` : 'ปิด'}${updatedWs.auto_pause_on_primary_down ? ' + รวมกรณี VPS หลักล่ม' : ''}`,
+        });
+        sseHub.broadcast('server:status_updated', { workspaceId, reason: 'config_updated' }, { workspaceId });
+        return sendJson(res, 200, {
+          ok: true,
+          autoPause: {
+            enabled: updatedWs.auto_pause_webhooks_enabled,
+            thresholdMin: updatedWs.auto_pause_threshold_min,
+            onPrimaryDown: updatedWs.auto_pause_on_primary_down,
+          },
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/server/webhooks/pause-all') {
+        const actorRank = getAgentRank(authUser);
+        if (actorRank < 3 && !hasPerm('can_manage_channels')) {
+          return sendJson(res, 403, { error: 'ต้องมีสิทธิ์ระดับเจ้าขององค์กร (Tier 0–1) หรือสิทธิ์ตั้งค่าร้านค้า' });
+        }
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const reason = String(body.reason || '').trim() || `สั่งพัก Webhook ทุกร้านชั่วคราวโดย ${authUser.display_name}`;
+        const result = await repo.pauseWorkspaceChannels(workspaceId, { reason });
+        recordServerIncident({
+          type: 'manual_pause',
+          workspaceId,
+          pausedCount: result.pausedCount,
+          reason,
+        });
+        await recordAudit({
+          category: 'system',
+          action: 'webhooks_paused_all',
+          targetType: 'workspace',
+          targetId: workspaceId,
+          summary: `สั่งพักรับ Webhook ทุกร้านค้า (${result.pausedCount} ร้าน): ${reason}`,
+        });
+        sseHub.broadcast('channels:updated', { workspaceId, reason: 'paused_all' }, { workspaceId });
+        sseHub.broadcast('server:status_updated', { workspaceId, autoPaused: true, ...result }, { workspaceId });
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      if (method === 'POST' && pathname === '/api/server/webhooks/resume-all') {
+        const actorRank = getAgentRank(authUser);
+        if (actorRank < 3 && !hasPerm('can_manage_channels')) {
+          return sendJson(res, 403, { error: 'ต้องมีสิทธิ์ระดับเจ้าขององค์กร (Tier 0–1) หรือสิทธิ์ตั้งค่าร้านค้า' });
+        }
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const result = await repo.resumeWorkspaceChannels(workspaceId, { restoreAll: Boolean(body.restoreAll) });
+        recordServerIncident({
+          type: 'resumed',
+          workspaceId,
+          resumedCount: result.resumedCount,
+          reason: `เปิดรับ Webhook กลับโดย ${authUser.display_name}`,
+        });
+        await recordAudit({
+          category: 'system',
+          action: 'webhooks_resumed_all',
+          targetType: 'workspace',
+          targetId: workspaceId,
+          summary: `เปิดรับ Webhook กลับมาทำงานปกติ (${result.resumedCount} ร้านค้า)`,
+        });
+        sseHub.broadcast('channels:updated', { workspaceId, reason: 'resumed_all' }, { workspaceId });
+        sseHub.broadcast('server:status_updated', { workspaceId, autoPaused: false, ...result }, { workspaceId });
+        return sendJson(res, 200, { ok: true, ...result });
       }
 
       // --- REST API: Slip Verification Queue & BOT MiniQR Duplicate Detection ---
@@ -2758,8 +3181,10 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
     sseHub,
     uploadService,
     config,
+    runWatchdogTick,
     async close() {
       clearInterval(cleanupTimer);
+      if (watchdogTimer) clearInterval(watchdogTimer);
       sseHub.closeAll();
       await database.close();
       if (!server.listening) return;

@@ -61,5 +61,8 @@ export function getConfig() {
     soidaoBridgeSecret: (process.env.SOIDAO_BRIDGE_SECRET || '').trim(),
     // Origin server identifier for Cloudflare Load Balancer / Failover visibility (e.g. "vps-sgp1", "railway-backup")
     serverLabel: (process.env.SERVER_LABEL || process.env.RAILWAY_SERVICE_NAME || 'primary').trim(),
+    primaryHealthUrl: (process.env.PRIMARY_HEALTH_URL || '').trim(),
+    backupHealthUrl: (process.env.BACKUP_HEALTH_URL || '').trim(),
+    watchdogIntervalMs: Math.max(5_000, Number(process.env.WATCHDOG_INTERVAL_MS || 30_000) || 30_000),
   };
 }

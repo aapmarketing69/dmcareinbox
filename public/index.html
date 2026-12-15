@@ -244,6 +244,9 @@
         <button type="button" id="miniSaasBtn" class="mini-rail-btn hidden" title="องค์กร">🏢</button>
         <button type="button" id="miniCampaignsBtn" class="mini-rail-btn" title="กิจกรรม &amp; โค้ด (.xls)">🎁</button>
         <button type="button" id="miniManageChannelsBtn" class="mini-rail-btn hidden" title="ตั้งค่าร้าน">⚙</button>
+        <button type="button" id="miniServerStatusBtn" class="mini-rail-btn hidden" title="สถานะเซิร์ฟเวอร์ &amp; Auto-Pause Webhook">
+          🖥️<span id="miniServerStatusDot" class="mini-badge hidden"></span>
+        </button>
       </div>
 
       <div class="sidebar-nav-scroll">
@@ -329,6 +332,15 @@
               </button>
             </div>
           </div>
+          <button type="button" id="openServerStatusBtn" class="sidebar-menu-item hidden" title="ตรวจสถานะเซิร์ฟเวอร์ VPS / Railway / DB / LINE API และตั้งค่า Auto-Pause Webhook">
+            <span class="menu-item-left">
+              <span class="menu-icon" aria-hidden="true">🖥️</span>
+              <span class="menu-label">สถานะเซิร์ฟเวอร์</span>
+            </span>
+            <span class="menu-item-right">
+              <span id="serverStatusNavPill" class="srv-nav-pill ok">● ปกติ</span>
+            </span>
+          </button>
           <button type="button" id="openSimulatorBtn" class="sidebar-menu-item">
             <span class="menu-item-left">
               <span class="menu-icon" aria-hidden="true">🧪</span>
@@ -2123,6 +2135,109 @@
 
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-close-dialog="slipQueueDialog">ปิดหน้าต่าง (Esc)</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal 17: Server Status Monitor & Auto-Pause Webhooks (3-Minute Outage Protection) -->
+  <dialog id="serverStatusDialog" class="modal modal-xl workspace-page-modal">
+    <div class="modal-body srv-modal-body">
+      <div class="modal-header">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3>🖥️ สถานะเซิร์ฟเวอร์ &amp; ระบบพัก Webhook อัตโนมัติ</h3>
+            <span id="srvActiveNodePill" class="srv-node-pill">กำลังตรวจสอบ...</span>
+          </div>
+          <span class="soidao-subtitle">ตรวจสอบสุขภาพ VPS หลัก · Railway สำรอง · PostgreSQL · LINE API แบบเรียลไทม์ พร้อมระบบพักรับแชทอัตโนมัติเมื่อระบบล่ม</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button type="button" id="srvRefreshBtn" class="btn btn-secondary compact">↻ เช็คสถานะตอนนี้</button>
+          <button type="button" class="icon-btn" data-close-dialog="serverStatusDialog" aria-label="ปิด">&times;</button>
+        </div>
+      </div>
+
+      <div id="srvStatusBanner" class="srv-banner ok">
+        <div class="srv-banner-main">
+          <strong id="srvBannerTitle">กำลังโหลดสถานะเซิร์ฟเวอร์...</strong>
+          <div id="srvBannerSub" class="srv-banner-sub"></div>
+        </div>
+      </div>
+
+      <div id="srvMetricsGrid" class="srv-metrics-grid"></div>
+
+      <div class="srv-two-col">
+        <section class="srv-card">
+          <div class="srv-card-head">
+            <h4>⏱️ เงื่อนไขพัก Webhook อัตโนมัติ (Auto-Pause)</h4>
+            <span id="srvAutoPauseBadge" class="srv-pill ok">เปิดใช้งาน</span>
+          </div>
+          <form id="srvAutoPauseForm" class="srv-form">
+            <label class="srv-toggle-row">
+              <input type="checkbox" id="srvAutoPauseEnabled" checked />
+              <span>
+                <strong>เปิดใช้งานพัก Webhook ทุกร้านอัตโนมัติเมื่อเซิร์ฟเวอร์/LINE ล่ม</strong>
+                <small>ป้องกันแชทช่วงระบบล่มไหลเข้ามากองค้างตอน Tier 1 ไม่ว่างกดปิดเอง</small>
+              </span>
+            </label>
+
+            <div class="srv-threshold-row">
+              <label for="srvThresholdMinInput">ล่มต่อเนื่องเกิน</label>
+              <input type="number" id="srvThresholdMinInput" min="1" max="30" value="3" class="srv-num-input" />
+              <span>นาที ➡️ สั่งพัก Webhook ทุกร้านค้าทันที</span>
+            </div>
+
+            <label class="srv-toggle-row compact">
+              <input type="checkbox" id="srvOnPrimaryDown" />
+              <span>
+                <strong>พักอัตโนมัติด้วยหาก VPS หลักล่มเกินกำหนด</strong>
+                <small>ปกติถ้า Railway สำรองรับช่วงต่ออยู่จะยังแชทต่อได้ แต่ถ้าติ๊กข้อนี้จะพัก Webhook ทันทีเมื่อ VPS หลักล่มครบเวลา</small>
+              </span>
+            </label>
+
+            <div class="srv-info-box">
+              <strong>ครอบคลุม 3 เหตุการณ์อัตโนมัติ:</strong>
+              <ul>
+                <li>LINE API / ระบบส่งแชทขาออกขัดข้องต่อเนื่องครบเวลาที่ตั้งไว้</li>
+                <li>เซิร์ฟเวอร์ดับ/ขาด Heartbeat เกินเวลาที่ตั้งไว้ แล้วบูตกลับขึ้นมา (ล็อกพักอัตโนมัติทันที)</li>
+                <li>กรณีเปิดโหมด VPS หลักล่ม: หากเครื่องสำรองเห็นเครื่องหลักดับเกินกำหนด จะสั่งพักผ่าน DB กลางให้ทันที</li>
+              </ul>
+            </div>
+
+            <div class="srv-form-actions">
+              <span id="srvControlHint" class="srv-muted-hint"></span>
+              <button type="submit" id="srvSaveAutoPauseBtn" class="btn btn-primary compact">💾 บันทึกเงื่อนไข</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="srv-card">
+          <div class="srv-card-head">
+            <h4>🚨 ปุ่มควบคุม Webhook ทุกร้านค้า (ฉุกเฉิน 1 คลิก)</h4>
+            <span id="srvChannelsStatePill" class="srv-pill">0 / 0 ร้าน</span>
+          </div>
+          <p class="srv-desc">
+            ระบบจะจดจำรายชื่อร้านที่เปิดใช้งานอยู่ก่อนกดพัก เพื่อเวลาเปิดกลับจะเปิดเฉพาะร้านที่เคยเปิดไว้ (ไม่เผลอไปเปิดร้านที่ตั้งใจปิดถาวร)
+          </p>
+          <div id="srvEmergencyActions" class="srv-emergency-actions">
+            <button type="button" id="srvPauseAllBtn" class="btn srv-btn-danger">⏸️ พัก Webhook ทุกร้านค้าทันที</button>
+            <button type="button" id="srvResumeAllBtn" class="btn srv-btn-success">▶️ เปิดรับ Webhook กลับตามเดิม</button>
+          </div>
+
+          <div class="srv-sub-section">
+            <h5>🌐 เซิร์ฟเวอร์ที่เชื่อมต่อฐานข้อมูลกลาง (Heartbeat)</h5>
+            <div id="srvHeartbeatsList" class="srv-hb-list"></div>
+          </div>
+
+          <div class="srv-sub-section">
+            <h5>📜 ประวัติเหตุการณ์เซิร์ฟเวอร์ล่าสุด</h5>
+            <div id="srvIncidentsList" class="srv-incidents-list"></div>
+          </div>
+        </section>
+      </div>
+
+      <div class="modal-footer">
+        <span id="srvLastCheckedText" class="srv-muted-hint" style="margin-right:auto;"></span>
+        <button type="button" class="btn btn-secondary" data-close-dialog="serverStatusDialog">ปิดหน้าต่าง (Esc)</button>
       </div>
     </div>
   </dialog>

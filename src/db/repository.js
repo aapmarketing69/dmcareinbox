@@ -204,6 +204,9 @@ export function createRepository(db, encryptionKey) {
       require2faOnboarding,
       bundleEnterEnabled,
       bundleDelaySec,
+      autoPauseWebhooksEnabled,
+      autoPauseThresholdMin,
+      autoPauseOnPrimaryDown,
       ownerName,
       ownerEmail,
       isActive,
@@ -242,6 +245,16 @@ export function createRepository(db, encryptionKey) {
       if (bundleDelaySec !== undefined && bundleDelaySec !== null && Number.isFinite(Number(bundleDelaySec))) {
         const clampedSec = Math.max(0, Math.min(30, Math.round(Number(bundleDelaySec))));
         db.prepare('UPDATE workspaces SET bundle_delay_sec = ? WHERE id = ?').run(clampedSec, id);
+      }
+      if (typeof autoPauseWebhooksEnabled === 'boolean') {
+        db.prepare('UPDATE workspaces SET auto_pause_webhooks_enabled = ? WHERE id = ?').run(autoPauseWebhooksEnabled ? 1 : 0, id);
+      }
+      if (autoPauseThresholdMin !== undefined && autoPauseThresholdMin !== null && Number.isFinite(Number(autoPauseThresholdMin))) {
+        const clampedMin = Math.max(1, Math.min(30, Math.round(Number(autoPauseThresholdMin))));
+        db.prepare('UPDATE workspaces SET auto_pause_threshold_min = ? WHERE id = ?').run(clampedMin, id);
+      }
+      if (typeof autoPauseOnPrimaryDown === 'boolean') {
+        db.prepare('UPDATE workspaces SET auto_pause_on_primary_down = ? WHERE id = ?').run(autoPauseOnPrimaryDown ? 1 : 0, id);
       }
       if (typeof isActive === 'boolean') {
         if (id === 'ws_default' && !isActive) {
@@ -3062,6 +3075,90 @@ export function createRepository(db, encryptionKey) {
       if (!existing || existing.workspace_id !== workspaceId) return null;
       db.prepare('DELETE FROM slip_checks WHERE id = ? AND workspace_id = ?').run(id, workspaceId);
       return { deleted: true, id };
+    },
+
+    upsertServerHeartbeat({ serverLabel, status = 'ok', lastSeenAt = new Date().toISOString(), details = {} }) {
+      const label = String(serverLabel || 'primary').trim().slice(0, 80);
+      db.prepare(`
+        INSERT INTO server_heartbeats (server_label, status, last_seen_at, details)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(server_label) DO UPDATE SET
+          status = excluded.status,
+          last_seen_at = excluded.last_seen_at,
+          details = excluded.details
+      `).run(label, String(status || 'ok').slice(0, 32), lastSeenAt, JSON.stringify(details || {}));
+      return { server_label: label, status, last_seen_at: lastSeenAt, details };
+    },
+
+    listServerHeartbeats() {
+      const rows = db.prepare('SELECT server_label, status, last_seen_at, details FROM server_heartbeats ORDER BY last_seen_at DESC').all();
+      return rows.map((r) => ({
+        server_label: r.server_label,
+        status: r.status,
+        last_seen_at: r.last_seen_at,
+        details: safeJsonParse(r.details, {}),
+      }));
+    },
+
+    pauseWorkspaceChannels(workspaceId = 'ws_default', { reason = '' } = {}) {
+      const ws = this.getWorkspaceById(workspaceId);
+      if (!ws) return null;
+      const activeRows = db.prepare('SELECT id FROM channels WHERE workspace_id = ? AND is_active = 1').all(workspaceId);
+      const activeIds = activeRows.map((r) => r.id);
+      const prevSaved = Array.isArray(ws.auto_paused_channel_ids) ? ws.auto_paused_channel_ids : [];
+      const mergedIds = Array.from(new Set([...prevSaved, ...activeIds]));
+      const nowIso = new Date().toISOString();
+      db.exec('BEGIN');
+      try {
+        if (activeIds.length > 0) {
+          db.prepare('UPDATE channels SET is_active = 0 WHERE workspace_id = ? AND is_active = 1').run(workspaceId);
+        }
+        db.prepare(`
+          UPDATE workspaces
+          SET auto_paused_at = ?, auto_paused_reason = ?, auto_paused_channel_ids = ?
+          WHERE id = ?
+        `).run(nowIso, String(reason || '').trim().slice(0, 300), JSON.stringify(mergedIds), workspaceId);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return {
+        pausedCount: activeIds.length,
+        pausedChannelIds: mergedIds,
+        pausedAt: nowIso,
+        reason: String(reason || '').trim().slice(0, 300),
+      };
+    },
+
+    resumeWorkspaceChannels(workspaceId = 'ws_default', { restoreAll = false } = {}) {
+      const ws = this.getWorkspaceById(workspaceId);
+      if (!ws) return null;
+      const savedIds = Array.isArray(ws.auto_paused_channel_ids) ? ws.auto_paused_channel_ids : [];
+      let resumedCount = 0;
+      db.exec('BEGIN');
+      try {
+        if (!restoreAll && savedIds.length > 0) {
+          const stmt = db.prepare('UPDATE channels SET is_active = 1 WHERE workspace_id = ? AND id = ? AND is_active = 0');
+          for (const cid of savedIds) {
+            const info = stmt.run(workspaceId, cid);
+            resumedCount += Number(info.changes || 0);
+          }
+        } else {
+          const info = db.prepare('UPDATE channels SET is_active = 1 WHERE workspace_id = ? AND is_active = 0').run(workspaceId);
+          resumedCount = Number(info.changes || 0);
+        }
+        db.prepare(`
+          UPDATE workspaces
+          SET auto_paused_at = NULL, auto_paused_reason = '', auto_paused_channel_ids = '[]'
+          WHERE id = ?
+        `).run(workspaceId);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return { resumedCount, restoredFromSaved: !restoreAll && savedIds.length > 0 };
     },
 
     ping() {

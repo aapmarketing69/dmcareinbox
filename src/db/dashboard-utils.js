@@ -255,6 +255,23 @@ export function normalizeWorkspace(row) {
     require_2fa_onboarding: row.require_2fa_onboarding === undefined || row.require_2fa_onboarding === null ? true : Boolean(row.require_2fa_onboarding),
     bundle_enter_enabled: Boolean(row.bundle_enter_enabled),
     bundle_delay_sec: Math.max(0, Math.min(30, Number(row.bundle_delay_sec || 0) || 0)),
+    auto_pause_webhooks_enabled:
+      row.auto_pause_webhooks_enabled === undefined || row.auto_pause_webhooks_enabled === null
+        ? true
+        : Boolean(row.auto_pause_webhooks_enabled),
+    auto_pause_threshold_min: Math.max(1, Math.min(30, Number(row.auto_pause_threshold_min ?? 3) || 3)),
+    auto_pause_on_primary_down: Boolean(row.auto_pause_on_primary_down),
+    auto_paused_at: row.auto_paused_at || null,
+    auto_paused_reason: row.auto_paused_reason || '',
+    auto_paused_channel_ids: (() => {
+      if (Array.isArray(row.auto_paused_channel_ids)) return row.auto_paused_channel_ids;
+      try {
+        const parsed = JSON.parse(row.auto_paused_channel_ids || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    })(),
     is_active: isActive,
     is_expired: isExpired,
     expires_at: expiresAt,

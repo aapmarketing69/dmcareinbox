@@ -20,6 +20,12 @@ CREATE TABLE IF NOT EXISTS workspaces (
   require_2fa_onboarding INTEGER NOT NULL DEFAULT 1,
   bundle_enter_enabled INTEGER NOT NULL DEFAULT 0,
   bundle_delay_sec INTEGER NOT NULL DEFAULT 0,
+  auto_pause_webhooks_enabled INTEGER NOT NULL DEFAULT 1,
+  auto_pause_threshold_min INTEGER NOT NULL DEFAULT 3,
+  auto_pause_on_primary_down INTEGER NOT NULL DEFAULT 0,
+  auto_paused_at TEXT,
+  auto_paused_reason TEXT NOT NULL DEFAULT '',
+  auto_paused_channel_ids TEXT NOT NULL DEFAULT '[]',
   is_active INTEGER NOT NULL DEFAULT 1,
   expires_at TEXT,
   contact_notes TEXT NOT NULL DEFAULT '',
@@ -344,6 +350,13 @@ CREATE TABLE IF NOT EXISTS slip_checks (
 CREATE INDEX IF NOT EXISTS idx_slip_checks_ws ON slip_checks(workspace_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_slip_checks_ref ON slip_checks(workspace_id, bank_code, trans_ref);
 CREATE INDEX IF NOT EXISTS idx_slip_checks_sha ON slip_checks(workspace_id, image_sha256);
+
+CREATE TABLE IF NOT EXISTS server_heartbeats (
+  server_label TEXT PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'ok',
+  last_seen_at TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '{}'
+);
 `;
 
 export function initDb(customDbPath, customEncryptionKey, options = {}) {
@@ -397,6 +410,24 @@ function ensureWorkspaceSchemaAndSeed(db) {
   }
   if (!wsCols.includes('bundle_delay_sec')) {
     db.exec('ALTER TABLE workspaces ADD COLUMN bundle_delay_sec INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!wsCols.includes('auto_pause_webhooks_enabled')) {
+    db.exec('ALTER TABLE workspaces ADD COLUMN auto_pause_webhooks_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!wsCols.includes('auto_pause_threshold_min')) {
+    db.exec('ALTER TABLE workspaces ADD COLUMN auto_pause_threshold_min INTEGER NOT NULL DEFAULT 3');
+  }
+  if (!wsCols.includes('auto_pause_on_primary_down')) {
+    db.exec('ALTER TABLE workspaces ADD COLUMN auto_pause_on_primary_down INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!wsCols.includes('auto_paused_at')) {
+    db.exec('ALTER TABLE workspaces ADD COLUMN auto_paused_at TEXT');
+  }
+  if (!wsCols.includes('auto_paused_reason')) {
+    db.exec("ALTER TABLE workspaces ADD COLUMN auto_paused_reason TEXT NOT NULL DEFAULT ''");
+  }
+  if (!wsCols.includes('auto_paused_channel_ids')) {
+    db.exec("ALTER TABLE workspaces ADD COLUMN auto_paused_channel_ids TEXT NOT NULL DEFAULT '[]'");
   }
 
   db.prepare(`

@@ -191,6 +191,30 @@ const els = {
   miniSaasBtn: document.getElementById('miniSaasBtn'),
   miniCampaignsBtn: document.getElementById('miniCampaignsBtn'),
   miniManageChannelsBtn: document.getElementById('miniManageChannelsBtn'),
+  miniServerStatusBtn: document.getElementById('miniServerStatusBtn'),
+  miniServerStatusDot: document.getElementById('miniServerStatusDot'),
+  openServerStatusBtn: document.getElementById('openServerStatusBtn'),
+  serverStatusNavPill: document.getElementById('serverStatusNavPill'),
+  serverStatusDialog: document.getElementById('serverStatusDialog'),
+  srvActiveNodePill: document.getElementById('srvActiveNodePill'),
+  srvRefreshBtn: document.getElementById('srvRefreshBtn'),
+  srvStatusBanner: document.getElementById('srvStatusBanner'),
+  srvBannerTitle: document.getElementById('srvBannerTitle'),
+  srvBannerSub: document.getElementById('srvBannerSub'),
+  srvMetricsGrid: document.getElementById('srvMetricsGrid'),
+  srvAutoPauseBadge: document.getElementById('srvAutoPauseBadge'),
+  srvAutoPauseForm: document.getElementById('srvAutoPauseForm'),
+  srvAutoPauseEnabled: document.getElementById('srvAutoPauseEnabled'),
+  srvThresholdMinInput: document.getElementById('srvThresholdMinInput'),
+  srvOnPrimaryDown: document.getElementById('srvOnPrimaryDown'),
+  srvControlHint: document.getElementById('srvControlHint'),
+  srvSaveAutoPauseBtn: document.getElementById('srvSaveAutoPauseBtn'),
+  srvChannelsStatePill: document.getElementById('srvChannelsStatePill'),
+  srvPauseAllBtn: document.getElementById('srvPauseAllBtn'),
+  srvResumeAllBtn: document.getElementById('srvResumeAllBtn'),
+  srvHeartbeatsList: document.getElementById('srvHeartbeatsList'),
+  srvIncidentsList: document.getElementById('srvIncidentsList'),
+  srvLastCheckedText: document.getElementById('srvLastCheckedText'),
   lineChannelList: document.getElementById('lineChannelList'),
   fbChannelList: document.getElementById('fbChannelList'),
   userAvatarBadge: document.getElementById('userAvatarBadge'),
@@ -2133,6 +2157,7 @@ function getWorkspacePagePairs() {
     { dialog: els.saasAdminDialog, btn: els.openSaasAdminBtn, mini: els.miniSaasBtn },
     { dialog: els.campaignsDialog, btn: els.openCampaignsBtn, mini: els.miniCampaignsBtn },
     { dialog: els.manageChannelsDialog, btn: els.openManageChannelsBtn, mini: els.miniManageChannelsBtn },
+    { dialog: els.serverStatusDialog, btn: els.openServerStatusBtn, mini: els.miniServerStatusBtn },
   ];
 }
 
@@ -2231,6 +2256,9 @@ function renderCurrentUserCard() {
   if (els.chatSoidaoBtn) els.chatSoidaoBtn.classList.toggle('hidden', !canSoidao);
   if (els.miniDashboardBtn) els.miniDashboardBtn.classList.toggle('hidden', !canDash);
   const canOpenTeamMenu = canAg || getClientAgentRank(u) >= 2;
+  const canViewServerStatus = getClientAgentRank(u) >= 2 || canCh || canAg || canDash;
+  if (els.openServerStatusBtn) els.openServerStatusBtn.classList.toggle('hidden', !canViewServerStatus);
+  if (els.miniServerStatusBtn) els.miniServerStatusBtn.classList.toggle('hidden', !canViewServerStatus);
   if (els.miniAgentsBtn) els.miniAgentsBtn.classList.toggle('hidden', !canOpenTeamMenu);
   if (els.miniSaasBtn) els.miniSaasBtn.classList.toggle('hidden', !isSuper);
   if (els.miniManageChannelsBtn) els.miniManageChannelsBtn.classList.toggle('hidden', !canCh);
@@ -4649,6 +4677,246 @@ async function openAuditLogViewer() {
   await loadAuditLogs();
 }
 
+// -----------------------------------------------------------------------------
+// Server Status Monitor & Auto-Pause Webhooks UI
+// -----------------------------------------------------------------------------
+function formatUptimeShort(sec) {
+  const s = Math.max(0, Number(sec || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d} วัน ${h} ชม.`;
+  if (h > 0) return `${h} ชม. ${m} นาที`;
+  return `${m} นาที`;
+}
+
+function updateServerStatusNavIndicator(statusData = null) {
+  const pill = els.serverStatusNavPill;
+  const dot = els.miniServerStatusDot;
+  const ws = state.workspace;
+  const isPausedAll = statusData
+    ? Boolean(statusData.autoPause?.pausedAt || (statusData.channelsSummary?.total > 0 && statusData.channelsSummary?.active === 0))
+    : Boolean(ws?.auto_paused_at);
+  const isDegraded = statusData
+    ? Boolean(!statusData.checks?.db?.ok || !statusData.checks?.lineApi?.ok)
+    : false;
+  const isBackup = statusData
+    ? Boolean(statusData.activeServer?.isBackup)
+    : /backup|railway/i.test(state.serverLabel || '');
+
+  let mode = 'ok';
+  let text = '● ปกติ';
+  if (isPausedAll) {
+    mode = 'danger';
+    text = '⏸ พักอยู่';
+  } else if (isDegraded) {
+    mode = 'danger';
+    text = '● ขัดข้อง';
+  } else if (isBackup) {
+    mode = 'warn';
+    text = '⚡ สำรอง';
+  }
+
+  if (pill) {
+    pill.className = `srv-nav-pill ${mode}`;
+    pill.textContent = text;
+  }
+  if (dot) {
+    dot.classList.toggle('hidden', mode === 'ok');
+    dot.textContent = mode === 'danger' ? '!' : '⚡';
+  }
+}
+
+function renderServerStatus(data) {
+  if (!data) return;
+  state.serverStatus = data;
+  updateServerStatusNavIndicator(data);
+
+  const srv = data.activeServer || {};
+  const checks = data.checks || {};
+  const ap = data.autoPause || {};
+  const chSum = data.channelsSummary || { total: 0, active: 0, paused: 0 };
+
+  if (els.srvActiveNodePill) {
+    els.srvActiveNodePill.textContent = srv.isBackup
+      ? `⚡ Active: ${srv.label} (เครื่องสำรอง)`
+      : `🟢 Active: ${srv.label} (เครื่องหลัก)`;
+    els.srvActiveNodePill.className = `srv-pill ${srv.isBackup ? 'warn' : 'ok'}`;
+  }
+
+  const isAllPaused = Boolean(ap.pausedAt || (chSum.total > 0 && chSum.active === 0));
+  const isDegraded = !checks.db?.ok || !checks.lineApi?.ok;
+  if (els.srvStatusBanner && els.srvBannerTitle && els.srvBannerSub) {
+    if (isAllPaused) {
+      els.srvStatusBanner.className = 'srv-banner danger';
+      els.srvBannerTitle.textContent = '⏸️ Webhook ทุกร้านค้าถูกพักรับแชทอยู่ชั่วคราว';
+      const ts = ap.pausedAt ? new Date(ap.pausedAt).toLocaleString('th-TH') : '';
+      els.srvBannerSub.textContent = `${ap.pausedReason || 'ถูกสั่งพัก Webhook ทุกร้านค้า'}${ts ? ` · เมื่อ ${ts}` : ''}`;
+    } else if (isDegraded) {
+      els.srvStatusBanner.className = 'srv-banner danger';
+      els.srvBannerTitle.textContent = `🚨 ตรวจพบระบบขัดข้อง (ต่อเนื่องแล้ว ${ap.degradedSeconds || 0} วินาที)`;
+      els.srvBannerSub.textContent = ap.enabled
+        ? `หากขัดข้องต่อเนื่องครบ ${ap.thresholdMin} นาที ระบบจะสั่งพัก Webhook ทุกร้านค้าให้อัตโนมัติ`
+        : 'คำเตือน: ระบบ Auto-Pause ถูกปิดอยู่';
+    } else if (srv.isBackup) {
+      els.srvStatusBanner.className = 'srv-banner warn';
+      els.srvBannerTitle.textContent = `⚡ กำลังทำงานบนเซิร์ฟเวอร์สำรอง (${srv.label})`;
+      els.srvBannerSub.textContent = 'Cloudflare Load Balancer สลับทราฟฟิกมาที่เครื่องสำรองอัตโนมัติ แชทยังรับ-ส่งได้ตามปกติ';
+    } else {
+      els.srvStatusBanner.className = 'srv-banner ok';
+      els.srvBannerTitle.textContent = '✅ เซิร์ฟเวอร์และ LINE API ทำงานปกติ 100%';
+      els.srvBannerSub.textContent = ap.enabled
+        ? `ระบบเฝ้าระวัง Auto-Pause เปิดอยู่ (พัก Webhook อัตโนมัติหากล่มเกิน ${ap.thresholdMin} นาที)`
+        : 'ระบบ Auto-Pause ถูกปิดอยู่';
+    }
+  }
+
+  if (els.srvMetricsGrid) {
+    const cards = [
+      {
+        tone: srv.isBackup ? 'warn' : 'ok',
+        label: 'เซิร์ฟเวอร์ที่ทำงานอยู่',
+        val: srv.label || 'primary',
+        sub: `Uptime ${formatUptimeShort(srv.uptimeSec)} · ออนไลน์ ${srv.onlineAgents || 0} คน`,
+      },
+      {
+        tone: checks.db?.ok ? 'ok' : 'danger',
+        label: `ฐานข้อมูล (${String(srv.dbEngine || 'sqlite').toUpperCase()})`,
+        val: checks.db?.ok ? '🟢 เชื่อมต่อปกติ' : '🔴 ขัดข้อง',
+        sub: checks.db?.ok ? `ความหน่วง ${checks.db.latencyMs ?? 0} ms` : (checks.db?.error || 'DB Error'),
+      },
+      {
+        tone: checks.lineApi?.ok ? 'ok' : 'danger',
+        label: 'LINE Messaging API',
+        val: checks.lineApi?.ok ? '🟢 ตอบสนองปกติ' : '🔴 ติดต่อไม่ได้',
+        sub: checks.lineApi?.ok
+          ? `Ping ${checks.lineApi.latencyMs ?? 0} ms${checks.lineApi.cached ? ' (cache)' : ''}`
+          : (checks.lineApi?.error || 'LINE API Error'),
+      },
+      {
+        tone: chSum.total > 0 && chSum.active === 0 ? 'danger' : chSum.paused > 0 ? 'warn' : 'ok',
+        label: 'สถานะรับ Webhook ร้านค้า',
+        val: `${chSum.active} / ${chSum.total} ร้านเปิดรับอยู่`,
+        sub: chSum.paused > 0 ? `พักอยู่ ${chSum.paused} ร้าน` : 'เปิดรับแชทครบทุกร้าน',
+      },
+    ];
+    const nodes = cards.map((c) => {
+      const el = document.createElement('div');
+      el.className = `srv-metric-card ${c.tone}`;
+      const lb = document.createElement('div');
+      lb.className = 'srv-metric-label';
+      lb.textContent = c.label;
+      const v = document.createElement('div');
+      v.className = 'srv-metric-val';
+      v.textContent = c.val;
+      const s = document.createElement('div');
+      s.className = 'srv-metric-sub';
+      s.textContent = c.sub;
+      el.append(lb, v, s);
+      return el;
+    });
+    els.srvMetricsGrid.replaceChildren(...nodes);
+  }
+
+  if (els.srvAutoPauseEnabled) els.srvAutoPauseEnabled.checked = Boolean(ap.enabled);
+  if (els.srvThresholdMinInput) els.srvThresholdMinInput.value = String(ap.thresholdMin || 3);
+  if (els.srvOnPrimaryDown) els.srvOnPrimaryDown.checked = Boolean(ap.onPrimaryDown);
+  if (els.srvAutoPauseBadge) {
+    els.srvAutoPauseBadge.textContent = ap.enabled ? `เปิด (${ap.thresholdMin || 3} นาที)` : 'ปิดอยู่';
+    els.srvAutoPauseBadge.className = `srv-pill ${ap.enabled ? 'ok' : 'muted'}`;
+  }
+
+  const canControl = Boolean(data.canControl);
+  if (els.srvAutoPauseEnabled) els.srvAutoPauseEnabled.disabled = !canControl;
+  if (els.srvThresholdMinInput) els.srvThresholdMinInput.disabled = !canControl;
+  if (els.srvOnPrimaryDown) els.srvOnPrimaryDown.disabled = !canControl;
+  if (els.srvSaveAutoPauseBtn) els.srvSaveAutoPauseBtn.disabled = !canControl;
+  if (els.srvPauseAllBtn) els.srvPauseAllBtn.disabled = !canControl || chSum.active === 0;
+  if (els.srvResumeAllBtn) {
+    const savedLen = Array.isArray(ap.pausedChannelIds) ? ap.pausedChannelIds.length : 0;
+    els.srvResumeAllBtn.disabled = !canControl || chSum.paused === 0;
+    els.srvResumeAllBtn.textContent = savedLen > 0
+      ? `▶️ เปิดรับ Webhook กลับ (${savedLen} ร้านที่พักไว้)`
+      : '▶️ เปิดรับ Webhook ทุกร้านค้ากลับ';
+  }
+  if (els.srvControlHint) {
+    els.srvControlHint.textContent = canControl
+      ? 'Tier 0–1 (เจ้าขององค์กร) สามารถปรับเงื่อนไขและสั่งพัก/เปิดได้ทันที'
+      : 'โหมดดูอย่างเดียว (เฉพาะเจ้าขององค์กร Tier 0–1 ที่ปรับตั้งค่าได้)';
+  }
+  if (els.srvChannelsStatePill) {
+    els.srvChannelsStatePill.textContent = `เปิด ${chSum.active} / พัก ${chSum.paused}`;
+    els.srvChannelsStatePill.className = `srv-pill ${chSum.active === 0 && chSum.total > 0 ? 'danger' : chSum.paused > 0 ? 'warn' : 'ok'}`;
+  }
+
+  if (els.srvHeartbeatsList) {
+    const hbs = Array.isArray(data.heartbeats) ? data.heartbeats : [];
+    if (hbs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'srv-muted-hint';
+      empty.textContent = 'ยังไม่มีประวัติ Heartbeat (ระบบจะบันทึกอัตโนมัติทุก 30 วินาที)';
+      els.srvHeartbeatsList.replaceChildren(empty);
+    } else {
+      const rows = hbs.map((hb) => {
+        const row = document.createElement('div');
+        row.className = 'srv-hb-row';
+        const left = document.createElement('div');
+        const strong = document.createElement('strong');
+        strong.textContent = hb.server_label;
+        const meta = document.createElement('span');
+        meta.className = 'srv-muted-hint';
+        meta.style.marginLeft = '6px';
+        meta.textContent = hb.ageSec !== null ? `อัปเดตเมื่อ ${hb.ageSec} วิที่แล้ว` : '';
+        left.append(strong, meta);
+        const badge = document.createElement('span');
+        badge.className = `srv-pill ${hb.online ? 'ok' : 'danger'}`;
+        badge.textContent = hb.online ? '● ออนไลน์' : '● ขาดการติดต่อ';
+        row.append(left, badge);
+        return row;
+      });
+      els.srvHeartbeatsList.replaceChildren(...rows);
+    }
+  }
+
+  if (els.srvIncidentsList) {
+    const incs = Array.isArray(data.recentIncidents) ? data.recentIncidents : [];
+    if (incs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'srv-muted-hint';
+      empty.textContent = 'ยังไม่มีเหตุการณ์เซิร์ฟเวอร์ล่มหรือการสั่งพัก Webhook ในรอบการทำงานนี้';
+      els.srvIncidentsList.replaceChildren(empty);
+    } else {
+      const rows = incs.map((inc) => {
+        const row = document.createElement('div');
+        row.className = 'srv-incident-row';
+        const icon = inc.type === 'auto_pause' ? '🚨' : inc.type === 'manual_pause' ? '⏸️' : '✅';
+        const timeStr = inc.at ? new Date(inc.at).toLocaleString('th-TH') : '';
+        row.textContent = `${icon} [${timeStr}] ${inc.reason || inc.type}`;
+        return row;
+      });
+      els.srvIncidentsList.replaceChildren(...rows);
+    }
+  }
+
+  if (els.srvLastCheckedText) {
+    els.srvLastCheckedText.textContent = `เช็คล่าสุด: ${new Date(data.checkedAt || Date.now()).toLocaleTimeString('th-TH')}`;
+  }
+}
+
+async function loadServerStatus({ nocache = false } = {}) {
+  try {
+    const data = await api(`/api/server/status${nocache ? '?nocache=1' : ''}`);
+    renderServerStatus(data);
+  } catch (err) {
+    showToast(`โหลดสถานะเซิร์ฟเวอร์ไม่สำเร็จ: ${err.message}`);
+  }
+}
+
+async function openServerStatusPage() {
+  openWorkspacePage(els.serverStatusDialog, els.openServerStatusBtn);
+  await loadServerStatus({ nocache: true });
+}
+
 function renderConversations() {
   if (state.conversations.length === 0) {
     const empty = document.createElement('div');
@@ -5670,6 +5938,33 @@ function connectSse() {
       if (els.manageChannelsDialog.open) {
         renderManageChannelsList();
       }
+    } else if (payload.reason === 'auto_paused' || payload.reason === 'paused_all' || payload.reason === 'resumed_all') {
+      api('/api/channels')
+        .then((d) => {
+          state.channels = filterChannelsForCurrentUser(d.channels || []);
+          renderChannels();
+          if (els.manageChannelsDialog?.open) renderManageChannelsList();
+        })
+        .catch(() => {});
+    }
+  });
+
+  es.addEventListener('server:status_updated', (event) => {
+    const payload = JSON.parse(event.data || '{}');
+    if (state.workspace) {
+      if (payload.autoPaused === true) {
+        state.workspace.auto_paused_at = payload.pausedAt || new Date().toISOString();
+        state.workspace.auto_paused_reason = payload.reason || '';
+        showToast(`🚨 พักรับ Webhook ทุกร้านค้าแล้ว: ${payload.reason || ''}`);
+      } else if (payload.autoPaused === false) {
+        state.workspace.auto_paused_at = null;
+        state.workspace.auto_paused_reason = '';
+        showToast('✅ เปิดรับ Webhook ร้านค้ากลับมาทำงานปกติแล้ว');
+      }
+    }
+    updateServerStatusNavIndicator();
+    if (els.serverStatusDialog?.open) {
+      loadServerStatus({ nocache: false });
     }
   });
 
@@ -7687,6 +7982,7 @@ function bindEvents() {
   if (els.miniSaasBtn) els.miniSaasBtn.addEventListener('click', () => els.openSaasAdminBtn.click());
   if (els.miniCampaignsBtn) els.miniCampaignsBtn.addEventListener('click', () => els.openCampaignsBtn.click());
   if (els.miniManageChannelsBtn) els.miniManageChannelsBtn.addEventListener('click', () => els.openManageChannelsBtn.click());
+  if (els.miniServerStatusBtn) els.miniServerStatusBtn.addEventListener('click', () => openServerStatusPage());
 
   // Sound toggle
   els.soundToggleBtn.addEventListener('click', () => {
@@ -8780,6 +9076,55 @@ function bindEvents() {
 
   // Audit Log Viewer modal events
   els.openAuditLogBtn?.addEventListener('click', () => openAuditLogViewer());
+
+  // Server Status Monitor & Auto-Pause Webhooks events
+  els.openServerStatusBtn?.addEventListener('click', () => openServerStatusPage());
+  els.srvRefreshBtn?.addEventListener('click', () => loadServerStatus({ nocache: true }));
+
+  els.srvAutoPauseForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const enabled = Boolean(els.srvAutoPauseEnabled?.checked);
+      const thresholdMin = Math.max(1, Math.min(30, Number(els.srvThresholdMinInput?.value || 3)));
+      const onPrimaryDown = Boolean(els.srvOnPrimaryDown?.checked);
+      await api('/api/server/auto-pause', {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled, thresholdMin, onPrimaryDown }),
+      });
+      showToast(enabled ? `บันทึกเงื่อนไข Auto-Pause (${thresholdMin} นาที) เรียบร้อยแล้ว` : 'ปิดระบบ Auto-Pause Webhook แล้ว');
+      await loadServerStatus({ nocache: false });
+    } catch (err) {
+      showToast(`บันทึกเงื่อนไขไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
+  els.srvPauseAllBtn?.addEventListener('click', async () => {
+    if (!window.confirm('ยืนยันพักรับ Webhook ทุกร้านค้าในองค์กรชั่วคราวทันทีใช่หรือไม่?\n\n(แชทใหม่จะไม่ถูกดึงเข้า DmCare จนกว่าคุณจะกดเปิดรับกลับ)')) return;
+    try {
+      const res = await api('/api/server/webhooks/pause-all', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      showToast(`⏸️ พักรับ Webhook เรียบร้อยแล้ว (${res.pausedCount} ร้านค้า)`);
+      await loadServerStatus({ nocache: false });
+    } catch (err) {
+      showToast(`พัก Webhook ไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
+  els.srvResumeAllBtn?.addEventListener('click', async () => {
+    if (!window.confirm('ยืนยันเปิดรับ Webhook ร้านค้ากลับมาทำงานปกติใช่หรือไม่?')) return;
+    try {
+      const res = await api('/api/server/webhooks/resume-all', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      showToast(`▶️ เปิดรับ Webhook กลับเรียบร้อยแล้ว (${res.resumedCount} ร้านค้า)`);
+      await loadServerStatus({ nocache: false });
+    } catch (err) {
+      showToast(`เปิดรับ Webhook ไม่สำเร็จ: ${err.message}`);
+    }
+  });
 
   // Enhanced Lightbox (Zoom / Rotate / Copy / Download / Submit Slip)
   els.lightboxZoomInBtn?.addEventListener('click', () => {
@@ -9941,6 +10286,7 @@ async function startAuthenticatedSession(user) {
   state.workspace = boot.workspace || null;
   state.workspaces = boot.workspaces || [];
   state.brandName = boot.brandName || 'DmCare';
+  state.serverLabel = boot.serverLabel || 'primary';
   state.isProduction = Boolean(boot.isProduction);
   state.dbEngine = boot.dbEngine || 'sqlite';
   state.storageProvider = boot.storageProvider || 'local-disk';
@@ -9970,6 +10316,7 @@ async function startAuthenticatedSession(user) {
   renderCampaignSelectors();
   renderTeamBoardBadges();
   renderSlipQueueBadge();
+  updateServerStatusNavIndicator();
   renderActiveChat(null);
   await loadConversations();
 

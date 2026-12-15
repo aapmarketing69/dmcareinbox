@@ -38,6 +38,12 @@ const PG_SCHEMA_STATEMENTS = [
     require_2fa_onboarding INTEGER NOT NULL DEFAULT 1,
     bundle_enter_enabled INTEGER NOT NULL DEFAULT 0,
     bundle_delay_sec INTEGER NOT NULL DEFAULT 0,
+    auto_pause_webhooks_enabled INTEGER NOT NULL DEFAULT 1,
+    auto_pause_threshold_min INTEGER NOT NULL DEFAULT 3,
+    auto_pause_on_primary_down INTEGER NOT NULL DEFAULT 0,
+    auto_paused_at TEXT,
+    auto_paused_reason TEXT NOT NULL DEFAULT '',
+    auto_paused_channel_ids TEXT NOT NULL DEFAULT '[]',
     is_active INTEGER NOT NULL DEFAULT 1,
     expires_at TEXT,
     contact_notes TEXT NOT NULL DEFAULT '',
@@ -331,6 +337,12 @@ const PG_SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_slip_checks_ws ON slip_checks(workspace_id, status, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_slip_checks_ref ON slip_checks(workspace_id, bank_code, trans_ref)`,
   `CREATE INDEX IF NOT EXISTS idx_slip_checks_sha ON slip_checks(workspace_id, image_sha256)`,
+  `CREATE TABLE IF NOT EXISTS server_heartbeats (
+    server_label TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'ok',
+    last_seen_at TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '{}'
+  )`,
 ];
 
 const PG_MIGRATION_STATEMENTS = [
@@ -339,6 +351,12 @@ const PG_MIGRATION_STATEMENTS = [
   `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS require_2fa_onboarding INTEGER NOT NULL DEFAULT 1`,
   `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS bundle_enter_enabled INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS bundle_delay_sec INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS auto_pause_webhooks_enabled INTEGER NOT NULL DEFAULT 1`,
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS auto_pause_threshold_min INTEGER NOT NULL DEFAULT 3`,
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS auto_pause_on_primary_down INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS auto_paused_at TEXT`,
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS auto_paused_reason TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS auto_paused_channel_ids TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'ws_default'`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS must_setup_2fa INTEGER NOT NULL DEFAULT 0`,
@@ -722,6 +740,9 @@ export function createPgRepository(pool, encryptionKey) {
       require2faOnboarding,
       bundleEnterEnabled,
       bundleDelaySec,
+      autoPauseWebhooksEnabled,
+      autoPauseThresholdMin,
+      autoPauseOnPrimaryDown,
       ownerName,
       ownerEmail,
       isActive,
@@ -760,6 +781,16 @@ export function createPgRepository(pool, encryptionKey) {
       if (bundleDelaySec !== undefined && bundleDelaySec !== null && Number.isFinite(Number(bundleDelaySec))) {
         const clampedSec = Math.max(0, Math.min(30, Math.round(Number(bundleDelaySec))));
         await pool.query('UPDATE workspaces SET bundle_delay_sec = $1 WHERE id = $2', [clampedSec, id]);
+      }
+      if (typeof autoPauseWebhooksEnabled === 'boolean') {
+        await pool.query('UPDATE workspaces SET auto_pause_webhooks_enabled = $1 WHERE id = $2', [autoPauseWebhooksEnabled ? 1 : 0, id]);
+      }
+      if (autoPauseThresholdMin !== undefined && autoPauseThresholdMin !== null && Number.isFinite(Number(autoPauseThresholdMin))) {
+        const clampedMin = Math.max(1, Math.min(30, Math.round(Number(autoPauseThresholdMin))));
+        await pool.query('UPDATE workspaces SET auto_pause_threshold_min = $1 WHERE id = $2', [clampedMin, id]);
+      }
+      if (typeof autoPauseOnPrimaryDown === 'boolean') {
+        await pool.query('UPDATE workspaces SET auto_pause_on_primary_down = $1 WHERE id = $2', [autoPauseOnPrimaryDown ? 1 : 0, id]);
       }
       if (typeof isActive === 'boolean') {
         if (id === 'ws_default' && !isActive) {
@@ -3776,6 +3807,107 @@ export function createPgRepository(pool, encryptionKey) {
       if (!existing || existing.workspace_id !== workspaceId) return null;
       await pool.query('DELETE FROM slip_checks WHERE id = $1 AND workspace_id = $2', [id, workspaceId]);
       return { deleted: true, id };
+    },
+
+    async upsertServerHeartbeat({ serverLabel, status = 'ok', lastSeenAt = new Date().toISOString(), details = {} }) {
+      const label = String(serverLabel || 'primary').trim().slice(0, 80);
+      await pool.query(
+        `INSERT INTO server_heartbeats (server_label, status, last_seen_at, details)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (server_label) DO UPDATE SET
+           status = EXCLUDED.status,
+           last_seen_at = EXCLUDED.last_seen_at,
+           details = EXCLUDED.details`,
+        [label, String(status || 'ok').slice(0, 32), lastSeenAt, JSON.stringify(details || {})]
+      );
+      return { server_label: label, status, last_seen_at: lastSeenAt, details };
+    },
+
+    async listServerHeartbeats() {
+      const res = await pool.query(
+        'SELECT server_label, status, last_seen_at, details FROM server_heartbeats ORDER BY last_seen_at DESC'
+      );
+      return res.rows.map((r) => ({
+        server_label: r.server_label,
+        status: r.status,
+        last_seen_at: r.last_seen_at,
+        details: safeJsonParse(r.details, {}),
+      }));
+    },
+
+    async pauseWorkspaceChannels(workspaceId = 'ws_default', { reason = '' } = {}) {
+      const ws = await this.getWorkspaceById(workspaceId);
+      if (!ws) return null;
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const activeRes = await client.query(
+          'SELECT id FROM channels WHERE workspace_id = $1 AND is_active = 1',
+          [workspaceId]
+        );
+        const activeIds = activeRes.rows.map((r) => r.id);
+        const prevSaved = Array.isArray(ws.auto_paused_channel_ids) ? ws.auto_paused_channel_ids : [];
+        const mergedIds = Array.from(new Set([...prevSaved, ...activeIds]));
+        const nowIso = new Date().toISOString();
+        if (activeIds.length > 0) {
+          await client.query('UPDATE channels SET is_active = 0 WHERE workspace_id = $1 AND is_active = 1', [workspaceId]);
+        }
+        await client.query(
+          `UPDATE workspaces
+           SET auto_paused_at = $1, auto_paused_reason = $2, auto_paused_channel_ids = $3
+           WHERE id = $4`,
+          [nowIso, String(reason || '').trim().slice(0, 300), JSON.stringify(mergedIds), workspaceId]
+        );
+        await client.query('COMMIT');
+        return {
+          pausedCount: activeIds.length,
+          pausedChannelIds: mergedIds,
+          pausedAt: nowIso,
+          reason: String(reason || '').trim().slice(0, 300),
+        };
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+
+    async resumeWorkspaceChannels(workspaceId = 'ws_default', { restoreAll = false } = {}) {
+      const ws = await this.getWorkspaceById(workspaceId);
+      if (!ws) return null;
+      const savedIds = Array.isArray(ws.auto_paused_channel_ids) ? ws.auto_paused_channel_ids : [];
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        let resumedCount = 0;
+        if (!restoreAll && savedIds.length > 0) {
+          const upd = await client.query(
+            'UPDATE channels SET is_active = 1 WHERE workspace_id = $1 AND id = ANY($2::text[]) AND is_active = 0',
+            [workspaceId, savedIds]
+          );
+          resumedCount = Number(upd.rowCount || 0);
+        } else {
+          const upd = await client.query(
+            'UPDATE channels SET is_active = 1 WHERE workspace_id = $1 AND is_active = 0',
+            [workspaceId]
+          );
+          resumedCount = Number(upd.rowCount || 0);
+        }
+        await client.query(
+          `UPDATE workspaces
+           SET auto_paused_at = NULL, auto_paused_reason = '', auto_paused_channel_ids = '[]'
+           WHERE id = $1`,
+          [workspaceId]
+        );
+        await client.query('COMMIT');
+        return { resumedCount, restoredFromSaved: !restoreAll && savedIds.length > 0 };
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
     },
 
     async ping() {

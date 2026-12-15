@@ -3834,3 +3834,120 @@ test('33. Security Hardening Suite: Rate Limiting, Role Escalation Guard, SSRF B
   await app.inject({ method: 'DELETE', url: `/api/slip-checks/${hiddenSlipId}` });
   await app.inject({ method: 'DELETE', url: `/api/agents/${t2Id}` });
 });
+
+test('34. Server Status Monitor & 3-Minute Outage Auto-Pause Webhooks (+ Exact Channel Restore)', async () => {
+  const wdApp = await createApp({
+    dbPath: ':memory:',
+    uploadsDir: tmpUploadsDir,
+    fetchImpl: async () => ({ ok: true, status: 401, json: async () => ({}) }),
+    configOverride: {
+      isProduction: false,
+      databaseUrl: '',
+      r2AccountId: '',
+      encryptionKey: 'test_watchdog_key_1234',
+      serverLabel: 'vps-sgp1-test',
+    },
+  });
+
+  try {
+    const loginRes = await wdApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: { email: 'may@shop.local', password: 'admin1234' },
+    });
+    const adminCookie = String(loginRes.headers['Set-Cookie'] || loginRes.headers['set-cookie'] || '').split(';')[0];
+
+    // 1. GET /api/server/status returns default 3-min auto-pause rule and healthy server
+    const st1 = await wdApp.inject({
+      method: 'GET',
+      url: '/api/server/status',
+      headers: { Cookie: adminCookie },
+    });
+    assert.equal(st1.status, 200);
+    assert.equal(st1.json().activeServer.label, 'vps-sgp1-test');
+    assert.equal(st1.json().autoPause.enabled, true);
+    assert.equal(st1.json().autoPause.thresholdMin, 3);
+    assert.equal(st1.json().channelsSummary.active, 10);
+
+    // 2. Tier 3 is blocked (403) from viewing/controlling server status
+    const tonRes = await wdApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: { email: 'ton@shop.local', password: 'agent1234' },
+    });
+    const tonCookie = String(tonRes.headers['Set-Cookie'] || tonRes.headers['set-cookie'] || '').split(';')[0];
+    const t3Status = await wdApp.inject({ method: 'GET', url: '/api/server/status', headers: { Cookie: tonCookie } });
+    assert.equal(t3Status.status, 403);
+    const t3Patch = await wdApp.inject({
+      method: 'PATCH',
+      url: '/api/server/auto-pause',
+      headers: { 'Content-Type': 'application/json', Cookie: tonCookie },
+      body: { enabled: false },
+    });
+    assert.equal(t3Patch.status, 403);
+
+    // 3. Manually pause 1 channel (ch_fb_b5) beforehand so we verify resume restores ONLY the 9 active shops
+    await wdApp.inject({
+      method: 'PATCH',
+      url: '/api/channels/ch_fb_b5',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: { isActive: false },
+    });
+
+    // 4. Simulate continuous LINE API outage: t0 -> 2m55s (no pause) -> 3m01s (AUTO-PAUSE triggered!)
+    const t0 = Date.now();
+    const tick0 = await wdApp.runWatchdogTick({ nowMs: t0, simulatedDbOk: true, simulatedLineOk: false });
+    assert.equal(tick0.actions.length, 0);
+
+    const tick2m55 = await wdApp.runWatchdogTick({ nowMs: t0 + 175_000, simulatedDbOk: true, simulatedLineOk: false });
+    assert.equal(tick2m55.actions.length, 0);
+
+    const tick3m01 = await wdApp.runWatchdogTick({ nowMs: t0 + 181_000, simulatedDbOk: true, simulatedLineOk: false });
+    assert.equal(tick3m01.actions.length, 1);
+    assert.equal(tick3m01.actions[0].pausedCount, 9);
+
+    // Verify all 10 channels are now paused (0 active) and status shows autoPaused reason
+    const stPaused = await wdApp.inject({ method: 'GET', url: '/api/server/status', headers: { Cookie: adminCookie } });
+    assert.equal(stPaused.json().channelsSummary.active, 0);
+    assert.equal(stPaused.json().channelsSummary.paused, 10);
+    assert.ok(stPaused.json().autoPause.pausedAt);
+    assert.match(stPaused.json().autoPause.pausedReason, /3 นาที/);
+
+    // 5. Resume restores EXACTLY the 9 channels that were active before outage (ch_fb_b5 stays paused!)
+    const resumeRes = await wdApp.inject({
+      method: 'POST',
+      url: '/api/server/webhooks/resume-all',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: {},
+    });
+    assert.equal(resumeRes.status, 200);
+    assert.equal(resumeRes.json().resumedCount, 9);
+    assert.equal(resumeRes.json().restoredFromSaved, true);
+
+    const stResumed = await wdApp.inject({ method: 'GET', url: '/api/server/status', headers: { Cookie: adminCookie } });
+    assert.equal(stResumed.json().channelsSummary.active, 9);
+    assert.equal(stResumed.json().channelsSummary.paused, 1);
+    assert.equal(stResumed.json().autoPause.pausedAt, null);
+
+    // 6. Cold-boot downtime gap check (> 3 min gap in server_heartbeats) auto-pauses on recovery
+    const bootApp = await createApp({
+      dbPath: ':memory:',
+      uploadsDir: tmpUploadsDir,
+      fetchImpl: async () => ({ ok: true, status: 401, json: async () => ({}) }),
+      configOverride: { isProduction: false, databaseUrl: '', r2AccountId: '', encryptionKey: 'test_boot_gap_1234', serverLabel: 'vps-sgp1' },
+    });
+    try {
+      const fiveMinAgo = new Date(Date.now() - 5 * 60_000).toISOString();
+      bootApp.repo.upsertServerHeartbeat({ serverLabel: 'vps-sgp1', status: 'ok', lastSeenAt: fiveMinAgo });
+      const bootTick = await bootApp.runWatchdogTick({ nowMs: Date.now(), simulatedDbOk: true, simulatedLineOk: true });
+      assert.equal(bootTick.actions.length, 1);
+      assert.equal(bootTick.actions[0].pausedCount, 10);
+    } finally {
+      await bootApp.close();
+    }
+  } finally {
+    await wdApp.close();
+  }
+});
