@@ -67,7 +67,7 @@ const state = {
   activeSubmissions: [],
   selectedEvidenceUrls: new Set(),
   simImageUrls: [],
-  pendingImage: null, // { url, filename }
+  pendingImages: [], // [{ url, filename }] up to 5 images at once
   pendingQueuedBubbles: [], // [{ text, mediaUrl }] queued before current composer input
   pendingQuickButtons: [], // ['🎁 รับ 20 เครดิต', ...]
   qrModalImage: null, // { url, filename }
@@ -283,8 +283,10 @@ const els = {
   customStickerFileInput: document.getElementById('customStickerFileInput'),
   uploadCustomStickerBtn: document.getElementById('uploadCustomStickerBtn'),
   pendingImagePreview: document.getElementById('pendingImagePreview'),
-  pendingImageThumb: document.getElementById('pendingImageThumb'),
+  pendingImagesGrid: document.getElementById('pendingImagesGrid'),
   pendingImageName: document.getElementById('pendingImageName'),
+  pendingImageHint: document.getElementById('pendingImageHint'),
+  addMorePendingImageBtn: document.getElementById('addMorePendingImageBtn'),
   cancelPendingImageBtn: document.getElementById('cancelPendingImageBtn'),
   replyForm: document.getElementById('replyForm'),
   pendingBundleBar: document.getElementById('pendingBundleBar'),
@@ -875,39 +877,123 @@ function fileToDataUrl(file) {
   });
 }
 
-async function handleImageFile(file) {
-  if (!file || !state.activeConversationId) return;
-  if (!file.type.startsWith('image/')) {
+const MAX_PENDING_IMAGES = 5;
+
+async function handleImageFiles(filesInput) {
+  if (!state.activeConversationId) return;
+  const rawList = Array.from(filesInput || []).filter(Boolean);
+  if (rawList.length === 0) return;
+
+  const validFiles = rawList.filter((f) => f.type && f.type.startsWith('image/'));
+  if (validFiles.length === 0) {
     showToast('รองรับเฉพาะไฟล์รูปภาพ (PNG, JPG, WEBP, GIF)');
     return;
   }
+
+  const queuedAtomic = countAtomicBubbles(state.pendingQueuedBubbles || []);
+  const currentCount = (state.pendingImages || []).length;
+  const maxRemaining = Math.max(0, MAX_PENDING_IMAGES - queuedAtomic - currentCount);
+  if (maxRemaining <= 0) {
+    showToast('แนบครบสูงสุด 5 รูป/บอลลูนแล้ว (ตามข้อจำกัดของ LINE) — กดส่งก่อนแล้วค่อยแนบเพิ่มครับ');
+    return;
+  }
+
+  const toUpload = validFiles.slice(0, maxRemaining);
+  const skipped = validFiles.length - toUpload.length;
+
   try {
-    showToast('กำลังอัปโหลดรูปภาพ...');
-    const dataUrl = await fileToDataUrl(file);
-    const uploaded = await api('/api/uploads', {
-      method: 'POST',
-      body: JSON.stringify({ dataUrl }),
-    });
-    state.pendingImage = {
-      url: uploaded.url,
-      filename: file.name || 'รูปภาพจากคลิปบอร์ด',
-    };
+    showToast(toUpload.length > 1 ? `กำลังอัปโหลด ${toUpload.length} รูปภาพ...` : 'กำลังอัปโหลดรูปภาพ...');
+    let uploadedCount = 0;
+    for (const file of toUpload) {
+      const dataUrl = await fileToDataUrl(file);
+      const uploaded = await api('/api/uploads', {
+        method: 'POST',
+        body: JSON.stringify({ dataUrl }),
+      });
+      state.pendingImages.push({
+        url: uploaded.url,
+        filename: file.name || 'รูปภาพจากคลิปบอร์ด',
+      });
+      uploadedCount += 1;
+    }
     renderPendingImage();
+    renderPendingBundleBar();
     els.replyInput.focus();
+    if (skipped > 0) {
+      showToast(`แนบแล้ว ${uploadedCount} รูป (ข้าม ${skipped} รูปเพราะ LINE รองรับสูงสุด 5 บอลลูน/ครั้ง)`);
+    } else if (state.pendingImages.length > 1) {
+      showToast(`แนบรูปพร้อมส่งแล้ว ${state.pendingImages.length} รูป — ส่งพร้อมกันได้ใน 1 คูปองฟรี!`);
+    }
   } catch (err) {
+    renderPendingImage();
+    renderPendingBundleBar();
     showToast(`อัปโหลดรูปไม่สำเร็จ: ${err.message}`);
   }
 }
 
+async function handleImageFile(file) {
+  return handleImageFiles(file ? [file] : []);
+}
+
 function renderPendingImage() {
-  if (!state.pendingImage) {
-    els.pendingImagePreview.classList.add('hidden');
-    els.pendingImageThumb.removeAttribute('src');
+  const imgs = Array.isArray(state.pendingImages) ? state.pendingImages : [];
+  if (imgs.length === 0) {
+    els.pendingImagePreview?.classList.add('hidden');
+    els.pendingImagesGrid?.replaceChildren();
+    syncComposerBundleModeUI();
     return;
   }
-  els.pendingImageThumb.src = state.pendingImage.url;
-  els.pendingImageName.textContent = state.pendingImage.filename;
-  els.pendingImagePreview.classList.remove('hidden');
+
+  const queuedAtomic = countAtomicBubbles(state.pendingQueuedBubbles || []);
+  const canAddMore = queuedAtomic + imgs.length < MAX_PENDING_IMAGES;
+  if (els.pendingImageName) {
+    els.pendingImageName.textContent = imgs.length === 1
+      ? `รูปพร้อมส่ง (1 รูป): ${imgs[0].filename}`
+      : `แนบรูปพร้อมส่ง ${imgs.length} รูป (ส่งพร้อมกันใน 1 คูปองฟรี)`;
+  }
+  if (els.pendingImageHint) {
+    els.pendingImageHint.textContent = canAddMore
+      ? `เพิ่มรูปต่อได้อีก ${MAX_PENDING_IMAGES - queuedAtomic - imgs.length} รูป (กด + เพิ่มรูป, วาง Ctrl+V, หรือลากวาง) หรือพิมพ์คำบรรยายเพิ่มได้เลย`
+      : 'ครบสูงสุด 5 รูป/บอลลูนแล้ว — กดส่งข้อความได้เลย';
+  }
+  if (els.addMorePendingImageBtn) {
+    els.addMorePendingImageBtn.classList.toggle('hidden', !canAddMore);
+  }
+
+  if (els.pendingImagesGrid) {
+    const tiles = imgs.map((imgObj, idx) => {
+      const tile = document.createElement('div');
+      tile.className = 'pending-img-tile';
+      tile.title = imgObj.filename || `รูปที่ ${idx + 1}`;
+
+      const im = document.createElement('img');
+      im.src = imgObj.url;
+      im.alt = imgObj.filename || `รูปที่ ${idx + 1}`;
+
+      const num = document.createElement('span');
+      num.className = 'pending-img-num';
+      num.textContent = `#${idx + 1}`;
+
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'pending-img-remove';
+      rmBtn.setAttribute('aria-label', `ลบรูปที่ ${idx + 1}`);
+      rmBtn.title = 'ลบรูปนี้';
+      rmBtn.textContent = '×';
+      rmBtn.addEventListener('click', () => {
+        state.pendingImages.splice(idx, 1);
+        renderPendingImage();
+        renderPendingBundleBar();
+      });
+
+      tile.append(im, num, rmBtn);
+      return tile;
+    });
+    els.pendingImagesGrid.replaceChildren(...tiles);
+  }
+
+  els.pendingImagePreview?.classList.remove('hidden');
+  syncComposerBundleModeUI();
 }
 
 function applyLightboxTransform() {
@@ -1122,21 +1208,27 @@ async function flushPendingBundleNow({ includeComposer = true, targetConvId = nu
   if (!convId) return;
 
   const text = includeComposer ? els.replyInput.value.trim() : '';
-  const pendingImg = includeComposer ? state.pendingImage : null;
+  const pendingImgs = includeComposer ? [...(state.pendingImages || [])] : [];
   const queuedBubbles = [...(state.pendingQueuedBubbles || [])];
   const quickButtons = [...(state.pendingQuickButtons || [])];
-  if (!text && !pendingImg && queuedBubbles.length === 0) return;
+  if (!text && pendingImgs.length === 0 && queuedBubbles.length === 0) return;
 
   const allBubbles = [...queuedBubbles];
-  if (text || pendingImg) {
-    allBubbles.push({ text, mediaUrl: pendingImg ? pendingImg.url : null });
+  for (const imgObj of pendingImgs) {
+    if (imgObj?.url) {
+      allBubbles.push({ text: '', mediaUrl: imgObj.url });
+    }
   }
-  const useBundle = queuedBubbles.length > 0 || quickButtons.length > 0;
+  if (text) {
+    allBubbles.push({ text, mediaUrl: null });
+  }
+  const singleImgOnly = queuedBubbles.length === 0 && quickButtons.length === 0 && pendingImgs.length <= 1 && !(pendingImgs.length === 1 && text);
+  const useBundle = !singleImgOnly;
 
   // Clear queue atomically before async network call
   if (includeComposer) {
     els.replyInput.value = '';
-    state.pendingImage = null;
+    state.pendingImages = [];
     renderPendingImage();
   }
   state.pendingQueuedBubbles = [];
@@ -1161,8 +1253,8 @@ async function flushPendingBundleNow({ includeComposer = true, targetConvId = nu
           : {
               text,
               agentId: state.currentAgentId,
-              messageType: pendingImg ? 'image' : 'text',
-              mediaUrl: pendingImg ? pendingImg.url : null,
+              messageType: pendingImgs.length === 1 ? 'image' : 'text',
+              mediaUrl: pendingImgs.length === 1 ? pendingImgs[0].url : null,
             }
       ),
     });
@@ -1177,7 +1269,7 @@ async function flushPendingBundleNow({ includeComposer = true, targetConvId = nu
     if (state.activeConversationId === convId) {
       if (includeComposer) {
         els.replyInput.value = text;
-        state.pendingImage = pendingImg;
+        state.pendingImages = pendingImgs;
         renderPendingImage();
       }
       state.pendingQueuedBubbles = queuedBubbles;
@@ -1193,7 +1285,7 @@ function syncComposerBundleModeUI() {
   const cfg = getOrgBundleConfig();
   const queued = state.pendingQueuedBubbles || [];
   const queuedAtomic = countAtomicBubbles(queued);
-  const currentAtomic = (state.pendingImage?.url ? 1 : 0) + (els.replyInput?.value.trim() ? 1 : 0);
+  const currentAtomic = (state.pendingImages?.length || 0) + (els.replyInput?.value.trim() ? 1 : 0);
   const totalAtomic = Math.min(5, queuedAtomic + currentAtomic);
 
   if (els.flushPendingBundleNowBtn) {
@@ -1214,9 +1306,12 @@ function syncComposerBundleModeUI() {
     }
   }
   if (els.sendReplyBtn) {
-    els.sendReplyBtn.textContent = queued.length > 0
+    const imgCount = state.pendingImages?.length || 0;
+    els.sendReplyBtn.textContent = queued.length > 0 || totalAtomic > 1
       ? `ส่ง ${totalAtomic || queuedAtomic} บอลลูน`
-      : 'ส่งข้อความ';
+      : imgCount === 1
+        ? 'ส่งรูปภาพ'
+        : 'ส่งข้อความ';
   }
 }
 
@@ -1236,7 +1331,7 @@ function renderPendingBundleBar() {
 
   els.pendingBundleBar.classList.remove('hidden');
   const cfg = getOrgBundleConfig();
-  const currentAtomic = (state.pendingImage?.url ? 1 : 0) + (els.replyInput?.value.trim() ? 1 : 0);
+  const currentAtomic = (state.pendingImages?.length || 0) + (els.replyInput?.value.trim() ? 1 : 0);
   const queuedAtomic = countAtomicBubbles(queued);
   const totalAtomic = Math.min(5, queuedAtomic + currentAtomic);
   if (els.pendingBundleTitle) {
@@ -1455,9 +1550,9 @@ function insertQuickReply(qr, { replaceSlash = false } = {}) {
     state.pendingQueuedBubbles = leading;
     els.replyInput.value = last?.text || '';
     if (last?.mediaUrl) {
-      state.pendingImage = { url: last.mediaUrl, filename: `รูปจาก ${qr.shortcut} (${qr.title})` };
+      state.pendingImages = [{ url: last.mediaUrl, filename: `รูปจาก ${qr.shortcut} (${qr.title})` }];
     } else {
-      state.pendingImage = null;
+      state.pendingImages = [];
     }
     renderPendingImage();
   } else {
@@ -1474,10 +1569,13 @@ function insertQuickReply(qr, { replaceSlash = false } = {}) {
     }
 
     if (qr.media_url) {
-      state.pendingImage = {
-        url: qr.media_url,
-        filename: `รูปจาก ${qr.shortcut} (${qr.title})`,
-      };
+      const queuedAtomic = countAtomicBubbles(state.pendingQueuedBubbles || []);
+      if (queuedAtomic + (state.pendingImages || []).length < MAX_PENDING_IMAGES) {
+        state.pendingImages.push({
+          url: qr.media_url,
+          filename: `รูปจาก ${qr.shortcut} (${qr.title})`,
+        });
+      }
       renderPendingImage();
     }
   }
@@ -5780,7 +5878,7 @@ function closeActiveConversation() {
   state.activeConversationId = null;
   state.activeConversation = null;
   state.activeMessages = [];
-  state.pendingImage = null;
+  state.pendingImages = [];
   state.pendingQueuedBubbles = [];
   state.pendingQuickButtons = [];
   renderPendingImage();
@@ -5809,7 +5907,7 @@ async function selectConversation(conversationId) {
   }
   state.activeConversationId = conversationId;
   state.forceScrollBottom = true;
-  state.pendingImage = null;
+  state.pendingImages = [];
   renderPendingImage();
   hideSlashMenu();
   els.jumpNewMsgBtn.classList.add('hidden');
@@ -8769,30 +8867,34 @@ function bindEvents() {
     updateActiveConvMeta({ status: els.convStatusSelect.value });
   });
 
-  // Image Attach Button + File Input + Cancel
+  // Image Attach Button + Multi-File Input + Cancel
   els.attachImageBtn.addEventListener('click', () => els.imageFileInput.click());
+  els.addMorePendingImageBtn?.addEventListener('click', () => els.imageFileInput.click());
   els.imageFileInput.addEventListener('change', async () => {
-    const file = els.imageFileInput.files?.[0];
+    const files = Array.from(els.imageFileInput.files || []);
     els.imageFileInput.value = '';
-    if (file) await handleImageFile(file);
+    if (files.length > 0) await handleImageFiles(files);
   });
   els.cancelPendingImageBtn.addEventListener('click', () => {
-    state.pendingImage = null;
+    state.pendingImages = [];
     renderPendingImage();
+    renderPendingBundleBar();
   });
 
-  // Paste image (Ctrl+V / Cmd+V) straight into chat textarea
+  // Paste image(s) (Ctrl+V / Cmd+V) straight into chat textarea (appends to multi-image strip)
   els.replyInput.addEventListener('paste', async (e) => {
     const items = Array.from(e.clipboardData?.items || []);
-    const imgItem = items.find((item) => item.type.startsWith('image/'));
-    if (imgItem) {
+    const imgFiles = items
+      .filter((item) => item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+    if (imgFiles.length > 0) {
       e.preventDefault();
-      const file = imgItem.getAsFile();
-      if (file) await handleImageFile(file);
+      await handleImageFiles(imgFiles);
     }
   });
 
-  // Drag & Drop image onto active chat workspace
+  // Drag & Drop single or multiple images onto active chat workspace
   let dragDepth = 0;
   els.chatWorkspace.addEventListener('dragenter', (e) => {
     if (!e.dataTransfer?.types?.includes('Files')) return;
@@ -8812,8 +8914,8 @@ function bindEvents() {
     e.preventDefault();
     dragDepth = 0;
     els.dropOverlay.classList.add('hidden');
-    const file = e.dataTransfer?.files?.[0];
-    if (file) await handleImageFile(file);
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length > 0) await handleImageFiles(files);
   });
 
   // Lightbox backdrop click to close
@@ -8875,8 +8977,8 @@ function bindEvents() {
       const cfg = getOrgBundleConfig();
       if (cfg.enabled) {
         const text = els.replyInput.value.trim();
-        const imgUrl = state.pendingImage?.url || null;
-        const hasCurrent = Boolean(text || imgUrl);
+        const pendingImgs = [...(state.pendingImages || [])];
+        const hasCurrent = Boolean(text || pendingImgs.length > 0);
         const queuedCount = countAtomicBubbles(state.pendingQueuedBubbles);
 
         // 1) Empty input + queued bubbles -> send all immediately!
@@ -8886,15 +8988,18 @@ function bindEvents() {
         }
         // 2) Input has content -> queue into bundle (auto-send immediately if hitting LINE's 5-bubble cap)
         if (hasCurrent) {
-          const addingCount = (imgUrl ? 1 : 0) + (text ? 1 : 0);
+          const addingCount = pendingImgs.length + (text ? 1 : 0);
           if (queuedCount + addingCount >= 5) {
             flushPendingBundleNow({ includeComposer: true });
             return;
           }
-          state.pendingQueuedBubbles.push({ text, mediaUrl: imgUrl });
+          for (const imgObj of pendingImgs) {
+            if (imgObj?.url) state.pendingQueuedBubbles.push({ text: '', mediaUrl: imgObj.url });
+          }
+          if (text) state.pendingQueuedBubbles.push({ text, mediaUrl: null });
           bundleTargetConvId = state.activeConversationId;
           els.replyInput.value = '';
-          state.pendingImage = null;
+          state.pendingImages = [];
           renderPendingImage();
           startOrResetBundleCountdown();
           renderPendingBundleBar();
@@ -8906,25 +9011,28 @@ function bindEvents() {
     }
   });
 
-  // Queue current text/image into 1-coupon multi-bubble bundle (up to 5 atomic LINE bubbles)
+  // Queue current text/image(s) into 1-coupon multi-bubble bundle (up to 5 atomic LINE bubbles)
   els.queueBubbleBtn?.addEventListener('click', () => {
     const text = els.replyInput.value.trim();
-    const imgUrl = state.pendingImage?.url || null;
-    if (!text && !imgUrl) {
+    const pendingImgs = [...(state.pendingImages || [])];
+    if (!text && pendingImgs.length === 0) {
       showToast('พิมพ์ข้อความหรือแนบรูปก่อน แล้วค่อยกด "+ บอลลูน" เพื่อมัดรวมส่งฟรีครับ');
       els.replyInput?.focus();
       return;
     }
     const currentCount = countAtomicBubbles(state.pendingQueuedBubbles);
-    const addingCount = (imgUrl ? 1 : 0) + (text ? 1 : 0);
-    if (currentCount + addingCount >= 5) {
+    const addingCount = pendingImgs.length + (text ? 1 : 0);
+    if (currentCount + addingCount > 5) {
       showToast('LINE รองรับสูงสุด 5 บอลลูนต่อ 1 คูปองฟรี — กด "ส่งข้อความ" ได้เลยครับ');
       return;
     }
-    state.pendingQueuedBubbles.push({ text, mediaUrl: imgUrl });
+    for (const imgObj of pendingImgs) {
+      if (imgObj?.url) state.pendingQueuedBubbles.push({ text: '', mediaUrl: imgObj.url });
+    }
+    if (text) state.pendingQueuedBubbles.push({ text, mediaUrl: null });
     bundleTargetConvId = state.activeConversationId;
     els.replyInput.value = '';
-    state.pendingImage = null;
+    state.pendingImages = [];
     renderPendingImage();
     startOrResetBundleCountdown();
     renderPendingBundleBar();
@@ -8963,20 +9071,23 @@ function bindEvents() {
     if (!state.activeConversationId) return;
     const cfg = getOrgBundleConfig();
     const text = els.replyInput.value.trim();
-    const imgUrl = state.pendingImage?.url || null;
-    const hasCurrent = Boolean(text || imgUrl);
+    const pendingImgs = [...(state.pendingImages || [])];
+    const hasCurrent = Boolean(text || pendingImgs.length > 0);
     const queuedCount = countAtomicBubbles(state.pendingQueuedBubbles);
 
-    // In Smart Auto-Batch mode (10s / 5s), clicking the green "ส่งข้อความ" button with text/image
+    // In Smart Auto-Batch mode (10s / 5s), clicking the green "ส่งข้อความ" button with text/image(s)
     // queues into the auto-batch countdown identically to pressing Enter (prevents Quick Reply + click Send
     // from firing early and burning LINE Push on the 2nd bubble).
     if (cfg.mode === 'auto' && hasCurrent) {
-      const addingCount = (imgUrl ? 1 : 0) + (text ? 1 : 0);
+      const addingCount = pendingImgs.length + (text ? 1 : 0);
       if (queuedCount + addingCount < 5) {
-        state.pendingQueuedBubbles.push({ text, mediaUrl: imgUrl });
+        for (const imgObj of pendingImgs) {
+          if (imgObj?.url) state.pendingQueuedBubbles.push({ text: '', mediaUrl: imgObj.url });
+        }
+        if (text) state.pendingQueuedBubbles.push({ text, mediaUrl: null });
         bundleTargetConvId = state.activeConversationId;
         els.replyInput.value = '';
-        state.pendingImage = null;
+        state.pendingImages = [];
         renderPendingImage();
         startOrResetBundleCountdown();
         renderPendingBundleBar();

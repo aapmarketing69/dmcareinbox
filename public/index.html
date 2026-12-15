@@ -607,19 +607,24 @@
           </div>
 
           <div id="pendingImagePreview" class="pending-image-bar hidden">
-            <img id="pendingImageThumb" alt="ตัวอย่างรูปที่จะส่ง" />
-            <div class="pending-image-meta">
-              <strong id="pendingImageName">รูปภาพพร้อมส่ง</strong>
-              <span>พิมพ์คำบรรยายเพิ่มหรือกดส่งได้เลย</span>
+            <div class="pending-image-top">
+              <div class="pending-image-meta">
+                <strong id="pendingImageName">รูปภาพพร้อมส่ง</strong>
+                <span id="pendingImageHint">เลือกเพิ่มได้สูงสุด 5 รูปพร้อมกัน (ส่งฟรีใน 1 คูปอง) หรือพิมพ์คำบรรยายเพิ่มได้เลย</span>
+              </div>
+              <div class="pending-image-actions">
+                <button type="button" id="addMorePendingImageBtn" class="btn btn-secondary compact">+ เพิ่มรูป</button>
+                <button type="button" id="cancelPendingImageBtn" class="btn btn-secondary compact">× ล้างทั้งหมด</button>
+              </div>
             </div>
-            <button type="button" id="cancelPendingImageBtn" class="btn btn-secondary compact">× ยกเลิก</button>
+            <div id="pendingImagesGrid" class="pending-images-grid"></div>
           </div>
 
           <div id="typingIndicatorBar" class="typing-indicator-bar hidden" aria-live="polite"></div>
 
           <form id="replyForm" class="reply-form">
-            <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
-            <button type="button" id="attachImageBtn" class="btn btn-secondary attach-btn" title="แนบรูปภาพ หรือวางรูปด้วย Ctrl+V / ลากวางได้เลย">
+            <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden" />
+            <button type="button" id="attachImageBtn" class="btn btn-secondary attach-btn" title="แนบรูปภาพได้หลายรูปพร้อมกัน (สูงสุด 5 รูป) หรือวางรูปด้วย Ctrl+V / ลากวางได้เลย">
               📎 รูป
             </button>
             <button type="button" id="openStickerPickerBtn" class="btn btn-secondary attach-btn" title="ส่งสติกเกอร์ LINE ทางการ">

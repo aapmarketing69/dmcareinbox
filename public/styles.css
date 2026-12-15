@@ -3206,22 +3206,92 @@ dialog.modal-xl {
   text-overflow: ellipsis;
 }
 
-/* Pending Image Preview Bar */
+/* Pending Image Preview Bar (Multi-Image Strip up to 5) */
 .pending-image-bar {
   background: #eff6ff;
   border-top: 1px solid #bfdbfe;
   padding: 8px 12px;
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pending-image-top {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
 }
 
-.pending-image-bar img {
-  width: 48px;
-  height: 48px;
+.pending-image-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pending-images-grid {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pending-img-tile {
+  position: relative;
+  width: 60px;
+  height: 60px;
+  border-radius: 9px;
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.pending-img-tile img {
+  width: 60px;
+  height: 60px;
   object-fit: cover;
-  border-radius: 8px;
-  border: 1px solid #93c5fd;
+  border-radius: 9px;
+  border: 1.5px solid #93c5fd;
+  background: #fff;
+  display: block;
+}
+
+.pending-img-num {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 6px;
+  line-height: 1.2;
+}
+
+.pending-img-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1.5px solid #fff;
+  background: #ef4444;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+.pending-img-remove:hover {
+  background: #dc2626;
 }
 
 .pending-image-meta {
