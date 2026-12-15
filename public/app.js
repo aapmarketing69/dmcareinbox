@@ -5968,6 +5968,31 @@ function connectSse() {
     }
   });
 
+  es.addEventListener('workspace:updated', (event) => {
+    const payload = JSON.parse(event.data || '{}');
+    if (!payload.workspace || payload.workspace.id !== state.workspace?.id) return;
+    const prevEnabled = Boolean(state.workspace?.bundle_enter_enabled);
+    const prevDelay = Number(state.workspace?.bundle_delay_sec || 0);
+    state.workspace = payload.workspace;
+    renderWorkspaceHeader();
+    syncComposerBundleModeUI();
+    renderPendingBundleBar();
+    updateServerStatusNavIndicator();
+    if (els.aiVerifyPanelWrap) {
+      els.aiVerifyPanelWrap.classList.toggle('hidden', !state.workspace?.ai_enabled);
+    }
+    const nextEnabled = Boolean(state.workspace?.bundle_enter_enabled);
+    const nextDelay = Number(state.workspace?.bundle_delay_sec || 0);
+    if (prevEnabled !== nextEnabled || prevDelay !== nextDelay) {
+      const label = !nextEnabled
+        ? 'ปิด (ส่งทันที)'
+        : nextDelay > 0
+          ? `มัดรวมอัตโนมัติ ${nextDelay} วินาที`
+          : 'มัดรวมกด Enter 2 ที';
+      showToast(`📦 อัปเดตโหมดประหยัด LINE Push เป็น: ${label}`);
+    }
+  });
+
   es.addEventListener('presence:updated', (event) => {
     const payload = JSON.parse(event.data);
     state.presence = payload.presence || {};
@@ -8897,12 +8922,19 @@ function bindEvents() {
       return;
     }
     state.pendingQueuedBubbles.push({ text, mediaUrl: imgUrl });
+    bundleTargetConvId = state.activeConversationId;
     els.replyInput.value = '';
     state.pendingImage = null;
     renderPendingImage();
+    startOrResetBundleCountdown();
     renderPendingBundleBar();
     els.replyInput?.focus();
-    showToast(`เพิ่มเข้าชุดส่งฟรีแล้ว (${countAtomicBubbles(state.pendingQueuedBubbles)}/5 บอลลูน) — พิมพ์บอลลูนถัดไปหรือกดส่งได้เลย!`);
+    const cfgAfterAdd = getOrgBundleConfig();
+    showToast(
+      cfgAfterAdd.mode === 'auto'
+        ? `เพิ่มเข้าคิวมัดรวมฟรีแล้ว (${countAtomicBubbles(state.pendingQueuedBubbles)}/5 บอลลูน) — ส่งอัตโนมัติใน ${cfgAfterAdd.delaySec} วิ`
+        : `เพิ่มเข้าชุดส่งฟรีแล้ว (${countAtomicBubbles(state.pendingQueuedBubbles)}/5 บอลลูน) — พิมพ์บอลลูนถัดไปหรือกดส่งได้เลย!`
+    );
   });
   els.flushPendingBundleNowBtn?.addEventListener('click', () => {
     flushPendingBundleNow({ includeComposer: true });

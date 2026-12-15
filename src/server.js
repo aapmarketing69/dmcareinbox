@@ -1318,6 +1318,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           targetId: updated.id,
           summary: `อัปเดตตั้งค่าองค์กร "${updated.name}" (${updated.plan_code?.toUpperCase() || ''}${body.isActive === false ? ' · ระงับใช้งาน' : ''})`,
         });
+        sseHub.broadcast('workspace:updated', { workspace: updated }, { workspaceId: updated.id });
         return sendJson(res, 200, { workspace: updated });
       }
 
