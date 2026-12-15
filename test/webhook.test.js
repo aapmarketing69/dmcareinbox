@@ -3589,3 +3589,69 @@ test('31. Delete Unused User (DELETE /api/agents/:id) & Tier 0-2 Shop Roster Ass
   await app.inject({ method: 'DELETE', url: `/api/agents/${supId}` });
   await app.inject({ method: 'DELETE', url: `/api/agents/${officerId}` });
 });
+
+test('32. Live Online Agent Presence (onlineAgentIds) & All Area (ALL_AREA) Cross-Team Visibility', async () => {
+  // 1. Create a Tier 3 staff member assigned to ALL_AREA
+  const allAreaCreate = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'AP300 - AllAreaStaff',
+      email: 'allarea@shop.local',
+      password: 'password123',
+      role: 'agent',
+      department: 'ALL_AREA',
+    },
+  });
+  assert.equal(allAreaCreate.status, 201);
+  const allAreaId = allAreaCreate.json().agent.id;
+  assert.equal(allAreaCreate.json().agent.department, 'ALL_AREA');
+  app.db.prepare('UPDATE agents SET must_change_password = 0, must_setup_2fa = 0 WHERE id = ?').run(allAreaId);
+
+  const loginRes = await app.rawInject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: { 'Content-Type': 'application/json' },
+    body: { email: 'allarea@shop.local', password: 'password123' },
+  });
+  const allAreaCookie = (loginRes.headers['set-cookie'] || loginRes.headers['Set-Cookie']).split(';')[0];
+
+  // 2. Post team-specific announcement & task for TEAM AOM and TEAM MAY
+  const annA = await app.inject({
+    method: 'POST',
+    url: '/api/team-board/announcements',
+    headers: { 'Content-Type': 'application/json' },
+    body: { title: 'ประกาศเฉพาะ TEAM AOM', body: 'รายละเอียด AOM', targetDepartment: 'TEAM AOM' },
+  });
+  const taskB = await app.inject({
+    method: 'POST',
+    url: '/api/team-board/tasks',
+    headers: { 'Content-Type': 'application/json' },
+    body: { title: 'งานเฉพาะ TEAM MAY', assignedDepartment: 'TEAM MAY' },
+  });
+  assert.equal(annA.status, 201);
+  assert.equal(taskB.status, 201);
+  const annAId = annA.json().announcement.id;
+  const taskBId = taskB.json().task.id;
+
+  // 3. ALL_AREA staff member can see BOTH TEAM AOM announcement and TEAM MAY task
+  const boardRes = await app.rawInject({
+    method: 'GET',
+    url: '/api/team-board',
+    headers: { Cookie: allAreaCookie },
+  });
+  assert.equal(boardRes.status, 200);
+  assert.ok(boardRes.json().announcements.some((a) => a.id === annAId), 'ALL_AREA user should see TEAM AOM announcement');
+  assert.ok(boardRes.json().tasks.some((t) => t.id === taskBId), 'ALL_AREA user should see TEAM MAY task');
+
+  // 4. GET /api/agents returns onlineAgentIds array
+  const agentsRes = await app.inject({ method: 'GET', url: '/api/agents' });
+  assert.equal(agentsRes.status, 200);
+  assert.ok(Array.isArray(agentsRes.json().onlineAgentIds));
+
+  // Cleanup
+  await app.inject({ method: 'DELETE', url: `/api/team-board/announcements/${annAId}` });
+  await app.inject({ method: 'DELETE', url: `/api/team-board/tasks/${taskBId}` });
+  await app.inject({ method: 'DELETE', url: `/api/agents/${allAreaId}` });
+});

@@ -2247,9 +2247,10 @@ export function createRepository(db, encryptionKey) {
       }
 
       const normDept = String(viewerDepartment || '').trim().toLowerCase();
+      const isAllArea = normDept === 'all_area';
       return rows
         .filter((row) => {
-          if (isManager || !row.target_department) return true;
+          if (isManager || isAllArea || !row.target_department) return true;
           return normDept && String(row.target_department).trim().toLowerCase() === normDept;
         })
         .map((row) => {
@@ -2430,10 +2431,10 @@ export function createRepository(db, encryptionKey) {
           if (isManager || !viewerAgentId) return true;
           const isEveryone = !task.assigned_department && task.assigned_agent_ids.length === 0;
           const matchesMe = task.assigned_agent_ids.includes(viewerAgentId);
+          const isAllArea = normDept === 'all_area';
           const matchesDept =
             Boolean(task.assigned_department) &&
-            Boolean(normDept) &&
-            String(task.assigned_department).trim().toLowerCase() === normDept;
+            (isAllArea || (Boolean(normDept) && String(task.assigned_department).trim().toLowerCase() === normDept));
           return isEveryone || matchesMe || matchesDept;
         });
     },

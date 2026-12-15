@@ -1050,7 +1050,11 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           theme_color: c.theme_color || null,
           is_active: c.is_active,
         }));
-        return sendJson(res, 200, { agents: list.map(redactPersonalInfoForViewer), workspaceChannels });
+        return sendJson(res, 200, {
+          agents: list.map(redactPersonalInfoForViewer),
+          workspaceChannels,
+          onlineAgentIds: sseHub.getOnlineAgentIds(workspaceId),
+        });
       }
 
       if (method === 'POST' && pathname === '/api/agents') {
@@ -1301,6 +1305,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         }
         return sseHub.addClient(req, res, {
           workspaceId,
+          agentId: authUser.id,
           onDisconnect: () => {
             if (expiryTimer) clearTimeout(expiryTimer);
             if (clientId && presenceService.removeClient(clientId)) {

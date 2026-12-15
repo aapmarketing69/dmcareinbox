@@ -13,6 +13,7 @@ const state = {
   editingWorkspaceId: null,
   channels: [],
   workspaceChannels: [],
+  onlineAgentIds: new Set(),
   assignShopsTargetId: null,
   assignShopsScope: 'selected',
   agents: [],
@@ -2182,13 +2183,26 @@ function hasUserPerm(user, permKey) {
   return Boolean(user.is_super_admin || user.permissions?.[permKey]);
 }
 
+const ALL_AREA_DEPT = 'ALL_AREA';
+
+function isAllAreaDept(val) {
+  return String(val || '').trim().toLowerCase() === 'all_area';
+}
+
+function formatDepartmentLabel(val, { long = false } = {}) {
+  const clean = String(val || '').trim();
+  if (!clean) return '';
+  if (isAllAreaDept(clean)) return long ? '🌐 All Area (อยู่ทุกทีม)' : '🌐 All Area';
+  return clean;
+}
+
 function renderCurrentUserCard() {
   const u = state.currentUser;
   if (!u) return;
   els.userAvatarBadge.textContent = (u.display_name || '?').slice(0, 2);
   els.userAvatarBadge.style.background = u.avatar_color || '#2563eb';
   els.userDisplayName.textContent = u.display_name;
-  const deptPart = u.department ? ` · ${u.department}` : '';
+  const deptPart = u.department ? ` · ${formatDepartmentLabel(u.department)}` : '';
   const roleTitle = u.role_name || (u.role === 'agent' ? 'แอดมิน' : u.role.toUpperCase());
   const seesAll = hasUserPerm(u, 'can_see_all_channels');
   const roleLabel = u.is_super_admin
@@ -2380,10 +2394,13 @@ function populateAgentRoleSelect(selectedRoleId = null) {
 
 function populateAgentDepartmentSelect(selectedDept = '') {
   if (!els.agDeptSelect) return;
-  const depts = getKnownDepartments();
+  const depts = getKnownDepartments().filter((d) => !isAllAreaDept(d));
   const noneOpt = document.createElement('option');
   noneOpt.value = '';
   noneOpt.textContent = '— ไม่ระบุฝ่าย —';
+  const allAreaOpt = document.createElement('option');
+  allAreaOpt.value = ALL_AREA_DEPT;
+  allAreaOpt.textContent = '🌐 All Area (อยู่ทุกทีม)';
   const opts = depts.map((name) => {
     const opt = document.createElement('option');
     opt.value = name;
@@ -2391,14 +2408,14 @@ function populateAgentDepartmentSelect(selectedDept = '') {
     return opt;
   });
   // If agent has a legacy department name not in managed list, keep it selectable so it doesn't vanish
-  if (selectedDept && !depts.some((d) => d.toLowerCase() === selectedDept.toLowerCase())) {
+  if (selectedDept && !isAllAreaDept(selectedDept) && !depts.some((d) => d.toLowerCase() === selectedDept.toLowerCase())) {
     const legacyOpt = document.createElement('option');
     legacyOpt.value = selectedDept;
     legacyOpt.textContent = `🏢 ${selectedDept}`;
     opts.push(legacyOpt);
   }
-  els.agDeptSelect.replaceChildren(noneOpt, ...opts);
-  els.agDeptSelect.value = selectedDept || '';
+  els.agDeptSelect.replaceChildren(noneOpt, allAreaOpt, ...opts);
+  els.agDeptSelect.value = isAllAreaDept(selectedDept) ? ALL_AREA_DEPT : (selectedDept || '');
 }
 
 function getAssignableWorkspaceChannels() {
@@ -2655,7 +2672,7 @@ function renderDeptMemberCheckboxes(selectedIds = []) {
       cb.type = 'checkbox';
       cb.value = a.id;
       cb.checked = sel.has(a.id);
-      const curDept = a.department ? ` (${a.department})` : '';
+      const curDept = a.department ? ` (${formatDepartmentLabel(a.department)})` : '';
       label.append(cb, document.createTextNode(`${a.display_name}${curDept}`));
       return label;
     });
@@ -2783,36 +2800,62 @@ async function loadAgentsManagementList() {
   if (Array.isArray(data.workspaceChannels)) {
     state.workspaceChannels = data.workspaceChannels;
   }
-  renderAgents();
-  if (els.agentsQuotaPill && state.workspace) {
-    els.agentsQuotaPill.textContent = `${state.agents.length} / ${state.workspace.max_agents} คน`;
+  if (Array.isArray(data.onlineAgentIds)) {
+    state.onlineAgentIds = new Set(data.onlineAgentIds);
   }
+  renderAgents();
   renderAgentsManagementList();
 }
 
 function renderAgentsManagementList() {
   const allAgents = state.agents || [];
+  const onlineSet = state.onlineAgentIds instanceof Set ? state.onlineAgentIds : new Set();
+  if (state.currentUser?.id) onlineSet.add(state.currentUser.id);
+  const totalOnlineCount = allAgents.filter((a) => onlineSet.has(a.id)).length;
+
+  if (els.agentsQuotaPill && state.workspace) {
+    els.agentsQuotaPill.textContent = `🟢 ออนไลน์ ${totalOnlineCount} · ${state.agents.length} / ${state.workspace.max_agents} คน`;
+  }
+
   const chMap = new Map(getAssignableWorkspaceChannels().map((c) => [c.id, c]));
   const deptColorMap = new Map(
     (state.departments || []).map((d) => [String(d.name || '').trim().toLowerCase(), d.color || '#7c3aed'])
   );
 
-  // Build ordered team/department buckets (preserving workspace department order + Unassigned)
+  // Build ordered team/department buckets: All Area (top) -> workspace departments -> Unassigned (end)
+  const ALL_AREA_KEY = '__all_area__';
   const UNASSIGNED_KEY = '__unassigned__';
+  const ONLINE_FILTER_KEY = '__online__';
   const groupOrder = [];
   const groupMeta = new Map();
 
   for (const d of (state.departments || [])) {
     const clean = String(d.name || '').trim();
-    if (!clean) continue;
+    if (!clean || isAllAreaDept(clean)) continue;
     const key = clean.toLowerCase();
     if (!groupMeta.has(key)) {
       groupOrder.push(key);
       groupMeta.set(key, { key, label: clean, deptValue: clean, color: d.color || '#7c3aed', total: 0 });
     }
   }
+  let allAreaCount = 0;
   for (const ag of allAgents) {
     const clean = String(ag.department || '').trim();
+    if (isAllAreaDept(clean)) {
+      allAreaCount += 1;
+      if (!groupMeta.has(ALL_AREA_KEY)) {
+        groupOrder.push(ALL_AREA_KEY);
+        groupMeta.set(ALL_AREA_KEY, {
+          key: ALL_AREA_KEY,
+          label: '🌐 All Area (อยู่ทุกทีม)',
+          deptValue: ALL_AREA_DEPT,
+          color: '#4f46e5',
+          total: 0,
+        });
+      }
+      groupMeta.get(ALL_AREA_KEY).total += 1;
+      continue;
+    }
     const key = clean ? clean.toLowerCase() : UNASSIGNED_KEY;
     if (!groupMeta.has(key)) {
       groupOrder.push(key);
@@ -2826,16 +2869,25 @@ function renderAgentsManagementList() {
     }
     groupMeta.get(key).total += 1;
   }
-  // Keep Unassigned at the end
-  const sortedGroupKeys = groupOrder.filter((k) => k !== UNASSIGNED_KEY);
+
+  // Order: All Area first -> Specific Teams -> Unassigned last
+  const sortedGroupKeys = [];
+  if (groupMeta.has(ALL_AREA_KEY)) sortedGroupKeys.push(ALL_AREA_KEY);
+  for (const k of groupOrder) {
+    if (k !== ALL_AREA_KEY && k !== UNASSIGNED_KEY) sortedGroupKeys.push(k);
+  }
   if (groupMeta.has(UNASSIGNED_KEY)) sortedGroupKeys.push(UNASSIGNED_KEY);
 
   // Reset team filter if active team no longer exists
-  if (state.agTeamFilter !== 'all' && !groupMeta.has(state.agTeamFilter)) {
+  if (
+    state.agTeamFilter !== 'all' &&
+    state.agTeamFilter !== ONLINE_FILTER_KEY &&
+    !groupMeta.has(state.agTeamFilter)
+  ) {
     state.agTeamFilter = 'all';
   }
 
-  // Render Team Filter Pills
+  // Render Team + Online Filter Pills
   if (els.agTeamFilterPills) {
     const pills = [];
     const allPill = document.createElement('button');
@@ -2848,13 +2900,28 @@ function renderAgentsManagementList() {
     });
     pills.push(allPill);
 
+    const onlinePill = document.createElement('button');
+    onlinePill.type = 'button';
+    onlinePill.className = `ch-filter-pill${state.agTeamFilter === ONLINE_FILTER_KEY ? ' active' : ''}`;
+    onlinePill.textContent = `🟢 ออนไลน์ (${totalOnlineCount})`;
+    onlinePill.addEventListener('click', () => {
+      state.agTeamFilter = ONLINE_FILTER_KEY;
+      renderAgentsManagementList();
+    });
+    pills.push(onlinePill);
+
     for (const key of sortedGroupKeys) {
       const gm = groupMeta.get(key);
       if (!gm || gm.total === 0) continue;
       const p = document.createElement('button');
       p.type = 'button';
       p.className = `ch-filter-pill${state.agTeamFilter === key ? ' active' : ''}`;
-      p.textContent = `${gm.label} (${gm.total})`;
+      const isSpecificTeam = key !== ALL_AREA_KEY && key !== UNASSIGNED_KEY;
+      const countText = isSpecificTeam && allAreaCount > 0 ? `${gm.total}+${allAreaCount}` : `${gm.total}`;
+      p.textContent = `${key === ALL_AREA_KEY ? '🌐 All Area' : gm.label} (${countText})`;
+      if (isSpecificTeam && allAreaCount > 0) {
+        p.title = `สมาชิกในทีม ${gm.total} คน + All Area ${allAreaCount} คน`;
+      }
       p.addEventListener('click', () => {
         state.agTeamFilter = key;
         renderAgentsManagementList();
@@ -2864,14 +2931,32 @@ function renderAgentsManagementList() {
     els.agTeamFilterPills.replaceChildren(...pills);
   }
 
-  // Filter agents by selected team & search text
+  // Filter agents by selected team / online status & search text
   const q = (state.agSearch || '').trim().toLowerCase();
+  const isSpecificTeamFilter =
+    state.agTeamFilter !== 'all' &&
+    state.agTeamFilter !== ONLINE_FILTER_KEY &&
+    state.agTeamFilter !== ALL_AREA_KEY &&
+    state.agTeamFilter !== UNASSIGNED_KEY;
+
   const filtered = allAgents.filter((ag) => {
     const cleanDept = String(ag.department || '').trim();
-    const key = cleanDept ? cleanDept.toLowerCase() : UNASSIGNED_KEY;
-    if (state.agTeamFilter !== 'all' && key !== state.agTeamFilter) return false;
+    const isAllArea = isAllAreaDept(cleanDept);
+    const key = isAllArea ? ALL_AREA_KEY : (cleanDept ? cleanDept.toLowerCase() : UNASSIGNED_KEY);
+    if (state.agTeamFilter === ONLINE_FILTER_KEY) {
+      if (!onlineSet.has(ag.id)) return false;
+    } else if (state.agTeamFilter !== 'all') {
+      // When filtering by a specific team (e.g. TEAM AOM), also include All Area staff who cover every team!
+      if (isSpecificTeamFilter) {
+        if (key !== state.agTeamFilter && !isAllArea) return false;
+      } else if (key !== state.agTeamFilter) {
+        return false;
+      }
+    }
     if (q) {
-      const hay = `${ag.display_name} ${ag.email} ${ag.role_name || ag.role} ${cleanDept} ${ag.full_name || ''}`.toLowerCase();
+      const deptSearch = isAllArea ? 'all area ทุกทีม' : cleanDept;
+      const onlineSearch = onlineSet.has(ag.id) ? 'online ออนไลน์' : 'offline ออฟไลน์';
+      const hay = `${ag.display_name} ${ag.email} ${ag.role_name || ag.role} ${deptSearch} ${onlineSearch} ${ag.full_name || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -2884,17 +2969,27 @@ function renderAgentsManagementList() {
     inner.className = 'ch-empty-state';
     inner.textContent = allAgents.length === 0
       ? 'ยังไม่มีบัญชีทีมงานในองค์กรนี้'
-      : 'ไม่พบรายชื่อที่ตรงกับทีมหรือคำค้นหา';
+      : state.agTeamFilter === ONLINE_FILTER_KEY
+        ? 'ยังไม่มีสมาชิกที่ออนไลน์อยู่ตอนนี้'
+        : 'ไม่พบรายชื่อที่ตรงกับทีมหรือคำค้นหา';
     empty.appendChild(inner);
     els.agentsListContainer.replaceChildren(empty);
     return;
   }
 
-  // Group filtered members into their team buckets & sort cleanly by Tier Rank -> Name
+  // Group filtered members into their team buckets & sort cleanly by Online -> Tier Rank -> Name
   const grouped = new Map();
   for (const ag of filtered) {
     const cleanDept = String(ag.department || '').trim();
-    const key = cleanDept ? cleanDept.toLowerCase() : UNASSIGNED_KEY;
+    const isAllArea = isAllAreaDept(cleanDept);
+    // When viewing a specific team filter, show All Area members right inside that team's card
+    const key = isSpecificTeamFilter
+      ? state.agTeamFilter
+      : isAllArea
+        ? ALL_AREA_KEY
+        : cleanDept
+          ? cleanDept.toLowerCase()
+          : UNASSIGNED_KEY;
     if (!grouped.has(key)) grouped.set(key, []);
     grouped.get(key).push(ag);
   }
@@ -2908,10 +3003,14 @@ function renderAgentsManagementList() {
     const gm = groupMeta.get(key);
 
     members.sort((a, b) => {
+      const onlineDiff = (onlineSet.has(b.id) ? 1 : 0) - (onlineSet.has(a.id) ? 1 : 0);
+      if (onlineDiff !== 0) return onlineDiff;
       const rankDiff = getClientAgentRank(b) - getClientAgentRank(a);
       if (rankDiff !== 0) return rankDiff;
       return String(a.display_name || '').localeCompare(String(b.display_name || ''), 'th');
     });
+
+    const groupOnlineCount = members.filter((m) => onlineSet.has(m.id)).length;
 
     const card = document.createElement('section');
     const isCollapsed = state.collapsedAgentTeams?.has(key) && state.agTeamFilter === 'all' && !q;
@@ -2932,14 +3031,20 @@ function renderAgentsManagementList() {
     countPill.className = 'ag-team-count';
     countPill.textContent = `${members.length} คน`;
     hLeft.append(dot, title, countPill);
+    if (groupOnlineCount > 0) {
+      const onPill = document.createElement('span');
+      onPill.className = 'ag-team-online-count';
+      onPill.textContent = `● ออนไลน์ ${groupOnlineCount}`;
+      hLeft.append(onPill);
+    }
 
     const hRight = document.createElement('div');
     hRight.className = 'ag-team-header-right';
-    if (gm.deptValue) {
+    if (gm.deptValue && hasUserPerm(state.currentUser, 'can_manage_agents')) {
       const quickAddBtn = document.createElement('button');
       quickAddBtn.type = 'button';
       quickAddBtn.className = 'ag-team-add-btn';
-      quickAddBtn.textContent = '+ เพิ่มเข้าทีมนี้';
+      quickAddBtn.textContent = key === ALL_AREA_KEY ? '+ เพิ่ม All Area' : '+ เพิ่มเข้าทีมนี้';
       quickAddBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         openAgentEditor(null, gm.deptValue);
@@ -2981,10 +3086,17 @@ function renderAgentsManagementList() {
       const left = document.createElement('div');
       left.className = 'ag-member-left';
 
+      const isOnline = onlineSet.has(ag.id);
+      const avWrap = document.createElement('div');
+      avWrap.className = 'ag-avatar-wrap';
       const av = document.createElement('div');
       av.className = 'user-mini-avatar';
       av.style.background = ag.avatar_color || '#2563eb';
       av.textContent = (ag.display_name || '?').slice(0, 2);
+      const dotStatus = document.createElement('span');
+      dotStatus.className = `ag-online-dot${isOnline ? ' online' : ''}`;
+      dotStatus.title = isOnline ? 'กำลังออนไลน์อยู่ตอนนี้' : 'ออฟไลน์';
+      avWrap.append(av, dotStatus);
 
       const info = document.createElement('div');
       info.className = 'ag-member-info';
@@ -3009,6 +3121,21 @@ function renderAgentsManagementList() {
       }
 
       head.append(nameEl, roleTag);
+
+      if (isOnline) {
+        const onlineBadge = document.createElement('span');
+        onlineBadge.className = 'ag-online-pill';
+        onlineBadge.textContent = '● ออนไลน์';
+        head.append(onlineBadge);
+      }
+
+      if (isAllAreaDept(ag.department)) {
+        const areaTag = document.createElement('span');
+        areaTag.className = 'ag-all-area-pill';
+        areaTag.textContent = '🌐 All Area';
+        areaTag.title = 'สามารถอยู่และดูงานได้ทุกทีม';
+        head.append(areaTag);
+      }
 
       if (!ag.is_active) {
         const suspTag = document.createElement('span');
@@ -3079,7 +3206,7 @@ function renderAgentsManagementList() {
         info.append(privLine);
       }
 
-      left.append(av, info);
+      left.append(avWrap, info);
 
       const actions = document.createElement('div');
       actions.className = 'ag-member-actions';
@@ -3691,7 +3818,7 @@ function renderDashAgentsTable(data) {
   for (const ag of allAgents) {
     const clean = String(ag.department || '').trim();
     const key = clean ? clean.toLowerCase() : UNASSIGNED;
-    const entry = teamCounts.get(key) || { key, label: clean || 'ยังไม่ระบุทีม', count: 0 };
+    const entry = teamCounts.get(key) || { key, label: formatDepartmentLabel(clean) || 'ยังไม่ระบุทีม', count: 0 };
     entry.count += 1;
     teamCounts.set(key, entry);
   }
@@ -3729,6 +3856,7 @@ function renderDashAgentsTable(data) {
   const filtered = allAgents.filter((ag) => {
     if (state.dashTeamFilter === 'all') return true;
     const clean = String(ag.department || '').trim();
+    if (isAllAreaDept(clean) && state.dashTeamFilter !== UNASSIGNED) return true;
     const key = clean ? clean.toLowerCase() : UNASSIGNED;
     return key === state.dashTeamFilter;
   });
@@ -3768,7 +3896,7 @@ function renderDashAgentsTable(data) {
       subLine.style.fontSize = '11px';
       subLine.style.color = '#64748b';
       const roleTxt = ag.role_name || (ag.role === 'agent' ? 'แอดมิน' : ag.role);
-      subLine.textContent = ag.department ? `${ag.department} · ${roleTxt}` : roleTxt;
+      subLine.textContent = ag.department ? `${formatDepartmentLabel(ag.department)} · ${roleTxt}` : roleTxt;
       tdName.append(strong, subLine);
 
       // Col 3: Unique Chats Handled
@@ -3842,7 +3970,7 @@ function exportDashboardKpiCsv() {
       idx + 1,
       ag.display_name || '',
       ag.email || '',
-      ag.department || 'ยังไม่ระบุทีม',
+      formatDepartmentLabel(ag.department) || 'ยังไม่ระบุทีม',
       ag.role_name || ag.role || '',
       ag.kpi_grade?.label || '-',
       ag.unique_chats ?? 0,
@@ -5577,15 +5705,26 @@ function connectSse() {
     }
   });
 
+  es.addEventListener('agent:online_updated', (event) => {
+    const payload = JSON.parse(event.data);
+    if (Array.isArray(payload.onlineAgentIds)) {
+      state.onlineAgentIds = new Set(payload.onlineAgentIds);
+      if (els.agentsDialog?.open) {
+        renderAgentsManagementList();
+      }
+    }
+  });
+
   es.addEventListener('team:updated', async (event) => {
     const payload = JSON.parse(event.data);
     try {
       await loadTeamBoard();
       if (payload.actorId && payload.actorId !== state.currentUser?.id) {
         const myDept = String(state.currentUser?.department || '').trim().toLowerCase();
+        const isAllArea = myDept === 'all_area';
         if (payload.kind === 'announcement_created') {
           const targetDept = String(payload.targetDepartment || '').trim().toLowerCase();
-          if (state.currentUser?.is_manager || !targetDept || (myDept && targetDept === myDept)) {
+          if (state.currentUser?.is_manager || isAllArea || !targetDept || (myDept && targetDept === myDept)) {
             showToast(`📢 ประกาศใหม่จากหัวหน้า: ${payload.title || ''}`, {
               onClick: () => openTeamBoard('announcements'),
             });
@@ -5596,7 +5735,7 @@ function connectSse() {
           const isForMe =
             (!dept && ids.length === 0) ||
             ids.includes(state.currentUser?.id) ||
-            (dept && myDept && dept === myDept);
+            (dept && (isAllArea || (myDept && dept === myDept)));
           if (isForMe) {
             showToast(`📋 งานใหม่มอบหมายถึงคุณ: ${payload.title || ''}`, {
               onClick: () => openTeamBoard('tasks'),
@@ -5730,7 +5869,7 @@ function populateTeamTaskSelectors() {
         cb.type = 'checkbox';
         cb.value = a.id;
         const titleText = a.job_title ? ` (${a.job_title})` : '';
-        const deptText = a.department ? ` · ${a.department}` : '';
+        const deptText = a.department ? ` · ${formatDepartmentLabel(a.department)}` : '';
         label.append(cb, document.createTextNode(`${a.display_name}${titleText}${deptText}`));
         return label;
       });
@@ -6002,7 +6141,7 @@ function renderTeamTasks() {
       if (t.status === 'done') return false;
       const ids = Array.isArray(t.assigned_agent_ids) ? t.assigned_agent_ids : [];
       const dept = String(t.assigned_department || '').trim().toLowerCase();
-      return (!dept && ids.length === 0) || ids.includes(myId) || (dept && myDept && dept === myDept);
+      return (!dept && ids.length === 0) || ids.includes(myId) || (dept && (myDept === 'all_area' || (myDept && dept === myDept)));
     }
     return true;
   });
