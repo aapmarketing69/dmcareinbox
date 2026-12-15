@@ -116,6 +116,18 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
   });
   const publicDir = path.join(ROOT_DIR, 'public');
 
+  // Auto-compute content hashes for app.js & styles.css so Cloudflare / browsers ALWAYS fetch fresh UI after deploy
+  function computePublicFileHash(relFile) {
+    try {
+      const buf = fs.readFileSync(path.join(publicDir, relFile));
+      return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 10);
+    } catch {
+      return String(Date.now());
+    }
+  }
+  const assetVersionCss = computePublicFileHash('styles.css');
+  const assetVersionJs = computePublicFileHash('app.js');
+
   const allowedMediaOrigins = new Set();
   for (const candidate of [config.r2PublicUrl, config.publicBaseUrl]) {
     if (!candidate) continue;
@@ -367,9 +379,23 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           return sendJson(res, 404, { error: 'Not found' });
         }
         const ext = path.extname(resolved);
+        if (relPath === 'index.html') {
+          const html = fs
+            .readFileSync(resolved, 'utf8')
+            .replace('href="/styles.css"', `href="/styles.css?v=${assetVersionCss}"`)
+            .replace('src="/app.js"', `src="/app.js?v=${assetVersionJs}"`);
+          res.writeHead(200, {
+            'Content-Type': MIME_TYPES['.html'],
+            'Content-Length': Buffer.byteLength(html),
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            'CDN-Cache-Control': 'no-store',
+          });
+          return res.end(html);
+        }
         res.writeHead(200, {
           'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-          'Cache-Control': 'no-cache',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'CDN-Cache-Control': 'no-store',
         });
         return fs.createReadStream(resolved).pipe(res);
       }
