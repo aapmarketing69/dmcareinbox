@@ -135,12 +135,17 @@ const DEFAULT_INSECURE_ENCRYPTION_KEYS = new Set([
 export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl = fetch, configOverride = {} } = {}) {
   const config = { ...getConfig(), ...configOverride };
 
-  // Fail-closed secret guard in production: refuse to boot with default/weak ENCRYPTION_KEY
-  if (config.isProduction) {
-    const encKey = String(config.encryptionKey || '').trim();
-    if (DEFAULT_INSECURE_ENCRYPTION_KEYS.has(encKey) || encKey.length < 16) {
-      throw new Error('FATAL: Production requires a strong ENCRYPTION_KEY (>= 16 characters, not a default placeholder)');
+  // Production ENCRYPTION_KEY check: warn loudly without breaking existing production DBs whose tokens/2FA are already encrypted with the current key.
+  // Opt-in strict fail-closed mode via STRICT_ENCRYPTION_KEY_GUARD=true (or configOverride.strictEncryptionKeyGuard).
+  const encKey = String(config.encryptionKey || '').trim();
+  const hasWeakEncryptionKey = DEFAULT_INSECURE_ENCRYPTION_KEYS.has(encKey) || encKey.length < 16;
+  if (config.isProduction && hasWeakEncryptionKey) {
+    const msg =
+      'Production ENCRYPTION_KEY is using a default placeholder or is shorter than 16 characters. Rotate it carefully using a re-encryption migration.';
+    if (config.strictEncryptionKeyGuard || process.env.STRICT_ENCRYPTION_KEY_GUARD === 'true') {
+      throw new Error(`FATAL: ${msg}`);
     }
+    console.warn(`[Security Warning] ${msg}`);
   }
 
   // Sliding-window brute-force rate limiters for Login & 2FA (per app instance)
@@ -1918,6 +1923,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             sseClients: sseHub.getClientCount(),
             onlineAgents: sseHub.getOnlineAgentIds(workspaceId).length,
             lastWatchdogCheckAt,
+            weakEncryptionKey: actorRank >= 3 ? hasWeakEncryptionKey : undefined,
           },
           checks: {
             db: dbCheck,

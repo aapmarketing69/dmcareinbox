@@ -3698,12 +3698,16 @@ test('32. Live Online Agent Presence (onlineAgentIds) & All Area (ALL_AREA) Cros
 });
 
 test('33. Security Hardening Suite: Rate Limiting, Role Escalation Guard, SSRF Block, Headers, Session Rotation & Slip Scope', async () => {
-  // 1. Fail-closed Production Guard refuses default/weak ENCRYPTION_KEY
+  // 1. Strict Production Guard refuses default/weak ENCRYPTION_KEY when strictEncryptionKeyGuard is enabled (non-breaking warning by default for existing DBs)
   await assert.rejects(
     () =>
       createApp({
         dbPath: ':memory:',
-        configOverride: { isProduction: true, encryptionKey: 'dev-omnichannel-secret-key-please-change' },
+        configOverride: {
+          isProduction: true,
+          strictEncryptionKeyGuard: true,
+          encryptionKey: 'dev-omnichannel-secret-key-please-change',
+        },
       }),
     /ENCRYPTION_KEY/
   );
