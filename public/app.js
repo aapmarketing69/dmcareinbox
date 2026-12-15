@@ -4865,6 +4865,16 @@ function renderActiveChat(conv) {
     meta.append(document.createTextNode(`${who} · ${formatTime(m.created_at)}`));
     if (m.delivery_method) {
       meta.title = `ช่องทางส่ง: ${m.delivery_method}`;
+      if (m.sender_type === 'agent' && (m.delivery_method === 'line_reply' || m.delivery_method === 'line_push')) {
+        const dmPill = document.createElement('span');
+        const isFree = m.delivery_method === 'line_reply';
+        dmPill.textContent = isFree ? 'ฟรี' : 'Push';
+        dmPill.title = isFree ? 'ส่งด้วย LINE Reply API (ฟรี 0 โควตา)' : 'ส่งด้วย LINE Push API (นับโควตา)';
+        dmPill.style.cssText = isFree
+          ? 'margin-left:5px;padding:0 5px;border-radius:999px;font-size:10px;font-weight:700;background:#dcfce7;color:#15803d;'
+          : 'margin-left:5px;padding:0 5px;border-radius:999px;font-size:10px;font-weight:700;background:#ffedd5;color:#c2410c;';
+        meta.append(dmPill);
+      }
     }
 
     // Read receipt indicator on outbound agent messages
@@ -8471,6 +8481,29 @@ function bindEvents() {
   els.replyForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!state.activeConversationId) return;
+    const cfg = getOrgBundleConfig();
+    const text = els.replyInput.value.trim();
+    const imgUrl = state.pendingImage?.url || null;
+    const hasCurrent = Boolean(text || imgUrl);
+    const queuedCount = countAtomicBubbles(state.pendingQueuedBubbles);
+
+    // In Smart Auto-Batch mode (10s / 5s), clicking the green "ส่งข้อความ" button with text/image
+    // queues into the auto-batch countdown identically to pressing Enter (prevents Quick Reply + click Send
+    // from firing early and burning LINE Push on the 2nd bubble).
+    if (cfg.mode === 'auto' && hasCurrent) {
+      const addingCount = (imgUrl ? 1 : 0) + (text ? 1 : 0);
+      if (queuedCount + addingCount < 5) {
+        state.pendingQueuedBubbles.push({ text, mediaUrl: imgUrl });
+        bundleTargetConvId = state.activeConversationId;
+        els.replyInput.value = '';
+        state.pendingImage = null;
+        renderPendingImage();
+        startOrResetBundleCountdown();
+        renderPendingBundleBar();
+        els.replyInput.focus();
+        return;
+      }
+    }
     await flushPendingBundleNow({ includeComposer: true });
   });
 
