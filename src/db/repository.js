@@ -693,9 +693,13 @@ export function createRepository(db, encryptionKey) {
       return { deleted: true, id: existing.id, display_name: existing.display_name, email: existing.email };
     },
 
-    updateAgentPassword(agentId, newPassword) {
+    updateAgentPassword(agentId, newPassword, { rotateSession = true } = {}) {
       const pwHash = hashPassword(newPassword);
-      db.prepare('UPDATE agents SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(pwHash, agentId);
+      if (rotateSession) {
+        db.prepare('UPDATE agents SET password_hash = ?, must_change_password = 0, session_version = COALESCE(session_version, 1) + 1 WHERE id = ?').run(pwHash, agentId);
+      } else {
+        db.prepare('UPDATE agents SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(pwHash, agentId);
+      }
     },
 
     updateAgentProfile(agentId, { displayName, fullName, birthDate } = {}) {

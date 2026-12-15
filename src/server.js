@@ -78,9 +78,17 @@ function readRawBody(req, maxBytes = 1_048_576) {
   });
 }
 
+const BASE_SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+};
+
 function sendJson(res, statusCode, data, extraHeaders = {}) {
   const payload = JSON.stringify(data);
   res.writeHead(statusCode, {
+    ...BASE_SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(payload),
     ...extraHeaders,
@@ -88,8 +96,105 @@ function sendJson(res, statusCode, data, extraHeaders = {}) {
   res.end(payload);
 }
 
+function isDisallowedSsrfUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return false;
+  if (/^\/uploads\/[a-zA-Z0-9._-]+$/.test(clean)) return false;
+  let parsed;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    return true;
+  }
+  if (parsed.protocol !== 'https:') return true;
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const DEFAULT_INSECURE_ENCRYPTION_KEYS = new Set([
+  '',
+  'dev-omnichannel-secret-key-please-change',
+  'change-this-to-a-strong-32-byte-secret-in-production',
+]);
+
 export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl = fetch, configOverride = {} } = {}) {
   const config = { ...getConfig(), ...configOverride };
+
+  // Fail-closed secret guard in production: refuse to boot with default/weak ENCRYPTION_KEY
+  if (config.isProduction) {
+    const encKey = String(config.encryptionKey || '').trim();
+    if (DEFAULT_INSECURE_ENCRYPTION_KEYS.has(encKey) || encKey.length < 16) {
+      throw new Error('FATAL: Production requires a strong ENCRYPTION_KEY (>= 16 characters, not a default placeholder)');
+    }
+  }
+
+  // Sliding-window brute-force rate limiters for Login & 2FA (per app instance)
+  const loginFailBuckets = new Map(); // key -> timestamps[]
+  const totpChallengeFails = new Map(); // tokenHash -> { count, lockedAt }
+  const burnedTotpChallenges = new Map(); // tokenHash -> burnedAt
+  const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+  const LOGIN_MAX_PER_EMAIL = 10;
+  const LOGIN_MAX_PER_IP = 30;
+  const TOTP_MAX_ATTEMPTS = 5;
+
+  function getClientIp(req) {
+    const cfIp = req.headers['cf-connecting-ip'];
+    if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim();
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim();
+    return req.socket?.remoteAddress || 'local';
+  }
+
+  function pruneAndCount(map, key, windowMs) {
+    const now = Date.now();
+    const arr = (map.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (arr.length === 0) map.delete(key);
+    else map.set(key, arr);
+    return arr;
+  }
+
+  function recordFailedLogin(ip, email) {
+    const now = Date.now();
+    for (const k of [`ip:${ip}`, `pair:${ip}::${email}`]) {
+      const arr = pruneAndCount(loginFailBuckets, k, LOGIN_WINDOW_MS);
+      arr.push(now);
+      loginFailBuckets.set(k, arr);
+    }
+    if (loginFailBuckets.size > 5000) {
+      for (const [k] of loginFailBuckets) {
+        pruneAndCount(loginFailBuckets, k, LOGIN_WINDOW_MS);
+      }
+    }
+  }
+
+  function isLoginRateLimited(ip, email) {
+    const ipFails = pruneAndCount(loginFailBuckets, `ip:${ip}`, LOGIN_WINDOW_MS);
+    const pairFails = pruneAndCount(loginFailBuckets, `pair:${ip}::${email}`, LOGIN_WINDOW_MS);
+    return pairFails.length >= LOGIN_MAX_PER_EMAIL || ipFails.length >= LOGIN_MAX_PER_IP;
+  }
+
+  function clearFailedLogin(ip, email) {
+    loginFailBuckets.delete(`pair:${ip}::${email}`);
+  }
+
+  function hashChallengeToken(tok) {
+    return crypto.createHash('sha256').update(String(tok || '')).digest('hex');
+  }
   const database = await createDatabase({ config, dbPath, pgPool });
   const { repo, db, engine: dbEngine } = database;
   const sseHub = createSseHub();
@@ -384,15 +489,21 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             .readFileSync(resolved, 'utf8')
             .replace('href="/styles.css"', `href="/styles.css?v=${assetVersionCss}"`)
             .replace('src="/app.js"', `src="/app.js?v=${assetVersionJs}"`);
-          res.writeHead(200, {
+          const htmlHeaders = {
+            ...BASE_SECURITY_HEADERS,
             'Content-Type': MIME_TYPES['.html'],
             'Content-Length': Buffer.byteLength(html),
             'Cache-Control': 'no-store, no-cache, must-revalidate',
             'CDN-Cache-Control': 'no-store',
-          });
+          };
+          if (req.headers['x-forwarded-proto'] === 'https' || String(config.publicBaseUrl || '').startsWith('https://')) {
+            htmlHeaders['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+          }
+          res.writeHead(200, htmlHeaders);
           return res.end(html);
         }
         res.writeHead(200, {
+          ...BASE_SECURITY_HEADERS,
           'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
           'Cache-Control': 'no-store, no-cache, must-revalidate',
           'CDN-Cache-Control': 'no-store',
@@ -443,10 +554,21 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         if (!email || !password) {
           return sendJson(res, 400, { error: 'กรุณากรอกอีเมลและรหัสผ่าน' });
         }
+        const clientIp = getClientIp(req);
+        if (isLoginRateLimited(clientIp, email)) {
+          return sendJson(
+            res,
+            429,
+            { error: 'กรอกรหัสผ่านผิดเกินกำหนด กรุณารอ 15 นาทีแล้วลองใหม่อีกครั้ง' },
+            { 'Retry-After': '900' }
+          );
+        }
         const rawAgent = await repo.getAgentByEmailWithHash(email);
         if (!rawAgent || !verifyPassword(password, rawAgent.password_hash)) {
+          recordFailedLogin(clientIp, email);
           return sendJson(res, 401, { error: 'อีเมลหรือรหัสผ่านไม่ถูกต้อง' });
         }
+        clearFailedLogin(clientIp, email);
         if (!rawAgent.is_active) {
           return sendJson(res, 403, { error: 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ' });
         }
@@ -507,6 +629,14 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
       if (method === 'POST' && pathname === '/api/auth/verify-2fa') {
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const tokenHash = hashChallengeToken(body.challengeToken);
+        if (burnedTotpChallenges.has(tokenHash)) {
+          return sendJson(res, 401, { error: 'รหัสยืนยันนี้ถูกใช้งานไปแล้ว กรุณากรอกอีเมลและรหัสผ่านใหม่อีกครั้ง' });
+        }
+        const failInfo = totpChallengeFails.get(tokenHash);
+        if (failInfo && failInfo.count >= TOTP_MAX_ATTEMPTS) {
+          return sendJson(res, 429, { error: 'กรอกรหัส 2FA ผิดเกิน 5 ครั้ง กรุณากรอกอีเมลและรหัสผ่านใหม่อีกครั้ง' });
+        }
         const challenge = verifySignedActionToken(body.challengeToken, 'totp_login', config);
         if (!challenge) {
           return sendJson(res, 401, { error: 'รหัสยืนยันหมดเวลาแล้ว กรุณากรอกอีเมลและรหัสผ่านใหม่อีกครั้ง' });
@@ -536,7 +666,21 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         }
 
         if (!verified) {
+          const nextCount = (failInfo?.count || 0) + 1;
+          totpChallengeFails.set(tokenHash, { count: nextCount, lockedAt: Date.now() });
+          if (nextCount >= TOTP_MAX_ATTEMPTS) {
+            return sendJson(res, 429, { error: 'กรอกรหัส 2FA ผิดเกิน 5 ครั้ง กรุณากรอกอีเมลและรหัสผ่านใหม่อีกครั้ง' });
+          }
           return sendJson(res, 401, { error: 'รหัส 2FA ไม่ถูกต้อง กรุณาตรวจสอบตัวเลข 6 หลักในแอป Authenticator' });
+        }
+        // Single-use burn: prevent replaying a valid 2FA challenge token
+        totpChallengeFails.delete(tokenHash);
+        burnedTotpChallenges.set(tokenHash, Date.now());
+        if (burnedTotpChallenges.size > 2000) {
+          const cutoff = Date.now() - 10 * 60 * 1000;
+          for (const [k, ts] of burnedTotpChallenges) {
+            if (ts < cutoff) burnedTotpChallenges.delete(k);
+          }
         }
 
         const safeUser = await repo.getAgentById(secrets.id);
@@ -606,8 +750,23 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         if (String(body.newPassword || '') === String(body.currentPassword || '')) {
           return sendJson(res, 400, { error: 'รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านชั่วคราวเดิม' });
         }
-        await repo.updateAgentPassword(authUser.id, body.newPassword);
+        const shouldRotateSession = !authUser.must_change_password;
+        await repo.updateAgentPassword(authUser.id, body.newPassword, { rotateSession: shouldRotateSession });
         const refreshedUser = await repo.getAgentById(authUser.id);
+        if (shouldRotateSession) {
+          // Issue fresh session cookie with incremented session_version so all other devices are invalidated immediately
+          const ttlMs = getSessionTtlMs(refreshedUser, config, activeWorkspace);
+          const newToken = createSessionToken(refreshedUser, config, {
+            activeWorkspaceId: activeWorkspaceId || refreshedUser.workspace_id,
+            ttlMs,
+          });
+          return sendJson(
+            res,
+            200,
+            { ok: true, user: refreshedUser },
+            { 'Set-Cookie': buildSessionCookieHeader(newToken, { secure: isHttps, maxAgeSec: Math.floor(ttlMs / 1000) }) }
+          );
+        }
         return sendJson(res, 200, { ok: true, user: refreshedUser });
       }
 
@@ -943,6 +1102,18 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       if (method === 'POST' && pathname === '/api/roles') {
         assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและ Role');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const actorRank = getAgentRank(authUser);
+        if (actorRank < 3) {
+          const reqPerms = body.permissions && typeof body.permissions === 'object' ? body.permissions : {};
+          if (deriveLegacyRoleFromPermissions(reqPerms) === 'owner') {
+            return sendJson(res, 403, { error: 'ไม่สามารถสร้าง Role ระดับเจ้าขององค์กร (Tier 1) ที่สูงกว่าสิทธิ์ของคุณได้' });
+          }
+          for (const [k, v] of Object.entries(reqPerms)) {
+            if (v === true && !hasPerm(k)) {
+              return sendJson(res, 403, { error: `ไม่สามารถมอบสิทธิ์ "${k}" ที่คุณไม่ได้ถืออยู่ได้` });
+            }
+          }
+        }
         const created = await repo.createRole({
           workspaceId,
           name: body.name,
@@ -957,6 +1128,24 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       if (method === 'PATCH' && roleItemMatch) {
         assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและ Role');
         const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const actorRank = getAgentRank(authUser);
+        if (actorRank < 3) {
+          const wsRoles = await repo.listRoles(workspaceId);
+          const targetRole = wsRoles.find((r) => r.id === roleItemMatch[1]);
+          if (targetRole && deriveLegacyRoleFromPermissions(targetRole.permissions || {}) === 'owner') {
+            return sendJson(res, 403, { error: 'ไม่สามารถแก้ไข Role ระดับเจ้าขององค์กร (Tier 1) ได้' });
+          }
+          if (body.permissions && typeof body.permissions === 'object') {
+            if (deriveLegacyRoleFromPermissions(body.permissions) === 'owner') {
+              return sendJson(res, 403, { error: 'ไม่สามารถยกระดับ Role เป็นเจ้าขององค์กร (Tier 1) ได้' });
+            }
+            for (const [k, v] of Object.entries(body.permissions)) {
+              if (v === true && !hasPerm(k)) {
+                return sendJson(res, 403, { error: `ไม่สามารถเพิ่มสิทธิ์ "${k}" ที่คุณไม่ได้ถืออยู่ได้` });
+              }
+            }
+          }
+        }
         const updated = await repo.updateRole(
           roleItemMatch[1],
           { name: body.name, color: body.color, permissions: body.permissions },
@@ -969,6 +1158,14 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
       if (method === 'DELETE' && roleItemMatch) {
         assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและ Role');
+        const actorRank = getAgentRank(authUser);
+        if (actorRank < 3) {
+          const wsRoles = await repo.listRoles(workspaceId);
+          const targetRole = wsRoles.find((r) => r.id === roleItemMatch[1]);
+          if (targetRole && deriveLegacyRoleFromPermissions(targetRole.permissions || {}) === 'owner') {
+            return sendJson(res, 403, { error: 'ไม่สามารถลบ Role ระดับเจ้าขององค์กร (Tier 1) ได้' });
+          }
+        }
         const deleted = await repo.deleteRole(roleItemMatch[1], { workspaceId });
         if (!deleted) return sendJson(res, 404, { error: 'ไม่พบ Role นี้' });
         sseHub.broadcast('roles:updated', { roles: await repo.listRoles(workspaceId) }, { workspaceId });
@@ -1443,10 +1640,13 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       if (method === 'GET' && pathname === '/api/slip-checks') {
         const status = url.searchParams.get('status') || 'all';
         const q = url.searchParams.get('q') || '';
-        const [slips, pendingCount] = await Promise.all([
-          repo.listSlipChecks({ workspaceId, status, q }),
-          repo.countPendingSlipChecks(workspaceId),
-        ]);
+        const rawSlips = await repo.listSlipChecks({ workspaceId, status, q });
+        const slips = allowedChannelIds === null
+          ? rawSlips
+          : rawSlips.filter((s) => !s.channel_id || allowedChannelIds.includes(s.channel_id) || s.submitted_by_agent_id === authUser.id);
+        const pendingCount = allowedChannelIds === null
+          ? await repo.countPendingSlipChecks(workspaceId)
+          : slips.filter((s) => s.status === 'pending').length;
         return sendJson(res, 200, {
           slips,
           pendingCount,
@@ -1503,7 +1703,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           summary: `ส่งสลิปให้หัวหน้าตรวจ (${slip.customer_name || 'ลูกค้า'}${slip.claimed_amount ? ` · ${slip.claimed_amount}฿` : ''}${dup ? ' · ⚠️ สลิปซ้ำ' : ''})`,
           details: { bankName: slip.bank_name, transRef: slip.trans_ref, claimedAmount: slip.claimed_amount, duplicate: Boolean(dup) },
         });
-        sseHub.broadcast('slip_check_updated', { workspaceId, action: 'created', slip, pendingCount });
+        sseHub.broadcast('slip_check_updated', { workspaceId, action: 'created', slip, pendingCount }, { workspaceId });
         return sendJson(res, 201, { slip, pendingCount });
       }
 
@@ -1531,7 +1731,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           summary: `ตรวจสลิป ${updated.customer_name || ''} → ${updated.status === 'approved' ? '✅ ยอดเข้าจริง' : updated.status === 'rejected' ? '❌ ไม่ผ่าน/ไม่พบยอด' : 'รอตรวจใหม่'}`,
           details: { status: updated.status, reviewNote: updated.review_note, transRef: updated.trans_ref },
         });
-        sseHub.broadcast('slip_check_updated', { workspaceId, action: 'reviewed', slip: updated, pendingCount });
+        sseHub.broadcast('slip_check_updated', { workspaceId, action: 'reviewed', slip: updated, pendingCount }, { workspaceId });
         return sendJson(res, 200, { slip: updated, pendingCount });
       }
 
@@ -1542,7 +1742,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         const deleted = await repo.deleteSlipCheck(slipIdMatch[1], workspaceId);
         if (!deleted) return sendJson(res, 404, { error: 'ไม่พบรายการตรวจสลิปนี้' });
         const pendingCount = await repo.countPendingSlipChecks(workspaceId);
-        sseHub.broadcast('slip_check_updated', { workspaceId, action: 'deleted', id: slipIdMatch[1], pendingCount });
+        sseHub.broadcast('slip_check_updated', { workspaceId, action: 'deleted', id: slipIdMatch[1], pendingCount }, { workspaceId });
         return sendJson(res, 200, { ...deleted, pendingCount });
       }
 
@@ -1966,6 +2166,9 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         assertWorkspaceMatch(campaign.workspace_id);
 
         let imageUrls = Array.isArray(body.imageUrls) ? body.imageUrls.filter(Boolean) : [];
+        if (imageUrls.some((u) => isDisallowedSsrfUrl(u))) {
+          return sendJson(res, 400, { error: 'ไม่อนุญาตให้ใช้ URL ภายในหรือ URL ที่ไม่ปลอดภัยในการตรวจหลักฐาน' });
+        }
         if (imageUrls.length === 0) {
           const msgs = await repo.getConversationMessages(conv.id);
           imageUrls = msgs
@@ -1983,6 +2186,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             repo,
             uploadService,
             fetchImpl,
+            allowedOrigins: allowedMediaOrigins,
           });
         } else {
           // Enforce Workspace AI Pro Subscription Gate
@@ -1999,6 +2203,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             uploadService,
             config,
             fetchImpl,
+            allowedOrigins: allowedMediaOrigins,
             mockScenario: body.mockScenario || 'auto',
           });
         }

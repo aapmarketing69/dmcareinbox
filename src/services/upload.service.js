@@ -295,8 +295,9 @@ export function createUploadService(uploadsDir, { r2Config = null, fetchImpl = f
 
     resolveUpload(filename) {
       if (!filename || !/^[a-zA-Z0-9._-]+$/.test(filename)) return null;
-      const resolved = path.resolve(uploadsDir, filename);
-      if (!resolved.startsWith(path.resolve(uploadsDir))) return null;
+      const baseDir = path.resolve(uploadsDir);
+      const resolved = path.resolve(baseDir, filename);
+      if (!resolved.startsWith(`${baseDir}${path.sep}`)) return null;
       if (!fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) return null;
       const ext = path.extname(resolved).toLowerCase();
       return {

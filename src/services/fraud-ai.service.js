@@ -5,7 +5,7 @@ import fs from 'node:fs';
  * Computes exact SHA-256 hash & Base64 binary for an evidence image
  * (supports both local /uploads/... files and remote Cloudflare R2 https://... URLs).
  */
-export async function computeImageFingerprint(mediaUrl, uploadService, fetchImpl = fetch) {
+export async function computeImageFingerprint(mediaUrl, uploadService, fetchImpl = fetch, { allowedOrigins = null } = {}) {
   if (!mediaUrl) return null;
   const rawUrl = String(mediaUrl);
   const match = rawUrl.match(/^\/uploads\/([a-zA-Z0-9._-]+)$/);
@@ -22,21 +22,32 @@ export async function computeImageFingerprint(mediaUrl, uploadService, fetchImpl
     }
   }
 
-  if (/^https:\/\//i.test(rawUrl)) {
+  // Strict SSRF protection: ONLY fetch remote HTTPS images from trusted origins (Cloudflare R2 / Public Base URL)
+  if (/^https:\/\//i.test(rawUrl) && allowedOrigins instanceof Set && allowedOrigins.size > 0) {
+    let parsedOrigin = '';
     try {
-      const res = await fetchImpl(rawUrl, { signal: AbortSignal.timeout(10_000) });
-      if (res.ok) {
-        const mimeType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
-        const buf = Buffer.from(await res.arrayBuffer());
-        return {
-          hash: crypto.createHash('sha256').update(buf).digest('hex'),
-          mimeType,
-          base64: buf.toString('base64'),
-          size: buf.length,
-        };
-      }
+      parsedOrigin = new URL(rawUrl).origin;
     } catch {
-      // Fall back to URL hash if remote image temporarily unreachable
+      parsedOrigin = '';
+    }
+    if (parsedOrigin && allowedOrigins.has(parsedOrigin)) {
+      try {
+        const res = await fetchImpl(rawUrl, { signal: AbortSignal.timeout(10_000) });
+        if (res.ok) {
+          const mimeType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length <= 12 * 1024 * 1024) {
+            return {
+              hash: crypto.createHash('sha256').update(buf).digest('hex'),
+              mimeType,
+              base64: buf.toString('base64'),
+              size: buf.length,
+            };
+          }
+        }
+      } catch {
+        // Fall back to URL hash if remote image temporarily unreachable
+      }
     }
   }
 
@@ -278,6 +289,7 @@ export async function verifyEvidenceBundle({
   uploadService,
   config,
   fetchImpl = fetch,
+  allowedOrigins = null,
   mockScenario = 'auto',
 }) {
   if (!Array.isArray(imageUrls) || imageUrls.length === 0) {
@@ -288,7 +300,7 @@ export async function verifyEvidenceBundle({
 
   const images = [];
   for (const url of imageUrls) {
-    const fp = await computeImageFingerprint(url, uploadService, fetchImpl);
+    const fp = await computeImageFingerprint(url, uploadService, fetchImpl, { allowedOrigins });
     images.push({ url, ...(fp || {}) });
   }
 
@@ -407,6 +419,7 @@ export async function createManualEvidenceSubmission({
   repo,
   uploadService,
   fetchImpl = fetch,
+  allowedOrigins = null,
 }) {
   if (!Array.isArray(imageUrls) || imageUrls.length === 0) {
     const err = new Error('กรุณาเลือกรูปหลักฐานอย่างน้อย 1 รูป');
@@ -416,7 +429,7 @@ export async function createManualEvidenceSubmission({
 
   const hashes = [];
   for (const url of imageUrls) {
-    const fp = await computeImageFingerprint(url, uploadService, fetchImpl);
+    const fp = await computeImageFingerprint(url, uploadService, fetchImpl, { allowedOrigins });
     if (fp?.hash) hashes.push(fp.hash);
   }
 

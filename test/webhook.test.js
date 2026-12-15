@@ -2014,25 +2014,66 @@ test('v1.1 TOTP 2FA (RFC 6238, offline QR SVG, 2-step login, 1-time recovery cod
   assert.equal(okStep2.json().authenticated, true);
   assert.ok(String(okStep2.headers['Set-Cookie'] || '').startsWith('dmcare_session='));
 
-  // 5. Recovery code works ONCE and cannot be reused
+  // Replaying an already-used challengeToken must be rejected (single-use)
+  const replayBurnedChallenge = await app.inject({
+    method: 'POST',
+    url: '/api/auth/verify-2fa',
+    headers: { 'Content-Type': 'application/json' },
+    body: { challengeToken: step1.json().challengeToken, code: generateTotpCode(setup.secret) },
+  });
+  assert.equal(replayBurnedChallenge.status, 401);
+
+  // 5. Recovery code works ONCE (with a fresh login challengeToken) and cannot be reused
+  const recStep1 = await app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: { 'Content-Type': 'application/json' },
+    body: { email: 'ton@shop.local', password: 'agent1234' },
+  });
+  assert.equal(recStep1.status, 200);
   const recCode = enabledData.recoveryCodes[0];
   const recLogin1 = await app.inject({
     method: 'POST',
     url: '/api/auth/verify-2fa',
     headers: { 'Content-Type': 'application/json' },
-    body: { challengeToken: step1.json().challengeToken, code: recCode },
+    body: { challengeToken: recStep1.json().challengeToken, code: recCode },
   });
   assert.equal(recLogin1.status, 200);
   assert.equal(recLogin1.json().usedRecoveryCode, true);
   assert.equal(recLogin1.json().remainingRecoveryCodes, 7);
 
+  const recStep2 = await app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: { 'Content-Type': 'application/json' },
+    body: { email: 'ton@shop.local', password: 'agent1234' },
+  });
+  assert.equal(recStep2.status, 200);
   const recLoginReplay = await app.inject({
     method: 'POST',
     url: '/api/auth/verify-2fa',
     headers: { 'Content-Type': 'application/json' },
-    body: { challengeToken: step1.json().challengeToken, code: recCode },
+    body: { challengeToken: recStep2.json().challengeToken, code: recCode },
   });
   assert.equal(recLoginReplay.status, 401);
+
+  // 5b. 2FA brute-force rate limit: 5 failed attempts on same challengeToken -> 5th triggers 429 lock
+  for (let i = 0; i < 3; i += 1) {
+    const bf = await app.inject({
+      method: 'POST',
+      url: '/api/auth/verify-2fa',
+      headers: { 'Content-Type': 'application/json' },
+      body: { challengeToken: recStep2.json().challengeToken, code: '000000' },
+    });
+    assert.equal(bf.status, 401);
+  }
+  const bfLocked = await app.inject({
+    method: 'POST',
+    url: '/api/auth/verify-2fa',
+    headers: { 'Content-Type': 'application/json' },
+    body: { challengeToken: recStep2.json().challengeToken, code: '000000' },
+  });
+  assert.equal(bfLocked.status, 429);
 
   // 6. Manager can unlock (reset) a team member's 2FA via PATCH /api/agents/:id (requires re-enrolling 2FA)
   const unlockRes = await app.inject({
@@ -3654,4 +3695,142 @@ test('32. Live Online Agent Presence (onlineAgentIds) & All Area (ALL_AREA) Cros
   await app.inject({ method: 'DELETE', url: `/api/team-board/announcements/${annAId}` });
   await app.inject({ method: 'DELETE', url: `/api/team-board/tasks/${taskBId}` });
   await app.inject({ method: 'DELETE', url: `/api/agents/${allAreaId}` });
+});
+
+test('33. Security Hardening Suite: Rate Limiting, Role Escalation Guard, SSRF Block, Headers, Session Rotation & Slip Scope', async () => {
+  // 1. Fail-closed Production Guard refuses default/weak ENCRYPTION_KEY
+  await assert.rejects(
+    () =>
+      createApp({
+        dbPath: ':memory:',
+        configOverride: { isProduction: true, encryptionKey: 'dev-omnichannel-secret-key-please-change' },
+      }),
+    /ENCRYPTION_KEY/
+  );
+
+  // 2. HTTP Security Headers present on HTML & API responses
+  const htmlRes = await app.rawInject({ method: 'GET', url: '/' });
+  assert.equal(htmlRes.status, 200);
+  assert.equal(htmlRes.headers['X-Frame-Options'], 'DENY');
+  assert.equal(htmlRes.headers['X-Content-Type-Options'], 'nosniff');
+  assert.equal(htmlRes.headers['Referrer-Policy'], 'strict-origin-when-cross-origin');
+
+  const apiRes = await app.inject({ method: 'GET', url: '/health' });
+  assert.equal(apiRes.headers['X-Frame-Options'], 'DENY');
+  assert.equal(apiRes.headers['X-Content-Type-Options'], 'nosniff');
+
+  // 3. Login brute-force rate limiter triggers 429 on 11th failed attempt for same IP+email
+  for (let i = 0; i < 10; i += 1) {
+    const fail = await app.rawInject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.77' },
+      body: { email: 'bruteforce_target@shop.local', password: 'wrongpassword' },
+    });
+    assert.equal(fail.status, 401);
+  }
+  const rateLimited = await app.rawInject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.77' },
+    body: { email: 'bruteforce_target@shop.local', password: 'wrongpassword' },
+  });
+  assert.equal(rateLimited.status, 429);
+
+  // 4. Tier 2 supervisor with can_manage_agents (without can_manage_channels) CANNOT escalate privileges via POST/PATCH /api/roles
+  const t2Create = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'Tier2 SecTest',
+      email: 't2_sec@shop.local',
+      password: 'password123',
+      role: 'supervisor',
+      permissions: { can_manage_agents: true, can_see_all_channels: true, can_manage_channels: false },
+    },
+  });
+  assert.equal(t2Create.status, 201);
+  const t2Id = t2Create.json().agent.id;
+  app.db.prepare('UPDATE agents SET must_change_password = 0, must_setup_2fa = 0 WHERE id = ?').run(t2Id);
+
+  const t2Login = await app.rawInject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.88' },
+    body: { email: 't2_sec@shop.local', password: 'password123' },
+  });
+  const t2CookieOld = (t2Login.headers['set-cookie'] || t2Login.headers['Set-Cookie']).split(';')[0];
+
+  const escalateRoleCreate = await app.rawInject({
+    method: 'POST',
+    url: '/api/roles',
+    headers: { 'Content-Type': 'application/json', Cookie: t2CookieOld },
+    body: {
+      name: 'Fake Owner',
+      permissions: { can_manage_agents: true, can_manage_channels: true, can_see_all_channels: true },
+    },
+  });
+  assert.equal(escalateRoleCreate.status, 403);
+
+  // 5. Password change rotates session_version -> old cookie from another device is immediately rejected (401), new cookie works!
+  const pwChangeRes = await app.rawInject({
+    method: 'POST',
+    url: '/api/auth/change-password',
+    headers: { 'Content-Type': 'application/json', Cookie: t2CookieOld },
+    body: { currentPassword: 'password123', newPassword: 'NewStrongPassword99!' },
+  });
+  assert.equal(pwChangeRes.status, 200);
+  const t2CookieNew = (pwChangeRes.headers['set-cookie'] || pwChangeRes.headers['Set-Cookie']).split(';')[0];
+  assert.ok(t2CookieNew && t2CookieNew !== t2CookieOld);
+
+  const oldDeviceCheck = await app.rawInject({ method: 'GET', url: '/api/channels', headers: { Cookie: t2CookieOld } });
+  assert.equal(oldDeviceCheck.status, 401);
+  const newDeviceCheck = await app.rawInject({ method: 'GET', url: '/api/channels', headers: { Cookie: t2CookieNew } });
+  assert.equal(newDeviceCheck.status, 200);
+
+  // 6. SSRF Protection on verify-evidence blocks internal metadata / loopback URLs (400)
+  const convs = (await app.inject({ method: 'GET', url: '/api/conversations' })).json().conversations;
+  const camps = (await app.inject({ method: 'GET', url: '/api/campaigns' })).json().campaigns;
+  if (convs.length > 0 && camps.length > 0) {
+    const ssrfMeta = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${convs[0].id}/verify-evidence`,
+      headers: { 'Content-Type': 'application/json' },
+      body: { campaignId: camps[0].id, imageUrls: ['http://169.254.169.254/metadata/v1/'] },
+    });
+    assert.equal(ssrfMeta.status, 400);
+
+    const ssrfLoopback = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${convs[0].id}/verify-evidence`,
+      headers: { 'Content-Type': 'application/json' },
+      body: { campaignId: camps[0].id, imageUrls: ['https://127.0.0.1:8000/api'] },
+    });
+    assert.equal(ssrfLoopback.status, 400);
+  }
+
+  // 7. Slip Queue per-channel isolation: Tier 3 agent restricted to ch_line_a1 does NOT see slips from ch_line_a4
+  const slipHidden = await app.inject({
+    method: 'POST',
+    url: '/api/slip-checks',
+    headers: { 'Content-Type': 'application/json' },
+    body: { channelId: 'ch_line_a4', customerName: 'Secret Shop A4', imageUrl: '/uploads/secret_a4.png', claimedAmount: 500 },
+  });
+  assert.equal(slipHidden.status, 201);
+  const hiddenSlipId = slipHidden.json().slip.id;
+
+  const tonLogin = await app.rawInject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.99' },
+    body: { email: 'ton@shop.local', password: 'agent1234' },
+  });
+  const tonCookie = (tonLogin.headers['set-cookie'] || tonLogin.headers['Set-Cookie']).split(';')[0];
+  const tonSlips = (await app.rawInject({ method: 'GET', url: '/api/slip-checks', headers: { Cookie: tonCookie } })).json().slips;
+  assert.equal(tonSlips.some((s) => s.id === hiddenSlipId), false, 'Restricted Tier 3 must not see slips from unauthorized channel a4');
+
+  // Cleanup
+  await app.inject({ method: 'DELETE', url: `/api/slip-checks/${hiddenSlipId}` });
+  await app.inject({ method: 'DELETE', url: `/api/agents/${t2Id}` });
 });

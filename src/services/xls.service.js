@@ -90,8 +90,12 @@ function parseCsvRows(text) {
  */
 function readZipEntries(buffer) {
   const entries = new Map();
+  const MAX_ENTRIES = 200;
+  const MAX_ENTRY_OUT_BYTES = 20 * 1024 * 1024; // 20 MB per entry cap (anti-Zip Bomb)
+  const MAX_TOTAL_OUT_BYTES = 40 * 1024 * 1024; // 40 MB total cap
+  let totalInflated = 0;
   let offset = 0;
-  while (offset + 30 <= buffer.length) {
+  while (offset + 30 <= buffer.length && entries.size < MAX_ENTRIES) {
     const sig = buffer.readUInt32LE(offset);
     if (sig !== 0x04034b50) {
       offset += 1;
@@ -108,13 +112,18 @@ function readZipEntries(buffer) {
 
     const rawSlice = buffer.subarray(dataStart, dataEnd);
     try {
+      let inflated = null;
       if (compression === 0) {
-        entries.set(name, rawSlice);
+        if (rawSlice.length <= MAX_ENTRY_OUT_BYTES) inflated = rawSlice;
       } else if (compression === 8) {
-        entries.set(name, zlib.inflateRawSync(rawSlice));
+        inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: MAX_ENTRY_OUT_BYTES });
+      }
+      if (inflated && totalInflated + inflated.length <= MAX_TOTAL_OUT_BYTES) {
+        totalInflated += inflated.length;
+        entries.set(name, inflated);
       }
     } catch {
-      // Skip unreadable entry
+      // Skip unreadable or oversized (Zip Bomb) entry
     }
     offset = dataEnd;
   }

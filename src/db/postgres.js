@@ -1264,11 +1264,18 @@ export function createPgRepository(pool, encryptionKey) {
       return { deleted: true, id: existing.id, display_name: existing.display_name, email: existing.email };
     },
 
-    async updateAgentPassword(agentId, newPassword) {
-      await pool.query('UPDATE agents SET password_hash = $1, must_change_password = 0 WHERE id = $2', [
-        hashPassword(newPassword),
-        agentId,
-      ]);
+    async updateAgentPassword(agentId, newPassword, { rotateSession = true } = {}) {
+      if (rotateSession) {
+        await pool.query('UPDATE agents SET password_hash = $1, must_change_password = 0, session_version = COALESCE(session_version, 1) + 1 WHERE id = $2', [
+          hashPassword(newPassword),
+          agentId,
+        ]);
+      } else {
+        await pool.query('UPDATE agents SET password_hash = $1, must_change_password = 0 WHERE id = $2', [
+          hashPassword(newPassword),
+          agentId,
+        ]);
+      }
     },
 
     async updateAgentProfile(agentId, { displayName, fullName, birthDate } = {}) {
