@@ -29,7 +29,19 @@ export function resolveDashboardRange(range = '30d', { startDate = '', endDate =
   let startMs;
   let endMs = nowMs;
 
-  if (range === 'custom') {
+  if (range === 'day') {
+    const parsedDay = parseYmdBangkokStartMs(startDate);
+    if (parsedDay !== null) {
+      startMs = parsedDay;
+      endMs = parsedDay + 86_400_000 - 1;
+    } else {
+      startMs = todayStartMs;
+      endMs = todayStartMs + 86_400_000 - 1;
+    }
+  } else if (range === 'yesterday') {
+    startMs = todayStartMs - 86_400_000;
+    endMs = todayStartMs - 1;
+  } else if (range === 'custom') {
     const parsedStart = parseYmdBangkokStartMs(startDate);
     const parsedEndStart = parseYmdBangkokStartMs(endDate);
     if (parsedStart !== null) {
@@ -38,7 +50,7 @@ export function resolveDashboardRange(range = '30d', { startDate = '', endDate =
       if (endMs < startMs) endMs = startMs + 86_400_000 - 1;
     } else {
       range = '30d';
-      startMs = nowMs - 30 * 86_400_000;
+      startMs = todayStartMs - 29 * 86_400_000;
     }
   } else if (range === 'today') {
     startMs = todayStartMs;

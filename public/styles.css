@@ -6290,3 +6290,274 @@ dialog.soidao-popup-modal {
 .shop-color-pop-org-btn:hover {
   background: #dbeafe;
 }
+
+/* --- Dashboard v1.5: Daily Filter Strip & Readable Interactive Trend Chart --- */
+.dash-filter-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.dash-range-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dash-trend-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dash-trend-mode-tabs {
+  display: inline-flex;
+  background: #f1f5f9;
+  padding: 2px;
+  border-radius: 8px;
+  gap: 2px;
+}
+
+.dash-trend-tab {
+  border: none;
+  background: transparent;
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.dash-trend-tab.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+}
+
+.lg-dot.follow { background: #14b8a6; }
+
+.dash-trend-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  height: 178px;
+  padding-top: 14px;
+}
+
+.dash-trend-yaxis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  padding-bottom: 24px;
+  min-width: 34px;
+  font-size: 10px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.dash-trend-plot {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 0 4px 24px;
+  background-image:
+    linear-gradient(to bottom, #e2e8f0 1px, transparent 1px),
+    linear-gradient(to bottom, #f1f5f9 1px, transparent 1px);
+  background-size: 100% 50%, 100% 25%;
+  background-position: 0 0;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.dash-trend-col {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 24px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  cursor: pointer;
+  border-radius: 6px 6px 0 0;
+  transition: background 0.12s ease;
+}
+
+.dash-trend-col:hover {
+  background: rgba(37, 99, 235, 0.06);
+}
+
+.dash-trend-bars {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 2px;
+}
+
+.dash-trend-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  height: 100%;
+  flex: 0 1 18px;
+  max-width: 22px;
+  min-width: 6px;
+}
+
+.dash-trend-val {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #334155;
+  margin-bottom: 2px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-trend-bar {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  transition: height 0.2s ease, opacity 0.15s ease;
+}
+
+.dash-trend-bar.in { background: linear-gradient(180deg, #3b82f6, #2563eb); }
+.dash-trend-bar.out { background: linear-gradient(180deg, #34d399, #10b981); }
+.dash-trend-bar.follow { background: linear-gradient(180deg, #2dd4bf, #0d9488); }
+.dash-trend-bar.blk { background: linear-gradient(180deg, #f87171, #ef4444); }
+
+.dash-trend-xlbl {
+  position: absolute;
+  bottom: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #64748b;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.dash-trend-blk-dot {
+  position: absolute;
+  top: -12px;
+  right: 2px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #dc2626;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 999px;
+  padding: 0 4px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.dash-trend-tooltip {
+  position: fixed;
+  z-index: 9600;
+  pointer-events: none;
+  background: #0f172a;
+  color: #f8fafc;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.32);
+  min-width: 185px;
+}
+
+.dash-trend-tooltip.hidden {
+  display: none;
+}
+
+.dash-trend-tt-title {
+  font-weight: 800;
+  font-size: 12px;
+  color: #fff;
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.dash-trend-tt-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dash-trend-tt-hint {
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 10.5px;
+  color: #93c5fd;
+}
+
+.dash-single-day-card {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+}
+
+.dash-sd-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.dash-sd-lbl {
+  width: 96px;
+  font-weight: 700;
+  color: #334155;
+  flex-shrink: 0;
+}
+
+.dash-sd-track {
+  flex: 1;
+  height: 16px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.dash-sd-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.dash-sd-val {
+  width: 66px;
+  text-align: right;
+  font-weight: 800;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}

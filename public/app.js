@@ -507,6 +507,11 @@ const els = {
   dashHeading: document.getElementById('dashHeading'),
   dashSubheading: document.getElementById('dashSubheading'),
   dashRangeSelect: document.getElementById('dashRangeSelect'),
+  dashRangePills: document.getElementById('dashRangePills'),
+  dashSingleDayWrap: document.getElementById('dashSingleDayWrap'),
+  dashSingleDate: document.getElementById('dashSingleDate'),
+  dashPrevDayBtn: document.getElementById('dashPrevDayBtn'),
+  dashNextDayBtn: document.getElementById('dashNextDayBtn'),
   dashCustomDateWrap: document.getElementById('dashCustomDateWrap'),
   dashStartDate: document.getElementById('dashStartDate'),
   dashEndDate: document.getElementById('dashEndDate'),
@@ -516,6 +521,9 @@ const els = {
   dashKpiGrid: document.getElementById('dashKpiGrid'),
   dashPeakSummary: document.getElementById('dashPeakSummary'),
   dashPeakChart: document.getElementById('dashPeakChart'),
+  dashTrendSummary: document.getElementById('dashTrendSummary'),
+  dashTrendModeTabs: document.getElementById('dashTrendModeTabs'),
+  dashTrendLegend: document.getElementById('dashTrendLegend'),
   dashTrendChart: document.getElementById('dashTrendChart'),
   dashChannelsBody: document.getElementById('dashChannelsBody'),
   dashTeamFilterPills: document.getElementById('dashTeamFilterPills'),
@@ -4107,11 +4115,43 @@ function makeKpiCard(label, value, sub = '', accent = '') {
   return card;
 }
 
+function getBangkokTodayYmd() {
+  const bkk = new Date(Date.now() + 7 * 3_600_000);
+  return `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
+}
+
+function shiftYmd(ymd, deltaDays) {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(String(ymd || '')) ? String(ymd) : getBangkokTodayYmd();
+  const [y, m, d] = base.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+function syncDashRangeControlsUI(range) {
+  if (els.dashRangeSelect) els.dashRangeSelect.value = range;
+  if (els.dashRangePills) {
+    els.dashRangePills.querySelectorAll('[data-dash-range]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.dashRange === range);
+    });
+  }
+  els.dashSingleDayWrap?.classList.toggle('hidden', range !== 'day');
+  els.dashCustomDateWrap?.classList.toggle('hidden', range !== 'custom');
+  if (range === 'day' && els.dashSingleDate && !els.dashSingleDate.value) {
+    els.dashSingleDate.value = getBangkokTodayYmd();
+  }
+}
+
 async function loadWorkspaceDashboard(range = els.dashRangeSelect.value || '30d') {
   try {
+    syncDashRangeControlsUI(range);
     const slaTargetMin = Number(els.dashSlaSelect?.value || localStorage.getItem('dmcare_sla_target') || 3);
     const params = new URLSearchParams({ range, slaTargetMin: String(slaTargetMin) });
-    if (range === 'custom') {
+    if (range === 'day') {
+      const targetDay = els.dashSingleDate?.value || getBangkokTodayYmd();
+      if (els.dashSingleDate) els.dashSingleDate.value = targetDay;
+      params.set('startDate', targetDay);
+      params.set('endDate', targetDay);
+    } else if (range === 'custom') {
       if (els.dashStartDate?.value) params.set('startDate', els.dashStartDate.value);
       if (els.dashEndDate?.value) params.set('endDate', els.dashEndDate.value);
     }
@@ -4159,46 +4199,287 @@ function renderDashPeakChart(peakData) {
   els.dashPeakChart.replaceChildren(...cols);
 }
 
+let dashTrendTooltipEl = null;
+
+function ensureDashTrendTooltip() {
+  if (dashTrendTooltipEl) return dashTrendTooltipEl;
+  const el = document.createElement('div');
+  el.className = 'dash-trend-tooltip hidden';
+  document.body.appendChild(el);
+  dashTrendTooltipEl = el;
+  return el;
+}
+
+function hideDashTrendTooltip() {
+  dashTrendTooltipEl?.classList.add('hidden');
+}
+
+function showDashTrendTooltip(d, clientX, clientY) {
+  const tt = ensureDashTrendTooltip();
+  const replyRatio = d.inbound > 0 ? Math.round((d.outbound / d.inbound) * 100) : 0;
+  const title = document.createElement('div');
+  title.className = 'dash-trend-tt-title';
+  title.textContent = `📅 ${d.label} (${d.date})`;
+
+  const makeRow = (lbl, val, color) => {
+    const r = document.createElement('div');
+    r.className = 'dash-trend-tt-row';
+    const l = document.createElement('span');
+    l.textContent = lbl;
+    const v = document.createElement('strong');
+    v.style.color = color || '#fff';
+    v.textContent = val;
+    r.append(l, v);
+    return r;
+  };
+
+  const hint = document.createElement('div');
+  hint.className = 'dash-trend-tt-hint';
+  hint.textContent = '💡 คลิกแท่งเพื่อเจาะดูข้อมูลเฉพาะวันนี้';
+
+  tt.replaceChildren(
+    title,
+    makeRow('🔵 ข้อความลูกค้าเข้า', `${(d.inbound || 0).toLocaleString()}`, '#93c5fd'),
+    makeRow('🟢 แอดมินตอบกลับ', `${(d.outbound || 0).toLocaleString()}${d.inbound > 0 ? ` (${replyRatio}%)` : ''}`, '#6ee7b7'),
+    makeRow('➕ แอดใหม่ (LINE)', `+${(d.follows || 0).toLocaleString()}`, '#5eead4'),
+    makeRow('🔓 ปลดบล็อก', `+${(d.unblocks || 0).toLocaleString()}`, '#cbd5e1'),
+    makeRow('🔴 บล็อก', `-${(d.blocks || 0).toLocaleString()}`, '#fca5a5'),
+    hint
+  );
+  tt.classList.remove('hidden');
+
+  const w = tt.offsetWidth || 200;
+  const h = tt.offsetHeight || 150;
+  let left = clientX + 14;
+  if (left + w > window.innerWidth - 10) left = Math.max(10, clientX - w - 14);
+  let top = clientY - h - 10;
+  if (top < 10) top = Math.min(window.innerHeight - h - 10, clientY + 14);
+  tt.style.left = `${left}px`;
+  tt.style.top = `${top}px`;
+}
+
+function formatCompactAxisNum(n) {
+  const num = Number(n || 0);
+  if (num >= 1000) {
+    const k = num / 1000;
+    return `${k >= 10 ? Math.round(k) : Number(k.toFixed(1))}k`;
+  }
+  return String(Math.round(num));
+}
+
 function renderDashTrendChart(trends = []) {
   if (!els.dashTrendChart) return;
+  hideDashTrendTooltip();
+  const mode = state.dashTrendMode || 'messages';
+
+  if (els.dashTrendModeTabs) {
+    els.dashTrendModeTabs.querySelectorAll('[data-trend-mode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.trendMode === mode);
+    });
+  }
+
+  if (els.dashTrendLegend) {
+    const legendItems = mode === 'audience'
+      ? [
+          { cls: 'follow', text: 'แอดใหม่ (Follow)' },
+          { cls: 'blk', text: 'บล็อก (Unfollow)' },
+        ]
+      : [
+          { cls: 'in', text: 'ลูกค้าเข้า' },
+          { cls: 'out', text: 'แอดมินตอบ' },
+          { cls: 'blk', text: 'ป้ายแดง = ยอดบล็อกวันนั้น' },
+        ];
+    els.dashTrendLegend.replaceChildren(
+      ...legendItems.map((it) => {
+        const sp = document.createElement('span');
+        const dot = document.createElement('i');
+        dot.className = `lg-dot ${it.cls}`;
+        sp.append(dot, it.text);
+        return sp;
+      })
+    );
+  }
+
   if (!trends.length) {
+    if (els.dashTrendSummary) els.dashTrendSummary.textContent = 'ยังไม่มีข้อมูลในช่วงเวลานี้';
     els.dashTrendChart.textContent = 'ยังไม่มีข้อมูลแนวโน้มรายวัน';
     return;
   }
-  const maxVal = Math.max(1, ...trends.map((d) => Math.max(d.inbound || 0, d.outbound || 0, d.blocks || 0)));
-  const stepLabel = trends.length > 16 ? Math.ceil(trends.length / 8) : 1;
-  const cols = trends.map((d, idx) => {
+
+  // Single-day view (Today / Yesterday / Single Day): show clean horizontal breakdown card instead of 1 skinny bar
+  if (trends.length === 1) {
+    const d = trends[0];
+    if (els.dashTrendSummary) {
+      els.dashTrendSummary.textContent = `สรุปข้อมูลประจำวัน ${d.label} (${d.date}) · แยกสัดส่วนชัดเจน`;
+    }
+    const card = document.createElement('div');
+    card.className = 'dash-single-day-card';
+    const items = mode === 'audience'
+      ? [
+          { lbl: '➕ แอดใหม่', val: d.follows || 0, bg: 'linear-gradient(90deg,#14b8a6,#0d9488)' },
+          { lbl: '🔓 ปลดบล็อก', val: d.unblocks || 0, bg: 'linear-gradient(90deg,#38bdf8,#0284c7)' },
+          { lbl: '🔴 บล็อก', val: d.blocks || 0, bg: 'linear-gradient(90deg,#f87171,#dc2626)' },
+        ]
+      : [
+          { lbl: '🔵 ข้อความเข้า', val: d.inbound || 0, bg: 'linear-gradient(90deg,#3b82f6,#2563eb)' },
+          { lbl: '🟢 แอดมินตอบ', val: d.outbound || 0, bg: 'linear-gradient(90deg,#34d399,#10b981)' },
+          { lbl: '➕ แอดใหม่', val: d.follows || 0, bg: 'linear-gradient(90deg,#14b8a6,#0d9488)' },
+          { lbl: '🔴 บล็อก', val: d.blocks || 0, bg: 'linear-gradient(90deg,#f87171,#dc2626)' },
+        ];
+    const maxItem = Math.max(1, ...items.map((i) => i.val));
+    for (const it of items) {
+      const row = document.createElement('div');
+      row.className = 'dash-sd-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'dash-sd-lbl';
+      lbl.textContent = it.lbl;
+      const track = document.createElement('div');
+      track.className = 'dash-sd-track';
+      const fill = document.createElement('div');
+      fill.className = 'dash-sd-fill';
+      fill.style.background = it.bg;
+      fill.style.width = it.val > 0 ? `${Math.max(4, Math.round((it.val / maxItem) * 100))}%` : '0%';
+      track.append(fill);
+      const val = document.createElement('span');
+      val.className = 'dash-sd-val';
+      val.textContent = it.val.toLocaleString();
+      row.append(lbl, track, val);
+      card.append(row);
+    }
+    els.dashTrendChart.replaceChildren(card);
+    return;
+  }
+
+  // Smart Auto-Trim leading all-zero days so active days aren't squished to the right edge
+  const firstActiveIdx = trends.findIndex(
+    (d) => (d.inbound || 0) > 0 || (d.outbound || 0) > 0 || (d.follows || 0) > 0 || (d.blocks || 0) > 0
+  );
+  let visible = trends;
+  let trimmedCount = 0;
+  if (firstActiveIdx > 2 && trends.length > 7) {
+    const startIdx = Math.max(0, Math.min(firstActiveIdx - 1, trends.length - 7));
+    visible = trends.slice(startIdx);
+    trimmedCount = startIdx;
+  }
+
+  const metricValues = visible.map((d) =>
+    mode === 'audience'
+      ? Math.max(d.follows || 0, d.blocks || 0)
+      : Math.max(d.inbound || 0, d.outbound || 0)
+  );
+  const rawMax = Math.max(1, ...metricValues);
+  // Round Y-axis ceiling to a clean human-friendly number
+  const niceMax = rawMax <= 10
+    ? Math.ceil(rawMax / 2) * 2
+    : rawMax <= 100
+      ? Math.ceil(rawMax / 20) * 20
+      : rawMax <= 1000
+        ? Math.ceil(rawMax / 100) * 100
+        : Math.ceil(rawMax / 500) * 500;
+
+  // Compute clean summary stats
+  const activeDays = visible.filter((d) =>
+    mode === 'audience' ? (d.follows || 0) + (d.blocks || 0) > 0 : (d.inbound || 0) + (d.outbound || 0) > 0
+  );
+  if (els.dashTrendSummary) {
+    if (mode === 'audience') {
+      const totalF = visible.reduce((s, d) => s + (d.follows || 0), 0);
+      const totalB = visible.reduce((s, d) => s + (d.blocks || 0), 0);
+      els.dashTrendSummary.textContent = `รวมแอดใหม่ +${totalF.toLocaleString()} · บล็อก -${totalB.toLocaleString()}${trimmedCount > 0 ? ` · ซ่อน ${trimmedCount} วันแรกที่ยังไม่มีข้อมูล` : ''} · คลิกแท่งเพื่อเจาะรายวัน`;
+    } else {
+      let peakDay = visible[0];
+      for (const d of visible) {
+        if ((d.inbound || 0) > (peakDay.inbound || 0)) peakDay = d;
+      }
+      const totalIn = visible.reduce((s, d) => s + (d.inbound || 0), 0);
+      const avgIn = activeDays.length > 0 ? Math.round(totalIn / activeDays.length) : 0;
+      els.dashTrendSummary.textContent = peakDay && peakDay.inbound > 0
+        ? `พีคสุด ${peakDay.label} (${peakDay.inbound.toLocaleString()} เข้า) · เฉลี่ย ${avgIn.toLocaleString()}/วัน${trimmedCount > 0 ? ` · แสดงเฉพาะ ${visible.length} วันที่มีข้อมูล` : ''} · คลิกแท่งดูรายวัน`
+        : 'ยังไม่มีข้อความเข้าในช่วงเวลานี้';
+    }
+  }
+
+  const yAxis = document.createElement('div');
+  yAxis.className = 'dash-trend-yaxis';
+  for (const v of [niceMax, Math.round(niceMax / 2), 0]) {
+    const sp = document.createElement('span');
+    sp.textContent = formatCompactAxisNum(v);
+    yAxis.append(sp);
+  }
+
+  const plot = document.createElement('div');
+  plot.className = 'dash-trend-plot';
+
+  const showDirectVals = visible.length <= 10;
+  const maxLabels = 7;
+  const labelStep = visible.length > maxLabels ? Math.ceil(visible.length / maxLabels) : 1;
+
+  for (let idx = 0; idx < visible.length; idx += 1) {
+    const d = visible[idx];
     const col = document.createElement('div');
-    col.className = 'dash-bar-col';
-    col.title = `${d.label} (${d.date})\nลูกค้าเข้า: ${d.inbound}\nแอดมินตอบ: ${d.outbound}\nแอดใหม่: ${d.follows} · บล็อก: ${d.blocks}`;
+    col.className = 'dash-trend-col';
 
     const barsWrap = document.createElement('div');
-    barsWrap.className = 'dash-bar-bars';
+    barsWrap.className = 'dash-trend-bars';
 
-    const bIn = document.createElement('div');
-    bIn.className = 'dash-bar in';
-    bIn.style.height = d.inbound > 0 ? `${Math.max(6, Math.round((d.inbound / maxVal) * 100))}%` : '2px';
+    const pairs = mode === 'audience'
+      ? [
+          { val: d.follows || 0, cls: 'follow' },
+          { val: d.blocks || 0, cls: 'blk' },
+        ]
+      : [
+          { val: d.inbound || 0, cls: 'in' },
+          { val: d.outbound || 0, cls: 'out' },
+        ];
 
-    const bOut = document.createElement('div');
-    bOut.className = 'dash-bar out';
-    bOut.style.height = d.outbound > 0 ? `${Math.max(6, Math.round((d.outbound / maxVal) * 100))}%` : '2px';
-
-    barsWrap.append(bIn, bOut);
-    if (d.blocks > 0) {
-      const bBlk = document.createElement('div');
-      bBlk.className = 'dash-bar blk';
-      bBlk.style.height = `${Math.max(10, Math.round((d.blocks / maxVal) * 100))}%`;
-      barsWrap.append(bBlk);
+    for (const p of pairs) {
+      const bw = document.createElement('div');
+      bw.className = 'dash-trend-bar-wrap';
+      if (showDirectVals && p.val > 0) {
+        const valEl = document.createElement('span');
+        valEl.className = 'dash-trend-val';
+        valEl.textContent = formatCompactAxisNum(p.val);
+        bw.append(valEl);
+      }
+      const bar = document.createElement('div');
+      bar.className = `dash-trend-bar ${p.cls}`;
+      const pct = p.val > 0 ? Math.max(4, Math.min(100, Math.round((p.val / niceMax) * 100))) : 0;
+      bar.style.height = p.val > 0 ? `${pct}%` : '2px';
+      if (p.val === 0) bar.style.opacity = '0.2';
+      bw.append(bar);
+      barsWrap.append(bw);
     }
 
-    const lbl = document.createElement('span');
-    lbl.className = 'dash-bar-lbl';
-    lbl.textContent = idx % stepLabel === 0 || idx === trends.length - 1 ? d.label : '';
+    if (mode === 'messages' && (d.blocks || 0) > 0 && visible.length <= 14) {
+      const blkBadge = document.createElement('span');
+      blkBadge.className = 'dash-trend-blk-dot';
+      blkBadge.textContent = `-${d.blocks}`;
+      blkBadge.title = `บล็อก ${d.blocks} คน`;
+      col.append(blkBadge);
+    }
 
-    col.append(barsWrap, lbl);
-    return col;
-  });
-  els.dashTrendChart.replaceChildren(...cols);
+    const showLbl = idx % labelStep === 0 || (idx === visible.length - 1 && (visible.length - 1) % labelStep >= Math.ceil(labelStep / 2));
+    if (showLbl || visible.length <= maxLabels) {
+      const xlbl = document.createElement('span');
+      xlbl.className = 'dash-trend-xlbl';
+      xlbl.textContent = d.label;
+      col.append(xlbl);
+    }
+
+    col.addEventListener('mouseenter', (e) => showDashTrendTooltip(d, e.clientX, e.clientY));
+    col.addEventListener('mousemove', (e) => showDashTrendTooltip(d, e.clientX, e.clientY));
+    col.addEventListener('mouseleave', () => hideDashTrendTooltip());
+    col.addEventListener('click', () => {
+      hideDashTrendTooltip();
+      if (els.dashSingleDate) els.dashSingleDate.value = d.date;
+      loadWorkspaceDashboard('day');
+    });
+
+    col.append(barsWrap);
+    plot.append(col);
+  }
+
+  els.dashTrendChart.replaceChildren(yAxis, plot);
 }
 
 function renderDashAgentsTable(data) {
@@ -9884,14 +10165,44 @@ function bindEvents() {
     await loadWorkspaceDashboard(els.dashRangeSelect.value || '30d');
   });
   els.dashRangeSelect.addEventListener('change', () => {
-    const isCustom = els.dashRangeSelect.value === 'custom';
-    els.dashCustomDateWrap?.classList.toggle('hidden', !isCustom);
-    if (!isCustom) {
-      loadWorkspaceDashboard(els.dashRangeSelect.value);
+    const val = els.dashRangeSelect.value;
+    syncDashRangeControlsUI(val);
+    if (val !== 'custom') {
+      loadWorkspaceDashboard(val);
     }
+  });
+  els.dashRangePills?.querySelectorAll('[data-dash-range]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.dashRange || '30d';
+      syncDashRangeControlsUI(val);
+      if (val === 'custom') {
+        if (els.dashStartDate && !els.dashStartDate.value) els.dashStartDate.value = shiftYmd(getBangkokTodayYmd(), -6);
+        if (els.dashEndDate && !els.dashEndDate.value) els.dashEndDate.value = getBangkokTodayYmd();
+        els.dashStartDate?.focus();
+      } else {
+        loadWorkspaceDashboard(val);
+      }
+    });
+  });
+  els.dashSingleDate?.addEventListener('change', () => {
+    if (els.dashSingleDate.value) loadWorkspaceDashboard('day');
+  });
+  els.dashPrevDayBtn?.addEventListener('click', () => {
+    if (els.dashSingleDate) els.dashSingleDate.value = shiftYmd(els.dashSingleDate.value, -1);
+    loadWorkspaceDashboard('day');
+  });
+  els.dashNextDayBtn?.addEventListener('click', () => {
+    if (els.dashSingleDate) els.dashSingleDate.value = shiftYmd(els.dashSingleDate.value, 1);
+    loadWorkspaceDashboard('day');
   });
   els.dashApplyDateBtn?.addEventListener('click', () => {
     loadWorkspaceDashboard('custom');
+  });
+  els.dashTrendModeTabs?.querySelectorAll('[data-trend-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.dashTrendMode = btn.dataset.trendMode || 'messages';
+      renderDashTrendChart(state.lastDashboardData?.dailyTrends || []);
+    });
   });
   els.dashSlaSelect?.addEventListener('change', () => {
     localStorage.setItem('dmcare_sla_target', els.dashSlaSelect.value);
