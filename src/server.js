@@ -2923,6 +2923,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           status: url.searchParams.get('status'),
           box: url.searchParams.get('box'),
           q: url.searchParams.get('q'),
+          searchScope: url.searchParams.get('searchScope') || 'all',
           allowedChannelIds,
         };
         const conversations = await repo.listConversations(filters);

@@ -3955,3 +3955,95 @@ test('34. Server Status Monitor & 3-Minute Outage Auto-Pause Webhooks (+ Exact C
     await wdApp.close();
   }
 });
+
+test('35. Full-Text Chat Message Search: finds older messages (e.g. สอยดาว), filters by customer/agent scope & returns matched snippet', async () => {
+  // Customer A asks about สอยดาว -> Agent replies about สอยดาว -> Customer says ขอบคุณครับ (overwriting last_message_preview!)
+  const in1 = await app.inject({
+    method: 'POST',
+    url: '/api/simulator/inbound',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      channelId: 'ch_line_a1',
+      customerName: 'คุณสอยดาวทดสอบ',
+      externalUserId: 'U_search_soidao_1',
+      text: 'สอบถามกิจกรรมสอยดาวครับ เล่นยังไง',
+    },
+  });
+  assert.equal(in1.status, 201);
+  const convA = in1.json().results[0].conversation;
+
+  const rep1 = await app.inject({
+    method: 'POST',
+    url: `/api/conversations/${convA.id}/messages`,
+    headers: { 'Content-Type': 'application/json' },
+    body: { text: 'กติกาสอยดาวคือยอดเสียทุก 300 บาทรับ 1 ดาวค่ะ' },
+  });
+  assert.equal(rep1.status, 201);
+
+  // Newer message overwrites last_message_preview so ONLY full-text message search can find "สอยดาว"
+  await app.inject({
+    method: 'POST',
+    url: '/api/simulator/inbound',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      channelId: 'ch_line_a1',
+      customerName: 'คุณสอยดาวทดสอบ',
+      externalUserId: 'U_search_soidao_1',
+      text: 'ขอบคุณมากครับเข้าใจแล้ว',
+    },
+  });
+
+  // Customer B only has customer mention of "สอยดาว" (agent did NOT mention "สอยดาว")
+  const in2 = await app.inject({
+    method: 'POST',
+    url: '/api/simulator/inbound',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      channelId: 'ch_line_a1',
+      customerName: 'คุณลูกค้าบี',
+      externalUserId: 'U_search_soidao_2',
+      text: 'ขอถามเรื่องสอยดาวหน่อย',
+    },
+  });
+  const convB = in2.json().results[0].conversation;
+  await app.inject({
+    method: 'POST',
+    url: `/api/conversations/${convB.id}/messages`,
+    headers: { 'Content-Type': 'application/json' },
+    body: { text: 'สักครู่นะคะ กำลังตรวจสอบให้ค่ะ' },
+  });
+
+  // 1. Default search (all) finds BOTH convA (even though last_message_preview is "ขอบคุณมากครับเข้าใจแล้ว") and convB
+  const allRes = await app.inject({
+    method: 'GET',
+    url: `/api/conversations?box=all&q=${encodeURIComponent('สอยดาว')}`,
+  });
+  assert.equal(allRes.status, 200);
+  const hitA = allRes.json().conversations.find((c) => c.id === convA.id);
+  const hitB = allRes.json().conversations.find((c) => c.id === convB.id);
+  assert.ok(hitA, 'Full-text search must find convA even when last_message_preview no longer contains keyword');
+  assert.ok(hitB, 'Full-text search must find convB');
+  assert.equal(hitA.matched_message_count, 2);
+  assert.equal(hitA.matched_message.sender_type, 'agent');
+  assert.match(hitA.matched_message.content_text, /กติกาสอยดาว/);
+
+  // 2. searchScope=agent returns ONLY convA (where staff replied with สอยดาว), NOT convB!
+  const agentRes = await app.inject({
+    method: 'GET',
+    url: `/api/conversations?box=all&q=${encodeURIComponent('สอยดาว')}&searchScope=agent`,
+  });
+  assert.equal(agentRes.status, 200);
+  assert.equal(agentRes.json().conversations.some((c) => c.id === convA.id), true);
+  assert.equal(agentRes.json().conversations.some((c) => c.id === convB.id), false);
+
+  // 3. searchScope=customer finds both convA and convB with customer matched snippet
+  const custRes = await app.inject({
+    method: 'GET',
+    url: `/api/conversations?box=all&q=${encodeURIComponent('สอยดาว')}&searchScope=customer`,
+  });
+  assert.equal(custRes.status, 200);
+  const custHitA = custRes.json().conversations.find((c) => c.id === convA.id);
+  assert.ok(custHitA);
+  assert.equal(custHitA.matched_message.sender_type, 'customer');
+  assert.match(custHitA.matched_message.content_text, /สอบถามกิจกรรมสอยดาว/);
+});

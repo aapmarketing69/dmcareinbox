@@ -1947,10 +1947,12 @@ export function createPgRepository(pool, encryptionKey) {
       return this.getConversationSummaryById(conversationId);
     },
 
-    async listConversations({ platform, channelId, status, box, q, allowedChannelIds = null, workspaceId = null } = {}) {
+    async listConversations({ platform, channelId, status, box, q, searchScope = 'all', allowedChannelIds = null, workspaceId = null } = {}) {
       if (Array.isArray(allowedChannelIds) && allowedChannelIds.length === 0) return [];
       const where = [];
       const params = [];
+      const cleanQ = String(q || '').trim();
+      const scope = ['customer', 'agent'].includes(searchScope) ? searchScope : 'all';
       const nextParam = (val) => {
         params.push(val);
         return `$${params.length}`;
@@ -1982,10 +1984,16 @@ export function createPgRepository(pool, encryptionKey) {
       } else if (status && status !== 'all') {
         where.push(`conv.status = ${nextParam(status)}`);
       }
-      if (q && q.trim()) {
-        const like = `%${q.trim()}%`;
+      if (cleanQ) {
+        const like = `%${cleanQ}%`;
         const p = nextParam(like);
-        where.push(`(cust.display_name ILIKE ${p} OR cust.crm_username ILIKE ${p} OR cust.crm_phone ILIKE ${p} OR cust.crm_bank ILIKE ${p} OR cust.notes ILIKE ${p} OR cust.tags ILIKE ${p} OR conv.last_message_preview ILIKE ${p} OR ch.shop_code ILIKE ${p})`);
+        if (scope === 'customer') {
+          where.push(`EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = conv.id AND m.sender_type = 'customer' AND m.content_text ILIKE ${p})`);
+        } else if (scope === 'agent') {
+          where.push(`EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = conv.id AND m.sender_type = 'agent' AND m.content_text ILIKE ${p})`);
+        } else {
+          where.push(`(cust.display_name ILIKE ${p} OR cust.crm_username ILIKE ${p} OR cust.crm_phone ILIKE ${p} OR cust.crm_bank ILIKE ${p} OR cust.notes ILIKE ${p} OR cust.tags ILIKE ${p} OR conv.last_message_preview ILIKE ${p} OR ch.shop_code ILIKE ${p} OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = conv.id AND m.content_text ILIKE ${p}))`);
+        }
       }
 
       const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -2019,15 +2027,60 @@ export function createPgRepository(pool, encryptionKey) {
          LIMIT 100`,
         params
       );
-      return res.rows.map(formatConversationSummary);
+      const summaries = res.rows.map(formatConversationSummary);
+      if (cleanQ && summaries.length > 0) {
+        const convIds = summaries.map((c) => c.id);
+        const senderClause = scope === 'customer'
+          ? "AND m.sender_type = 'customer'"
+          : scope === 'agent'
+            ? "AND m.sender_type = 'agent'"
+            : '';
+        const matchRes = await pool.query(
+          `SELECT
+            m.id,
+            m.conversation_id,
+            m.sender_type,
+            m.content_text,
+            m.created_at,
+            ag.display_name AS sender_agent_name
+           FROM messages m
+           LEFT JOIN agents ag ON ag.id = m.sender_agent_id
+           WHERE m.conversation_id = ANY($1::text[])
+             ${senderClause}
+             AND m.content_text ILIKE $2
+           ORDER BY m.created_at DESC`,
+          [convIds, `%${cleanQ}%`]
+        );
+        const matchByConv = new Map();
+        const countByConv = new Map();
+        for (const mr of matchRes.rows) {
+          countByConv.set(mr.conversation_id, (countByConv.get(mr.conversation_id) || 0) + 1);
+          if (!matchByConv.has(mr.conversation_id)) {
+            matchByConv.set(mr.conversation_id, {
+              id: mr.id,
+              sender_type: mr.sender_type,
+              sender_agent_name: mr.sender_agent_name || null,
+              content_text: mr.content_text || '',
+              created_at: mr.created_at,
+            });
+          }
+        }
+        for (const s of summaries) {
+          s.matched_message = matchByConv.get(s.id) || null;
+          s.matched_message_count = countByConv.get(s.id) || 0;
+        }
+      }
+      return summaries;
     },
 
-    async getConversationCounts({ platform, channelId, q, allowedChannelIds = null, workspaceId = null } = {}) {
+    async getConversationCounts({ platform, channelId, q, searchScope = 'all', allowedChannelIds = null, workspaceId = null } = {}) {
       if (Array.isArray(allowedChannelIds) && allowedChannelIds.length === 0) {
         return { all: 0, unreplied: 0, pending: 0, replied: 0, resolved: 0 };
       }
       const where = [];
       const params = [];
+      const cleanQ = String(q || '').trim();
+      const scope = ['customer', 'agent'].includes(searchScope) ? searchScope : 'all';
       const nextParam = (val) => {
         params.push(val);
         return `$${params.length}`;
@@ -2046,10 +2099,16 @@ export function createPgRepository(pool, encryptionKey) {
       if (channelId && channelId !== 'all') {
         where.push(`conv.channel_id = ${nextParam(channelId)}`);
       }
-      if (q && q.trim()) {
-        const like = `%${q.trim()}%`;
+      if (cleanQ) {
+        const like = `%${cleanQ}%`;
         const p = nextParam(like);
-        where.push(`(cust.display_name ILIKE ${p} OR cust.crm_username ILIKE ${p} OR cust.crm_phone ILIKE ${p} OR cust.crm_bank ILIKE ${p} OR cust.notes ILIKE ${p} OR cust.tags ILIKE ${p} OR conv.last_message_preview ILIKE ${p} OR ch.shop_code ILIKE ${p})`);
+        if (scope === 'customer') {
+          where.push(`EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = conv.id AND m.sender_type = 'customer' AND m.content_text ILIKE ${p})`);
+        } else if (scope === 'agent') {
+          where.push(`EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = conv.id AND m.sender_type = 'agent' AND m.content_text ILIKE ${p})`);
+        } else {
+          where.push(`(cust.display_name ILIKE ${p} OR cust.crm_username ILIKE ${p} OR cust.crm_phone ILIKE ${p} OR cust.crm_bank ILIKE ${p} OR cust.notes ILIKE ${p} OR cust.tags ILIKE ${p} OR conv.last_message_preview ILIKE ${p} OR ch.shop_code ILIKE ${p} OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = conv.id AND m.content_text ILIKE ${p}))`);
+        }
       }
 
       const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';

@@ -441,8 +441,8 @@
             id="searchInput"
             type="search"
             class="text-input"
-            placeholder="ค้นหาชื่อ, ยูสเซอร์, เบอร์, บัญชี, ข้อความ..."
-            aria-label="ค้นหาแชท"
+            placeholder="ค้นหาชื่อ, ยูส, เบอร์, บัญชี หรือข้อความในแชท..."
+            aria-label="ค้นหาแชทและข้อความ"
           />
           <button
             type="button"
@@ -450,6 +450,12 @@
             class="btn btn-secondary compact bulk-toggle-btn"
             title="เลือกหลายแชทพร้อมกันเพื่อกด 'ไม่ต้องตอบ / อ่านแล้ว'"
           >☑ เลือก</button>
+        </div>
+        <div id="searchScopeBar" class="search-scope-bar hidden" role="group" aria-label="กรองผู้ส่งข้อความที่ค้นหา">
+          <button type="button" class="search-scope-pill active" data-search-scope="all">🔍 ทั้งหมด</button>
+          <button type="button" class="search-scope-pill" data-search-scope="customer">💬 ลูกค้าพูด</button>
+          <button type="button" class="search-scope-pill" data-search-scope="agent">🧑‍💻 แอดมินตอบ</button>
+          <button type="button" id="clearSearchBtn" class="search-scope-clear" title="ล้างคำค้นหา">× ล้าง</button>
         </div>
         <div id="bulkSelectBar" class="bulk-select-bar hidden" role="region" aria-label="จัดการหลายแชทพร้อมกัน">
           <button type="button" id="bulkSelectAllBtn" class="bulk-link-btn">เลือกทั้งหมด</button>

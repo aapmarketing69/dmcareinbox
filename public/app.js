@@ -232,6 +232,8 @@ const els = {
   openDashboardBtn: document.getElementById('openDashboardBtn'),
   openSaasAdminBtn: document.getElementById('openSaasAdminBtn'),
   searchInput: document.getElementById('searchInput'),
+  searchScopeBar: document.getElementById('searchScopeBar'),
+  clearSearchBtn: document.getElementById('clearSearchBtn'),
   toggleBulkSelectBtn: document.getElementById('toggleBulkSelectBtn'),
   bulkSelectBar: document.getElementById('bulkSelectBar'),
   bulkSelectAllBtn: document.getElementById('bulkSelectAllBtn'),
@@ -5550,6 +5552,56 @@ async function openServerStatusPage() {
   await loadServerStatus({ nocache: true });
 }
 
+function appendHighlightedText(parentEl, rawText, query) {
+  const text = String(rawText || '');
+  const q = String(query || '').trim();
+  if (!q) {
+    parentEl.textContent = text;
+    return;
+  }
+  const lowerText = text.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  const frag = document.createDocumentFragment();
+  let pos = 0;
+  while (pos < text.length) {
+    const idx = lowerText.indexOf(lowerQ, pos);
+    if (idx === -1) {
+      frag.appendChild(document.createTextNode(text.slice(pos)));
+      break;
+    }
+    if (idx > pos) {
+      frag.appendChild(document.createTextNode(text.slice(pos, idx)));
+    }
+    const mark = document.createElement('mark');
+    mark.className = 'chat-search-hit';
+    mark.textContent = text.slice(idx, idx + q.length);
+    frag.appendChild(mark);
+    pos = idx + q.length;
+  }
+  parentEl.replaceChildren(frag);
+}
+
+function buildSearchExcerpt(rawText, query, maxLen = 110) {
+  const text = String(rawText || '').replace(/\s+/g, ' ').trim();
+  const q = String(query || '').trim();
+  if (!q || text.length <= maxLen) return text;
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx === -1) return text.slice(0, maxLen) + '…';
+  const half = Math.floor((maxLen - q.length) / 2);
+  const start = Math.max(0, idx - half);
+  const end = Math.min(text.length, start + maxLen);
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+}
+
+function syncSearchScopeBarUI() {
+  const hasQ = Boolean((state.filter.q || '').trim());
+  els.searchScopeBar?.classList.toggle('hidden', !hasQ);
+  const scope = state.filter.searchScope || 'all';
+  els.searchScopeBar?.querySelectorAll('[data-search-scope]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.searchScope === scope);
+  });
+}
+
 function renderConversations() {
   if (state.conversations.length === 0) {
     const empty = document.createElement('div');
@@ -5620,6 +5672,34 @@ function renderConversations() {
     const preview = document.createElement('div');
     preview.className = 'conv-preview';
     preview.textContent = conv.last_message_preview || '(ไม่มีข้อความ)';
+
+    const activeSearchQ = (state.filter.q || '').trim();
+    let matchBox = null;
+    if (activeSearchQ && conv.matched_message) {
+      const mm = conv.matched_message;
+      matchBox = document.createElement('div');
+      matchBox.className = 'conv-match-snippet';
+
+      const mHead = document.createElement('div');
+      mHead.className = 'conv-match-head';
+      const whoLabel = document.createElement('span');
+      whoLabel.textContent = mm.sender_type === 'agent'
+        ? `🧑‍💻 ${mm.sender_agent_name || 'แอดมิน'} · ${formatTime(mm.created_at)}`
+        : `💬 ลูกค้า · ${formatTime(mm.created_at)}`;
+      mHead.append(whoLabel);
+      if (Number(conv.matched_message_count || 0) > 1) {
+        const cntPill = document.createElement('span');
+        cntPill.className = 'conv-match-count';
+        cntPill.textContent = `พบ ${conv.matched_message_count} ข้อความ`;
+        mHead.append(cntPill);
+      }
+
+      const mTxt = document.createElement('div');
+      mTxt.className = 'conv-match-text';
+      appendHighlightedText(mTxt, buildSearchExcerpt(mm.content_text, activeSearchQ, 120), activeSearchQ);
+
+      matchBox.append(mHead, mTxt);
+    }
 
     const bottom = document.createElement('div');
     bottom.className = 'conv-bottom';
@@ -5696,7 +5776,11 @@ function renderConversations() {
       bottom.append(repliedChip);
     }
 
-    card.append(top, preview, bottom);
+    if (matchBox) {
+      card.append(top, matchBox, bottom);
+    } else {
+      card.append(top, preview, bottom);
+    }
     card.addEventListener('click', (ev) => {
       if (state.bulkSelectMode) {
         ev.preventDefault();
@@ -5716,7 +5800,7 @@ function renderConversations() {
         renderConversations();
         return;
       }
-      selectConversation(conv.id);
+      selectConversation(conv.id, { focusMessageId: conv.matched_message?.id || null });
     });
     return card;
   });
@@ -5801,9 +5885,11 @@ function renderActiveChat(conv) {
   });
 
   // Render messages (images render directly without a colored chat bubble behind them)
+  const activeSearchQ = (state.filter.q || '').trim();
   const msgNodes = state.activeMessages.map((m, idx) => {
     const row = document.createElement('div');
     row.className = `msg-row ${m.sender_type === 'customer' ? 'customer' : 'agent'}`;
+    if (m.id) row.dataset.msgId = m.id;
 
     if (m.media_url) {
       const img = document.createElement('img');
@@ -5858,7 +5944,11 @@ function renderActiveChat(conv) {
     if (trimmedText && !isMediaPlaceholder) {
       const bubble = document.createElement('div');
       bubble.className = 'msg-bubble';
-      bubble.textContent = m.content_text;
+      if (activeSearchQ) {
+        appendHighlightedText(bubble, m.content_text, activeSearchQ);
+      } else {
+        bubble.textContent = m.content_text;
+      }
       row.append(bubble);
 
       // Auto-detect Soi Dao claim codes (e.g. SD-W01-XXXXXX or SD-D05-M-XXXXXX) for 1-click popup check
@@ -5956,7 +6046,21 @@ function renderActiveChat(conv) {
   const wasNearBottom =
     els.messageList.scrollHeight - els.messageList.scrollTop - els.messageList.clientHeight < 80;
   els.messageList.replaceChildren(...msgNodes);
-  if (wasNearBottom || state.forceScrollBottom) {
+
+  let jumpedToMatch = false;
+  if (state.focusMessageId) {
+    const targetRow = els.messageList.querySelector(`[data-msg-id="${CSS.escape(state.focusMessageId)}"]`);
+    state.focusMessageId = null;
+    if (targetRow) {
+      jumpedToMatch = true;
+      state.forceScrollBottom = false;
+      targetRow.classList.add('search-jump-highlight');
+      requestAnimationFrame(() => {
+        targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    }
+  }
+  if (!jumpedToMatch && (wasNearBottom || state.forceScrollBottom)) {
     els.messageList.scrollTop = els.messageList.scrollHeight;
     els.jumpNewMsgBtn.classList.add('hidden');
     state.forceScrollBottom = false;
@@ -6387,14 +6491,37 @@ function renderTags(conv) {
   );
 }
 
-async function loadConversations() {
+async function loadConversations({ allowAutoSwitchAll = false } = {}) {
   const params = new URLSearchParams();
+  const cleanQ = (state.filter.q || '').trim();
   if (state.filter.platform !== 'all') params.set('platform', state.filter.platform);
   if (state.filter.channelId !== 'all') params.set('channelId', state.filter.channelId);
   if (state.filter.box && state.filter.box !== 'all') params.set('box', state.filter.box);
-  if (state.filter.q.trim()) params.set('q', state.filter.q.trim());
+  if (cleanQ) {
+    params.set('q', cleanQ);
+    if (state.filter.searchScope && state.filter.searchScope !== 'all') {
+      params.set('searchScope', state.filter.searchScope);
+    }
+  }
 
   const data = await api(`/api/conversations?${params.toString()}`);
+
+  // When searching from a narrow tab (e.g. รอตอบ = 0) while ทั้งหมด has matches, jump straight to ทั้งหมด!
+  if (
+    allowAutoSwitchAll &&
+    cleanQ &&
+    state.filter.box &&
+    state.filter.box !== 'all' &&
+    (data.conversations || []).length === 0 &&
+    Number(data.counts?.all || 0) > 0
+  ) {
+    state.filter.box = 'all';
+    document.querySelectorAll('.tab-btn[data-box]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.box === 'all');
+    });
+    return loadConversations({ allowAutoSwitchAll: false });
+  }
+
   state.conversations = data.conversations;
   if (data.counts) {
     state.counts = data.counts;
@@ -6405,6 +6532,7 @@ async function loadConversations() {
     els.tabCountAll.textContent = String(data.counts.all ?? 0);
     els.pendingFolderTab.classList.toggle('has-pending', Number(data.counts.pending || 0) > 0);
   }
+  syncSearchScopeBarUI();
   renderConversations();
 }
 
@@ -6424,7 +6552,8 @@ function closeActiveConversation() {
   reportPresence({ conversationId: null, isTyping: false });
 }
 
-async function selectConversation(conversationId) {
+async function selectConversation(conversationId, { focusMessageId = null } = {}) {
+  state.focusMessageId = focusMessageId || null;
   // If Auto-Batch countdown has queued bubbles for the previous chat, flush them safely before switching!
   if (
     state.activeConversationId &&
@@ -8813,14 +8942,42 @@ function bindEvents() {
     });
   });
 
-  // Search debounce
+  // Search debounce (Full-text chat message search + sender scope filter)
   let searchTimer;
   els.searchInput.addEventListener('input', () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       state.filter.q = els.searchInput.value;
-      loadConversations();
-    }, 200);
+      if (!state.filter.q.trim()) {
+        state.filter.searchScope = 'all';
+      }
+      syncSearchScopeBarUI();
+      loadConversations({ allowAutoSwitchAll: true });
+      if (state.activeConversation) {
+        renderActiveChat(state.activeConversation);
+      }
+    }, 220);
+  });
+
+  els.searchScopeBar?.querySelectorAll('[data-search-scope]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.filter.searchScope = btn.dataset.searchScope || 'all';
+      syncSearchScopeBarUI();
+      loadConversations({ allowAutoSwitchAll: true });
+    });
+  });
+
+  els.clearSearchBtn?.addEventListener('click', () => {
+    els.searchInput.value = '';
+    state.filter.q = '';
+    state.filter.searchScope = 'all';
+    state.focusMessageId = null;
+    syncSearchScopeBarUI();
+    loadConversations();
+    if (state.activeConversation) {
+      renderActiveChat(state.activeConversation);
+    }
+    els.searchInput.focus();
   });
 
   // Login Form + Quick Demo Fill
