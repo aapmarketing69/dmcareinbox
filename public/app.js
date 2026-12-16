@@ -1202,6 +1202,34 @@ function startOrResetBundleCountdown() {
   }
 }
 
+function applyOutgoingReplyToActiveChat(convId, sent) {
+  if (!sent || state.activeConversationId !== convId) return;
+  const incomingList = Array.isArray(sent.messages) && sent.messages.length > 0
+    ? sent.messages
+    : sent.message
+      ? [sent.message]
+      : [];
+  if (incomingList.length > 0) {
+    const existingIds = new Set((state.activeMessages || []).map((m) => m.id));
+    let added = false;
+    for (const msg of incomingList) {
+      if (msg && !existingIds.has(msg.id)) {
+        state.activeMessages.push(msg);
+        existingIds.add(msg.id);
+        added = true;
+      }
+    }
+    if (added) {
+      state.forceScrollBottom = true;
+    }
+  }
+  if (sent.conversation) {
+    renderActiveChat(sent.conversation);
+  } else if (state.activeConversation) {
+    renderActiveChat(state.activeConversation);
+  }
+}
+
 async function flushPendingBundleNow({ includeComposer = true, targetConvId = null } = {}) {
   stopBundleCountdown();
   const convId = targetConvId || bundleTargetConvId || state.activeConversationId;
@@ -1240,7 +1268,7 @@ async function flushPendingBundleNow({ includeComposer = true, targetConvId = nu
   reportPresence({ conversationId: convId, isTyping: false });
 
   try {
-    await api(`/api/conversations/${convId}/messages`, {
+    const sent = await api(`/api/conversations/${convId}/messages`, {
       method: 'POST',
       body: JSON.stringify(
         useBundle
@@ -1258,6 +1286,7 @@ async function flushPendingBundleNow({ includeComposer = true, targetConvId = nu
             }
       ),
     });
+    applyOutgoingReplyToActiveChat(convId, sent);
     await loadConversations();
     showToast(
       allBubbles.length > 1
@@ -2015,11 +2044,13 @@ function renderStickerPicker() {
           if (!state.activeConversationId) return;
           els.stickerPickerPopover.classList.add('hidden');
           try {
+            const targetConvId = state.activeConversationId;
             const mediaUrl = await renderEmojiStickerToUploadedUrl(item);
-            await api(`/api/conversations/${state.activeConversationId}/messages`, {
+            const sent = await api(`/api/conversations/${targetConvId}/messages`, {
               method: 'POST',
               body: JSON.stringify({ messageType: 'sticker', mediaUrl }),
             });
+            applyOutgoingReplyToActiveChat(targetConvId, sent);
             await loadConversations();
             showToast(`ส่งสติกเกอร์ "${item.label}" เรียบร้อยแล้ว`);
           } catch (err) {
@@ -2063,10 +2094,12 @@ function renderStickerPicker() {
           if (!state.activeConversationId) return;
           els.stickerPickerPopover.classList.add('hidden');
           try {
-            await api(`/api/conversations/${state.activeConversationId}/messages`, {
+            const targetConvId = state.activeConversationId;
+            const sent = await api(`/api/conversations/${targetConvId}/messages`, {
               method: 'POST',
               body: JSON.stringify({ messageType: 'sticker', mediaUrl: stk.media_url }),
             });
+            applyOutgoingReplyToActiveChat(targetConvId, sent);
             await loadConversations();
             showToast('ส่งสติกเกอร์ของร้านเรียบร้อยแล้ว');
           } catch (err) {
@@ -2113,7 +2146,8 @@ function renderStickerPicker() {
         if (!state.activeConversationId) return;
         els.stickerPickerPopover.classList.add('hidden');
         try {
-          await api(`/api/conversations/${state.activeConversationId}/messages`, {
+          const targetConvId = state.activeConversationId;
+          const sent = await api(`/api/conversations/${targetConvId}/messages`, {
             method: 'POST',
             body: JSON.stringify({
               messageType: 'sticker',
@@ -2121,6 +2155,7 @@ function renderStickerPicker() {
               stickerId: sid,
             }),
           });
+          applyOutgoingReplyToActiveChat(targetConvId, sent);
           await loadConversations();
           showToast('ส่งสติกเกอร์เรียบร้อยแล้ว');
         } catch (err) {
@@ -2324,7 +2359,7 @@ function syncTopNavActive() {
 }
 
 function filterChannelsForCurrentUser(channels) {
-  if (!state.currentUser || state.currentUser.is_manager) return channels;
+  if (!state.currentUser || hasUserPerm(state.currentUser, 'can_see_all_channels')) return channels;
   const allowed = new Set(state.currentUser.channel_ids || []);
   return channels.filter((c) => allowed.has(c.id));
 }
@@ -6186,7 +6221,7 @@ function connectSse() {
     const convChannelId = payload.conversation?.channel_id;
     const canSeeThisConv =
       !state.currentUser ||
-      state.currentUser.is_manager ||
+      hasUserPerm(state.currentUser, 'can_see_all_channels') ||
       (state.currentUser.channel_ids || []).includes(convChannelId);
 
     if (!canSeeThisConv) return;
