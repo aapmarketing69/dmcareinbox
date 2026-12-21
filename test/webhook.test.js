@@ -4047,3 +4047,128 @@ test('35. Full-Text Chat Message Search: finds older messages (e.g. สอยด
   assert.equal(custHitA.matched_message.sender_type, 'customer');
   assert.match(custHitA.matched_message.content_text, /สอบถามกิจกรรมสอยดาว/);
 });
+
+test('Multi-Site Soi Dao Bridge: APOLLO (APPG/SD) + 4KING (4KG) auto-routing, per-site secret, & safe bootstrap', async () => {
+  const { parseSoidaoSitesFromEnv } = await import('../src/config.js');
+  const parsedSites = parseSoidaoSitesFromEnv({
+    SOIDAO_BASE_URL: 'https://apollosoidao.apl-pgtech.io',
+    SOIDAO_BRIDGE_SECRET: 'apollo_shared_bridge_secret_2026',
+    SOIDAO_SITE_2_URL: 'https://4kingsoidao.apl-pgtech.io',
+    SOIDAO_SITE_2_PREFIX: '4KG',
+    SOIDAO_SITE_2_LABEL: '4KING (4KG)',
+    SOIDAO_SITE_2_SECRET: 'fourking_distinct_secret_2026_ok',
+  });
+  assert.equal(parsedSites.length, 2);
+  assert.equal(parsedSites[0].prefix, 'APPG');
+  assert.ok(parsedSites[0].legacyPrefixes.includes('SD'));
+  assert.equal(parsedSites[1].prefix, '4KG');
+  assert.equal(parsedSites[1].secret, 'fourking_distinct_secret_2026_ok');
+
+  const calls = [];
+  const mockMultiFetch = async (urlStr, opts = {}) => {
+    const u = new URL(urlStr);
+    const bodyObj = opts.body ? JSON.parse(opts.body) : null;
+    calls.push({ host: u.host, path: u.pathname, search: u.search, headers: opts.headers || {}, body: bodyObj });
+    const makeRes = (status, jsonObj) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => jsonObj,
+    });
+    if (u.pathname === '/api/admin/dashboard') {
+      return makeRes(200, { activeWeek: { week_code: u.host.includes('4king') ? 'D01' : 'D09' }, stats: { pendingCount: 2, pendingCredit: 200 } });
+    }
+    if (u.pathname === '/api/admin/claims/lookup') {
+      const code = u.searchParams.get('code') || '';
+      return makeRes(200, {
+        mode: 'EXACT_CODE',
+        found: true,
+        claim: { claimCode: code, status: 'PENDING', creditAmount: 50, memberName: u.host.includes('4king') ? '4KG0811112222' : 'APPG0899991111' },
+      });
+    }
+    if (u.pathname === '/api/admin/claims/pay') {
+      return makeRes(200, { paidClaims: [{ claimCode: bodyObj.claimCode, status: 'PAID' }], totalCredit: 50 });
+    }
+    return makeRes(404, { error: 'Not found' });
+  };
+
+  const multiApp = await createApp({
+    dbPath: ':memory:',
+    uploadsDir: tmpUploadsDir,
+    fetchImpl: mockMultiFetch,
+    configOverride: {
+      isProduction: false,
+      databaseUrl: '',
+      r2AccountId: '',
+      encryptionKey: 'test_multi_soidao_key',
+      soidaoBaseUrl: 'https://apollosoidao.apl-pgtech.io',
+      soidaoBridgeSecret: 'apollo_shared_bridge_secret_2026',
+      soidaoSites: parsedSites,
+    },
+  });
+
+  try {
+    const loginRes = await multiApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: { email: 'may@shop.local', password: 'admin1234' },
+    });
+    const cookie = String(loginRes.headers['Set-Cookie'] || loginRes.headers['set-cookie'] || '').split(';')[0];
+
+    // 1. Bootstrap returns both sites without leaking secrets
+    const boot = (await multiApp.inject({ method: 'GET', url: '/api/bootstrap', headers: { Cookie: cookie } })).json();
+    assert.equal(boot.soidaoEnabled, true);
+    assert.equal(boot.soidaoSites.length, 2);
+    assert.equal(boot.soidaoSites[0].id, 'appg');
+    assert.equal(boot.soidaoSites[1].id, '4kg');
+    assert.equal('secret' in boot.soidaoSites[0], false);
+    assert.equal('secret' in boot.soidaoSites[1], false);
+
+    // 2. Summary respects explicit ?site=4kg
+    const sum4kg = await multiApp.inject({ method: 'GET', url: '/api/soidao/summary?site=4kg', headers: { Cookie: cookie } });
+    assert.equal(sum4kg.status, 200);
+    assert.equal(sum4kg.json().activeWeek.week_code, 'D01');
+    assert.equal(sum4kg.json().site.id, '4kg');
+    assert.equal(calls[calls.length - 1].host, '4kingsoidao.apl-pgtech.io');
+    assert.equal(calls[calls.length - 1].headers['X-DmCare-Bridge-Key'], 'fourking_distinct_secret_2026_ok');
+
+    // 3. Auto-route 4KG-D01-M-XYZ999 to 4kingsoidao EVEN when ?site=appg is passed!
+    const lookup4kg = await multiApp.inject({
+      method: 'GET',
+      url: '/api/soidao/lookup?site=appg&code=4KG-D01-M-XYZ999',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(lookup4kg.status, 200);
+    assert.equal(lookup4kg.json().site.id, '4kg');
+    assert.equal(calls[calls.length - 1].host, '4kingsoidao.apl-pgtech.io');
+
+    // 4. Auto-route legacy SD-D09-ABC123 to apollosoidao EVEN when ?site=4kg is passed!
+    const lookupLegacy = await multiApp.inject({
+      method: 'GET',
+      url: '/api/soidao/lookup?site=4kg&code=SD-D09-ABC123',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(lookupLegacy.status, 200);
+    assert.equal(lookupLegacy.json().site.id, 'appg');
+    assert.equal(calls[calls.length - 1].host, 'apollosoidao.apl-pgtech.io');
+    assert.equal(calls[calls.length - 1].headers['X-DmCare-Bridge-Key'], 'apollo_shared_bridge_secret_2026');
+
+    // 5. Pay 4KG code routes to 4kingsoidao and logs [4KING (4KG)] in DmCare Audit Log
+    const pay4kg = await multiApp.inject({
+      method: 'POST',
+      url: '/api/soidao/pay',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: { claimCode: '4KG-D01-M-XYZ999', confirmUsername: '4KG0811112222', payoutRef: '4KREF1' },
+    });
+    assert.equal(pay4kg.status, 200);
+    assert.equal(pay4kg.json().site.id, '4kg');
+    assert.equal(calls[calls.length - 1].host, '4kingsoidao.apl-pgtech.io');
+
+    const audit = (await multiApp.inject({ method: 'GET', url: '/api/audit-logs', headers: { Cookie: cookie } })).json();
+    const payLog = audit.logs.find((l) => l.action === 'soidao_claim_paid' && l.target_id === '4KG-D01-M-XYZ999');
+    assert.ok(payLog);
+    assert.match(payLog.summary, /\[4KING \(4KG\)\]/);
+  } finally {
+    await multiApp.close();
+  }
+});
