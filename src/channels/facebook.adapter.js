@@ -36,14 +36,17 @@ export function parseFacebookWebhookEvents(payload) {
       if (Array.isArray(msg.attachments) && msg.attachments.length > 0) {
         const firstAtt = msg.attachments[0];
         const isFbSticker = Boolean(firstAtt.payload?.sticker_id);
-        messageType = isFbSticker ? 'sticker' : (firstAtt.type || 'file');
         mediaUrl = firstAtt.payload?.url || null;
+        const isVideoAtt = firstAtt.type === 'video' || /\.(mp4|mov|m4v|webm)(\?|$)/i.test(String(mediaUrl || ''));
+        messageType = isFbSticker ? 'sticker' : isVideoAtt ? 'video' : (firstAtt.type || 'file');
         if (!contentText) {
           contentText = isFbSticker
             ? '[สติกเกอร์]'
             : messageType === 'image'
               ? '[รูปภาพจากลูกค้า]'
-              : `[ไฟล์แนบ: ${messageType}]`;
+              : messageType === 'video'
+                ? '[วิดีโอจากลูกค้า]'
+                : `[ไฟล์แนบ: ${messageType}]`;
         }
       }
 
@@ -116,15 +119,25 @@ export async function fetchFacebookUserProfile({ accessToken, psid, fetchImpl = 
  * Mirrors an expiring Facebook attachment image URL into local uploads storage
  * so it never expires, can be hashed for Anti-Fraud, and can be read by Gemini Vision.
  */
-export async function downloadFacebookMedia({ url, uploadService, fetchImpl = fetch }) {
+export async function downloadFacebookMedia({ url, messageType = 'image', fileName = '', uploadService, fetchImpl = fetch }) {
   if (!url || !String(url).startsWith('https://') || !uploadService) return null;
+  const isVideo = messageType === 'video' || /\.(mp4|mov|m4v|webm)(\?|$)/i.test(String(url));
   try {
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(8000) });
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(isVideo ? 30_000 : 10_000) });
     if (!res.ok) return null;
-    const contentType = res.headers.get('content-type') || 'image/jpeg';
+    const contentType = res.headers.get('content-type') || (isVideo ? 'video/mp4' : 'image/jpeg');
     const arrayBuf = await res.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    if (isVideo || String(contentType).toLowerCase().startsWith('video/')) {
+      const saved = await uploadService.saveBinaryVideo({
+        buffer,
+        mimeType: contentType,
+        fileName,
+      });
+      return saved.url;
+    }
     const saved = await uploadService.saveBinaryImage({
-      buffer: Buffer.from(arrayBuf),
+      buffer,
       mimeType: contentType,
     });
     return saved.url;

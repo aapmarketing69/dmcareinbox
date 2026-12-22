@@ -65,11 +65,17 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
 
     // 2. Download real inbound media (LINE Content API / Facebook expiring CDN URL) into uploads / R2
     let resolvedMediaUrl = event.mediaUrl || null;
-    if (isLiveRealToken && uploadService && (event.messageType === 'image' || (channel.platform === 'facebook' && event.messageType === 'sticker'))) {
+    const isDownloadableMedia =
+      event.messageType === 'image' ||
+      event.messageType === 'video' ||
+      (channel.platform === 'facebook' && event.messageType === 'sticker');
+    if (isLiveRealToken && uploadService && isDownloadableMedia) {
       if (channel.platform === 'line' && (!resolvedMediaUrl || (!resolvedMediaUrl.startsWith('/uploads/') && !resolvedMediaUrl.startsWith('https://')))) {
         const storedUrl = await downloadLineMessageContent({
           accessToken,
           messageId: event.platformMessageId,
+          messageType: event.messageType,
+          fileName: event.fileName || '',
           uploadService,
           fetchImpl,
         });
@@ -77,6 +83,8 @@ export function createChatService({ repo, sseHub, config, uploadService = null, 
       } else if (channel.platform === 'facebook' && resolvedMediaUrl && resolvedMediaUrl.startsWith('https://')) {
         const storedUrl = await downloadFacebookMedia({
           url: resolvedMediaUrl,
+          messageType: event.messageType,
+          fileName: event.fileName || '',
           uploadService,
           fetchImpl,
         });

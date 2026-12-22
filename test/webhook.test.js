@@ -3971,6 +3971,7 @@ test('35. Full-Text Chat Message Search: finds older messages (e.g. สอยด
   });
   assert.equal(in1.status, 201);
   const convA = in1.json().results[0].conversation;
+  await new Promise((r) => setTimeout(r, 5));
 
   const rep1 = await app.inject({
     method: 'POST',
@@ -4046,6 +4047,139 @@ test('35. Full-Text Chat Message Search: finds older messages (e.g. สอยด
   assert.ok(custHitA);
   assert.equal(custHitA.matched_message.sender_type, 'customer');
   assert.match(custHitA.matched_message.content_text, /สอบถามกิจกรรมสอยดาว/);
+});
+
+test('36. Inline MP4 Video Support: LINE video & .mp4 file attachment download, Range 206 streaming & legacy fetch-media', async () => {
+  const fakeMp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 0x00, 0x00, 0x00, 0x00]);
+  const vidApp = await createApp({
+    dbPath: ':memory:',
+    uploadsDir: tmpUploadsDir,
+    fetchImpl: async (urlStr) => {
+      if (String(urlStr).includes('api-data.line.me/v2/bot/message/')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'video/mp4' }),
+          arrayBuffer: async () => fakeMp4Bytes.buffer.slice(fakeMp4Bytes.byteOffset, fakeMp4Bytes.byteOffset + fakeMp4Bytes.byteLength),
+        };
+      }
+      if (String(urlStr).includes('api.line.me/v2/bot/profile/')) {
+        return { ok: true, status: 200, json: async () => ({ displayName: 'ลูกค้าส่งคลิป MP4' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+    configOverride: {
+      isProduction: false,
+      databaseUrl: '',
+      r2AccountId: '',
+      encryptionKey: 'test_video_mp4_key_1234',
+      liveDeliveryEnabled: true,
+    },
+  });
+
+  try {
+    const loginRes = await vidApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: { email: 'may@shop.local', password: 'admin1234' },
+    });
+    const cookie = String(loginRes.headers['Set-Cookie'] || loginRes.headers['set-cookie'] || '').split(';')[0];
+
+    const chRes = await vidApp.inject({
+      method: 'POST',
+      url: '/api/channels',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: {
+        shopCode: 'vid1',
+        name: 'ร้านทดสอบวิดีโอ',
+        platform: 'line',
+        externalChannelId: '2007778888',
+        accessToken: 'real_line_video_token_12345',
+        channelSecret: 'line_video_secret_12345',
+      },
+    });
+    assert.equal(chRes.status, 201);
+    const ch = chRes.json().channel;
+
+    // 1. Send LINE webhook with type="file" & fileName="Messenger_creation_50E544EC.mp4" (exact real-world case!)
+    const whBody = JSON.stringify({
+      events: [
+        {
+          type: 'message',
+          timestamp: Date.now(),
+          replyToken: 'rt_video_file_1',
+          source: { type: 'user', userId: 'U_video_cust_1' },
+          message: {
+            id: 'line_msg_mp4_file_1',
+            type: 'file',
+            fileName: 'Messenger_creation_50E544EC.mp4',
+            fileSize: fakeMp4Bytes.length,
+          },
+        },
+        {
+          type: 'message',
+          timestamp: Date.now() + 100,
+          replyToken: 'rt_video_native_2',
+          source: { type: 'user', userId: 'U_video_cust_1' },
+          message: {
+            id: 'line_msg_mp4_native_2',
+            type: 'video',
+            duration: 5000,
+          },
+        },
+      ],
+    });
+    const sig = signLinePayload(Buffer.from(whBody, 'utf8'), 'line_video_secret_12345');
+    const whRes = await vidApp.inject({
+      method: 'POST',
+      url: `/webhooks/line/${ch.shop_code}`,
+      headers: { 'Content-Type': 'application/json', 'x-line-signature': sig },
+      body: whBody,
+    });
+    assert.equal(whRes.status, 200);
+    const results = whRes.json().results;
+    assert.equal(results.length, 2);
+    assert.equal(results[0].message.message_type, 'video');
+    assert.match(results[0].message.media_url, /^\/uploads\/vid_.*\.mp4$/);
+    assert.equal(results[1].message.message_type, 'video');
+    assert.match(results[1].message.media_url, /^\/uploads\/vid_.*\.mp4$/);
+
+    // 2. Verify HTTP Range 206 streaming works on /uploads/vid_*.mp4
+    const rangeRes = await vidApp.inject({
+      method: 'GET',
+      url: results[0].message.media_url,
+      headers: { Range: 'bytes=0-3' },
+    });
+    assert.equal(rangeRes.status, 206);
+    assert.equal(rangeRes.headers['Content-Type'], 'video/mp4');
+    assert.equal(rangeRes.headers['Accept-Ranges'], 'bytes');
+    assert.equal(rangeRes.headers['Content-Range'], `bytes 0-3/${fakeMp4Bytes.length}`);
+    assert.equal(rangeRes.body.length, 4);
+
+    // 3. Verify legacy unfetched .mp4 message can be fetched on-demand via POST /api/messages/:id/fetch-media
+    const legacyMsg = vidApp.repo.insertMessage({
+      conversationId: results[0].conversation.id,
+      channelId: ch.id,
+      platformMessageId: 'line_msg_legacy_mp4_3',
+      senderType: 'customer',
+      messageType: 'file',
+      contentText: '[ไฟล์แนบ: legacy_clip.mp4]',
+      mediaUrl: null,
+      deliveryStatus: 'delivered',
+      deliveryMethod: 'line_webhook',
+    });
+    const fetchRes = await vidApp.inject({
+      method: 'POST',
+      url: `/api/messages/${legacyMsg.id}/fetch-media`,
+      headers: { Cookie: cookie },
+    });
+    assert.equal(fetchRes.status, 200);
+    assert.match(fetchRes.json().mediaUrl, /^\/uploads\/vid_.*\.mp4$/);
+    assert.equal(fetchRes.json().message.message_type, 'video');
+  } finally {
+    await vidApp.close();
+  }
 });
 
 test('Multi-Site Soi Dao Bridge: APOLLO (APPG/SD) + 4KING (4KG) auto-routing, per-site secret, & safe bootstrap', async () => {

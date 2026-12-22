@@ -24,15 +24,20 @@ export function parseLineWebhookEvents(payload) {
     const msg = ev.message || {};
     let messageType = msg.type || 'text';
     let contentText = '';
+    const fileName = String(msg.fileName || '').trim();
+    const isVideoFile = messageType === 'file' && /\.(mp4|mov|m4v|webm)$/i.test(fileName);
 
     if (messageType === 'text') {
       contentText = msg.text || '';
     } else if (messageType === 'image') {
       contentText = '[รูปภาพจากลูกค้า]';
+    } else if (messageType === 'video' || isVideoFile) {
+      messageType = 'video';
+      contentText = fileName ? `[วิดีโอ: ${fileName}]` : '[วิดีโอจากลูกค้า]';
     } else if (messageType === 'sticker') {
       contentText = '[สติกเกอร์]';
     } else if (messageType === 'file') {
-      contentText = `[ไฟล์แนบ: ${msg.fileName || 'document'}]`;
+      contentText = `[ไฟล์แนบ: ${fileName || 'document'}]`;
     } else {
       contentText = `[ข้อความประเภท ${messageType}]`;
     }
@@ -53,6 +58,7 @@ export function parseLineWebhookEvents(payload) {
       displayName: ev.mockSenderName || null,
       platformMessageId: msg.id || `line_${timestampMs}_${Math.random().toString(36).slice(2, 7)}`,
       messageType,
+      fileName: fileName || null,
       contentText,
       mediaUrl: stickerMediaUrl || msg.contentProvider?.originalContentUrl || null,
       replyToken,
@@ -118,24 +124,41 @@ export async function fetchLineUserProfile({ accessToken, externalUserId, fetchI
 }
 
 /**
- * Downloads real binary image content sent by a LINE user via LINE Content API
- * and saves it into local uploads storage so UI, Anti-Fraud hashing, and Gemini Vision can read it.
+ * Downloads real binary image or video content sent by a LINE user via LINE Content API
+ * and saves it into uploads/R2 storage so UI can display images and play MP4 videos inline.
  */
-export async function downloadLineMessageContent({ accessToken, messageId, uploadService, fetchImpl = fetch }) {
+export async function downloadLineMessageContent({
+  accessToken,
+  messageId,
+  messageType = 'image',
+  fileName = '',
+  uploadService,
+  fetchImpl = fetch,
+}) {
   if (!accessToken || accessToken.startsWith('mock_') || !messageId || !uploadService) return null;
+  const isVideo = messageType === 'video' || /\.(mp4|mov|m4v|webm)$/i.test(String(fileName || ''));
   try {
     const res = await fetchImpl(
       `https://api-data.line.me/v2/bot/message/${encodeURIComponent(messageId)}/content`,
       {
         headers: { Authorization: `Bearer ${accessToken}` },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(isVideo ? 30_000 : 10_000),
       }
     );
     if (!res.ok) return null;
-    const contentType = res.headers.get('content-type') || 'image/jpeg';
+    const contentType = res.headers.get('content-type') || (isVideo ? 'video/mp4' : 'image/jpeg');
     const arrayBuf = await res.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    if (isVideo || String(contentType).toLowerCase().startsWith('video/')) {
+      const saved = await uploadService.saveBinaryVideo({
+        buffer,
+        mimeType: contentType,
+        fileName,
+      });
+      return saved.url;
+    }
     const saved = await uploadService.saveBinaryImage({
-      buffer: Buffer.from(arrayBuf),
+      buffer,
       mimeType: contentType,
     });
     return saved.url;

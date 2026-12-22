@@ -1760,6 +1760,27 @@ export function createPgRepository(pool, encryptionKey) {
       return res.rows[0] || null;
     },
 
+    async getMessageById(messageId) {
+      if (!messageId) return null;
+      const res = await pool.query('SELECT * FROM messages WHERE id = $1', [messageId]);
+      return res.rows[0] || null;
+    },
+
+    async updateMessageMedia(messageId, { mediaUrl, messageType = null } = {}) {
+      if (!messageId || !mediaUrl) return null;
+      if (messageType) {
+        await pool.query('UPDATE messages SET media_url = $1, message_type = $2 WHERE id = $3', [
+          mediaUrl,
+          messageType,
+          messageId,
+        ]);
+      } else {
+        await pool.query('UPDATE messages SET media_url = $1 WHERE id = $2', [mediaUrl, messageId]);
+      }
+      const res = await pool.query('SELECT * FROM messages WHERE id = $1', [messageId]);
+      return res.rows[0] || null;
+    },
+
     async insertMessage({
       conversationId,
       channelId,

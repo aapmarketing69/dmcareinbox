@@ -5910,7 +5910,47 @@ function renderActiveChat(conv) {
     row.className = `msg-row ${m.sender_type === 'customer' ? 'customer' : 'agent'}`;
     if (m.id) row.dataset.msgId = m.id;
 
-    if (m.media_url) {
+    const isVideoMsg = Boolean(
+      m.media_url &&
+      (m.message_type === 'video' || /\.(mp4|mov|m4v|webm)(\?.*)?$/i.test(String(m.media_url)))
+    );
+
+    if (m.media_url && isVideoMsg) {
+      const vidWrap = document.createElement('div');
+      vidWrap.className = 'msg-video-wrap';
+      const vid = document.createElement('video');
+      vid.className = 'msg-video';
+      vid.src = m.media_url;
+      vid.controls = true;
+      vid.playsInline = true;
+      vid.preload = 'metadata';
+      vidWrap.append(vid);
+      row.append(vidWrap);
+
+      const vidActBar = document.createElement('div');
+      vidActBar.className = 'msg-img-actions';
+
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'msg-img-act-btn';
+      dlBtn.textContent = '⬇️ บันทึกวิดีโอ';
+      dlBtn.title = 'บันทึกไฟล์วิดีโอลงเครื่อง';
+      dlBtn.addEventListener('click', () => {
+        const safeCust = String(conv.customer_name || 'video').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
+        downloadChatImage(m.media_url, `${safeCust}_${Date.now()}.mp4`);
+      });
+
+      const openBtn = document.createElement('a');
+      openBtn.className = 'msg-img-act-btn';
+      openBtn.href = m.media_url;
+      openBtn.target = '_blank';
+      openBtn.rel = 'noopener noreferrer';
+      openBtn.textContent = '↗ เปิดเต็มจอ';
+      openBtn.style.textDecoration = 'none';
+
+      vidActBar.append(dlBtn, openBtn);
+      row.append(vidActBar);
+    } else if (m.media_url) {
       const img = document.createElement('img');
       const isStickerMsg = m.message_type === 'sticker';
       img.className = isStickerMsg ? 'msg-sticker' : 'msg-image';
@@ -5959,7 +5999,8 @@ function renderActiveChat(conv) {
     const isMediaPlaceholder =
       m.media_url &&
       (m.message_type === 'sticker' ||
-        ['[รูปภาพจากลูกค้า]', '[รูปภาพ]', '[แนบรูปภาพ]', '[ส่งรูปภาพ]'].includes(trimmedText));
+        (isVideoMsg && /^\[(?:วิดีโอ|ไฟล์แนบ)[^\]]*\]$/.test(trimmedText)) ||
+        ['[รูปภาพจากลูกค้า]', '[รูปภาพ]', '[แนบรูปภาพ]', '[ส่งรูปภาพ]', '[วิดีโอจากลูกค้า]'].includes(trimmedText));
     if (trimmedText && !isMediaPlaceholder) {
       const bubble = document.createElement('div');
       bubble.className = 'msg-bubble';
@@ -5969,6 +6010,37 @@ function renderActiveChat(conv) {
         bubble.textContent = m.content_text;
       }
       row.append(bubble);
+
+      // Legacy MP4/video message sent before video download was enabled -> offer 1-click on-demand fetch from LINE
+      const isLegacyUnfetchedVideo =
+        !m.media_url &&
+        m.sender_type === 'customer' &&
+        (m.message_type === 'video' || /\.(mp4|mov|m4v|webm)\b/i.test(trimmedText));
+      if (isLegacyUnfetchedVideo && m.id) {
+        const fetchBtn = document.createElement('button');
+        fetchBtn.type = 'button';
+        fetchBtn.className = 'msg-video-fetch-btn';
+        fetchBtn.textContent = '🎬 โหลดวิดีโอมาเล่น';
+        fetchBtn.title = 'ดึงไฟล์วิดีโอจาก LINE มาเล่นในหน้าแชททันที';
+        fetchBtn.addEventListener('click', async () => {
+          fetchBtn.disabled = true;
+          fetchBtn.textContent = '⏳ กำลังโหลดวิดีโอ...';
+          try {
+            const res = await api(`/api/messages/${m.id}/fetch-media`, { method: 'POST' });
+            if (res.mediaUrl) {
+              m.media_url = res.mediaUrl;
+              m.message_type = 'video';
+              renderActiveChat(conv);
+              showToast('🎬 โหลดวิดีโอเรียบร้อย กดเล่นได้เลย!');
+            }
+          } catch (err) {
+            fetchBtn.disabled = false;
+            fetchBtn.textContent = '🎬 โหลดวิดีโอมาเล่น';
+            showToast(err.message || 'โหลดวิดีโอไม่สำเร็จ');
+          }
+        });
+        row.append(fetchBtn);
+      }
 
       // Auto-detect Soi Dao / Lucky Wheel claim codes (SD-..., APPG-D06-..., 4KG-D01-M-...) for 1-click popup check
       if (hasUserPerm(state.currentUser, 'can_use_soidao')) {

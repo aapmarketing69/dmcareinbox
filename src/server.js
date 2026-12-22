@@ -17,6 +17,7 @@ import { createDatabase } from './db/index.js';
 import { isWorkspaceAccessible } from './db/dashboard-utils.js';
 import { createSseHub } from './realtime/sse.hub.js';
 import { createChatService } from './services/chat.service.js';
+import { downloadLineMessageContent } from './channels/line.adapter.js';
 import { createPresenceService } from './services/presence.service.js';
 import { createUploadService } from './services/upload.service.js';
 import { createSoidaoService } from './services/soidao.service.js';
@@ -703,9 +704,32 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
       const uploadMatch = pathname.match(/^\/uploads\/([a-zA-Z0-9._-]+)$/);
       if (method === 'GET' && uploadMatch) {
         const file = uploadService.resolveUpload(uploadMatch[1]);
-        if (!file) return sendJson(res, 404, { error: 'Image not found' });
+        if (!file) return sendJson(res, 404, { error: 'Media not found' });
+        const stat = fs.statSync(file.fullPath);
+        const totalSize = stat.size;
+        const rangeHeader = String(req.headers.range || '');
+        if (rangeHeader && /^bytes=\d*-\d*$/i.test(rangeHeader.trim())) {
+          const [startStr, endStr] = rangeHeader.replace(/^bytes=/i, '').split('-');
+          const start = startStr ? Math.max(0, Number(startStr)) : 0;
+          const end = endStr ? Math.min(totalSize - 1, Number(endStr)) : totalSize - 1;
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= totalSize) {
+            res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+            return res.end();
+          }
+          res.writeHead(206, {
+            'Content-Type': file.mimeType,
+            'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': end - start + 1,
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'public, max-age=31536000, immutable',
+          });
+          return fs.createReadStream(file.fullPath, { start, end }).pipe(res);
+        }
         res.writeHead(200, {
           'Content-Type': file.mimeType,
+          'Content-Length': totalSize,
+          'Accept-Ranges': 'bytes',
           'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'public, max-age=31536000, immutable',
         });
@@ -3051,6 +3075,41 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           });
           throw sendErr;
         }
+      }
+
+      const msgFetchMediaMatch = pathname.match(/^\/api\/messages\/([a-zA-Z0-9_-]+)\/fetch-media$/);
+      if (method === 'POST' && msgFetchMediaMatch) {
+        const msg = await repo.getMessageById(msgFetchMediaMatch[1]);
+        if (!msg) return sendJson(res, 404, { error: 'ไม่พบข้อความนี้' });
+        const ch = await repo.getChannelById(msg.channel_id);
+        if (!ch) return sendJson(res, 404, { error: 'ไม่พบร้านค้าของข้อความนี้' });
+        assertWorkspaceMatch(ch.workspace_id);
+        assertCanAccessChannel(ch.id);
+
+        if (msg.media_url) {
+          return sendJson(res, 200, { message: msg, mediaUrl: msg.media_url });
+        }
+        if (ch.platform !== 'line' || !msg.platform_message_id) {
+          return sendJson(res, 400, { error: 'ไม่สามารถดึงไฟล์วิดีโอย้อนหลังจากช่องทางนี้ได้' });
+        }
+        const accessToken = decryptSecret(ch.access_token_enc, config.encryptionKey);
+        if (!accessToken || accessToken.startsWith('mock_')) {
+          return sendJson(res, 400, { error: 'ช่องทางนี้ยังไม่ได้ตั้งค่า LINE Access Token จริง' });
+        }
+        const fileMatch = String(msg.content_text || '').match(/([\w .-]+\.(?:mp4|mov|m4v|webm))/i);
+        const storedUrl = await downloadLineMessageContent({
+          accessToken,
+          messageId: msg.platform_message_id,
+          messageType: 'video',
+          fileName: fileMatch ? fileMatch[1] : 'video.mp4',
+          uploadService,
+          fetchImpl,
+        });
+        if (!storedUrl) {
+          return sendJson(res, 404, { error: 'ไฟล์วิดีโอนี้หมดอายุบนเซิร์ฟเวอร์ LINE แล้ว (ไม่สามารถดึงย้อนหลังได้)' });
+        }
+        const updatedMsg = await repo.updateMessageMedia(msg.id, { mediaUrl: storedUrl, messageType: 'video' });
+        return sendJson(res, 200, { message: updatedMsg, mediaUrl: storedUrl });
       }
 
       const convReadMatch = pathname.match(/^\/api\/conversations\/([a-zA-Z0-9_-]+)\/read$/);

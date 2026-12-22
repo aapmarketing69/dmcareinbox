@@ -6888,3 +6888,49 @@ mark.chat-search-hit {
   50% { transform: scale(1); }
   100% { transform: scale(1); }
 }
+
+/* --- Inline Playable Chat Video (.mp4 / .mov / .webm) --- */
+.msg-video-wrap {
+  position: relative;
+  max-width: 320px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0f172a;
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.14);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.msg-video {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  max-height: 380px;
+  background: #0f172a;
+  outline: none;
+}
+
+.msg-video-fetch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.msg-video-fetch-btn:hover:not(:disabled) {
+  background: #dbeafe;
+  border-color: #3b82f6;
+}
+
+.msg-video-fetch-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}

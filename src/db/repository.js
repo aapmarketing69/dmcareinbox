@@ -1138,6 +1138,21 @@ export function createRepository(db, encryptionKey) {
         .get(channelId, String(platformMessageId)) || null;
     },
 
+    getMessageById(messageId) {
+      if (!messageId) return null;
+      return db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId) || null;
+    },
+
+    updateMessageMedia(messageId, { mediaUrl, messageType = null } = {}) {
+      if (!messageId || !mediaUrl) return null;
+      if (messageType) {
+        db.prepare('UPDATE messages SET media_url = ?, message_type = ? WHERE id = ?').run(mediaUrl, messageType, messageId);
+      } else {
+        db.prepare('UPDATE messages SET media_url = ? WHERE id = ?').run(mediaUrl, messageId);
+      }
+      return db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId) || null;
+    },
+
     insertMessage({
       conversationId,
       channelId,

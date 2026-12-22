@@ -10,12 +10,23 @@ const ALLOWED_MIME_EXT = {
   'image/gif': '.gif',
 };
 
+const ALLOWED_VIDEO_MIME_EXT = {
+  'video/mp4': '.mp4',
+  'video/quicktime': '.mov',
+  'video/x-m4v': '.m4v',
+  'video/webm': '.webm',
+};
+
 const EXT_TO_MIME = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.m4v': 'video/x-m4v',
+  '.webm': 'video/webm',
   '.pdf': 'application/pdf',
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.xls': 'application/vnd.ms-excel',
@@ -28,7 +39,9 @@ const EXT_TO_MIME = {
 
 const ALLOWED_ATTACHMENT_EXTS = new Set(Object.keys(EXT_TO_MIME));
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const VIDEO_EXTS = new Set(['.mp4', '.mov', '.m4v', '.webm']);
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB
 
 const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -99,7 +112,7 @@ async function putObjectToR2({ accountId, accessKeyId, secretAccessKey, bucket, 
       Authorization: authorization,
     },
     body: buffer,
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(30_000),
   });
 
   if (!res.ok) {
@@ -198,6 +211,64 @@ export function createUploadService(uploadsDir, { r2Config = null, fetchImpl = f
         filename,
         url: `/uploads/${filename}`,
         mimeType: normalizedMime,
+        size: buf.length,
+        storage: 'local-disk',
+      };
+    },
+
+    async saveBinaryVideo({ buffer, mimeType = '', fileName = '' }) {
+      const normalizedMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+      const rawExt = path.extname(String(fileName || '')).toLowerCase();
+      let ext = ALLOWED_VIDEO_MIME_EXT[normalizedMime] || (VIDEO_EXTS.has(rawExt) ? rawExt : '');
+      if (!ext && (normalizedMime === '' || normalizedMime === 'application/octet-stream')) {
+        ext = '.mp4';
+      }
+      if (!ext || !VIDEO_EXTS.has(ext)) {
+        const err = new Error('รองรับเฉพาะไฟล์วิดีโอ MP4, MOV, M4V หรือ WEBM เท่านั้น');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || '');
+      if (buf.length === 0 || buf.length > MAX_VIDEO_BYTES) {
+        const err = new Error('ขนาดวิดีโอต้องไม่เกิน 50 MB');
+        err.statusCode = 413;
+        throw err;
+      }
+
+      const finalMime = EXT_TO_MIME[ext] || 'video/mp4';
+      const filename = `vid_${Date.now()}_${crypto.randomBytes(5).toString('hex')}${ext}`;
+
+      if (r2Enabled) {
+        const objectKey = `uploads/${filename}`;
+        await putObjectToR2({
+          accountId: r2Config.accountId,
+          accessKeyId: r2Config.accessKeyId,
+          secretAccessKey: r2Config.secretAccessKey,
+          bucket: r2Config.bucket,
+          key: objectKey,
+          buffer: buf,
+          contentType: finalMime,
+          fetchImpl,
+        });
+        const publicBase = r2Config.publicUrl.replace(/\/+$/, '');
+        return {
+          filename,
+          url: `${publicBase}/${objectKey}`,
+          mimeType: finalMime,
+          size: buf.length,
+          storage: 'cloudflare-r2',
+        };
+      }
+
+      fs.mkdirSync(uploadsDir, { recursive: true });
+      const fullPath = path.join(uploadsDir, filename);
+      fs.writeFileSync(fullPath, buf);
+
+      return {
+        filename,
+        url: `/uploads/${filename}`,
+        mimeType: finalMime,
         size: buf.length,
         storage: 'local-disk',
       };
