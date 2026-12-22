@@ -2048,6 +2048,9 @@
           <button type="button" id="soidaoTabReconBtn" class="team-tab-btn" data-soidao-tab="recon">
             📊 กระทบยอดปิดกะ
           </button>
+          <button type="button" id="soidaoTabImportBtn" class="team-tab-btn hidden" data-soidao-tab="import">
+            📤 นำเข้ายอด (CSV)
+          </button>
         </div>
 
         <!-- Tab 1: Lookup + Fulfillment + Live Queue -->
@@ -2085,6 +2088,58 @@
         <!-- Tab 2: Shift Reconciliation -->
         <div id="soidaoReconPanel" class="hidden">
           <div id="soidaoReconContent" class="soidao-recon-wrap"></div>
+        </div>
+
+        <!-- Tab 3: Daily CSV Import (Tier 0-2 Only) -->
+        <div id="soidaoImportPanel" class="hidden">
+          <div id="soidaoImportTargetBanner" class="soidao-import-target">
+            <span>🎯 กำลังนำเข้าไฟล์ยอดให้เว็บ: <strong id="soidaoImportTargetLabel">-</strong></span>
+            <span class="soidao-import-role-tag">เฉพาะหัวหน้าขึ้นไป (Tier 0–2)</span>
+          </div>
+
+          <div class="soidao-import-form-grid">
+            <label class="field-group">
+              <span>เลือกไฟล์ CSV จากระบบหลังบ้าน</span>
+              <div id="soidaoImportDropzone" class="soidao-import-dropzone" tabindex="0">
+                <input id="soidaoImportFileInput" type="file" accept=".csv,.tsv,.txt" class="hidden" />
+                <div class="soidao-dropzone-title">📂 คลิกเลือกไฟล์ หรือลากไฟล์ CSV มาวางที่นี่</div>
+                <div id="soidaoImportFileName" class="soidao-dropzone-sub">ระบบจับวันที่รอบเล่น (-1 วัน) และเช็กแบรนด์จากไฟล์ให้อัตโนมัติ</div>
+              </div>
+            </label>
+
+            <div class="soidao-import-meta-row">
+              <label class="field-group">
+                <span>วันที่รอบเล่น (ยอดเสียของวันไหน)</span>
+                <input id="soidaoImportDateInput" type="date" class="text-input" />
+                <span id="soidaoImportDateHint" class="soidao-import-hint">ปกติจะเป็นวันที่เมื่อวาน (Day-1)</span>
+              </label>
+              <label class="field-group">
+                <span>หมายเหตุ (ไม่บังคับ)</span>
+                <input id="soidaoImportNoteInput" type="text" class="text-input" placeholder="เช่น ยอดตัดรอบ 23:00 น." maxlength="180" />
+              </label>
+            </div>
+
+            <details class="soidao-paste-details">
+              <summary>📋 หรือวางข้อความ CSV/TSV ด้วยตัวเอง (กรณีไม่ได้อัปโหลดไฟล์)</summary>
+              <textarea id="soidaoImportRawText" rows="4" class="text-input" placeholder="วางข้อมูลจาก Excel / CSV ที่นี่..."></textarea>
+            </details>
+
+            <div class="soidao-action-row">
+              <button type="button" id="soidaoImportPreviewBtn" class="btn btn-primary compact">🔍 ตรวจสอบพรีวิวก่อนนำเข้า</button>
+              <button type="button" id="soidaoImportResetBtn" class="btn btn-secondary compact">ล้างฟอร์ม</button>
+            </div>
+          </div>
+
+          <div id="soidaoImportGuardBox" class="hidden"></div>
+          <div id="soidaoImportPreviewBox" class="hidden"></div>
+
+          <div class="soidao-queue-section" style="margin-top:12px;">
+            <div class="soidao-queue-head">
+              <strong>📜 ประวัตินำเข้าไฟล์ล่าสุดของเว็บนี้</strong>
+              <button type="button" id="soidaoImportHistoryRefreshBtn" class="btn btn-secondary compact">↻ โหลดประวัติ</button>
+            </div>
+            <div id="soidaoImportHistoryWrap" class="soidao-recon-wrap"></div>
+          </div>
         </div>
       </div>
 

@@ -1883,6 +1883,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           soidaoEnabled: soidaoService.isConfigured,
           soidaoBaseUrl: soidaoService.baseUrl,
           soidaoSites: soidaoService.getPublicSites(),
+          soidaoCanImport: getAgentRank(authUser) >= 2 && hasPerm('can_use_soidao'),
           pendingSlipChecks: await repo.countPendingSlipChecks(workspaceId),
         });
       }
@@ -2321,6 +2322,65 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
 
         if (method === 'GET' && pathname === '/api/soidao/reconciliation') {
           const data = await soidaoService.getReconciliation({ siteId: querySiteId, actor: actorName, role: bridgeRole });
+          return sendJson(res, 200, data);
+        }
+
+        if (method === 'GET' && pathname === '/api/soidao/imports') {
+          if (!isSupervisorOrAbove) {
+            return sendJson(res, 403, { error: 'สิทธิ์เฉพาะหัวหน้าทีมขึ้นไป (Tier 0–2) เท่านั้นที่ดูประวัติและนำเข้าไฟล์ยอดกิจกรรมได้' });
+          }
+          const data = await soidaoService.listImports({ siteId: querySiteId, actor: actorName, role: 'SUPER_ADMIN' });
+          return sendJson(res, 200, data);
+        }
+
+        if (method === 'POST' && pathname === '/api/soidao/imports/preview') {
+          if (!isSupervisorOrAbove) {
+            return sendJson(res, 403, { error: 'สิทธิ์เฉพาะหัวหน้าทีมขึ้นไป (Tier 0–2) เท่านั้นที่นำเข้าไฟล์ยอดกิจกรรมได้' });
+          }
+          const body = JSON.parse((await readRawBody(req, 10 * 1024 * 1024)).toString('utf8') || '{}');
+          const data = await soidaoService.previewImport({
+            siteId: body.siteId || querySiteId,
+            cutoffDate: body.cutoffDate || '',
+            rawText: body.rawText || '',
+            actor: actorName,
+            role: 'SUPER_ADMIN',
+          });
+          return sendJson(res, 200, data);
+        }
+
+        if (method === 'POST' && pathname === '/api/soidao/imports/commit') {
+          if (!isSupervisorOrAbove) {
+            return sendJson(res, 403, { error: 'สิทธิ์เฉพาะหัวหน้าทีมขึ้นไป (Tier 0–2) เท่านั้นที่นำเข้าไฟล์ยอดกิจกรรมได้' });
+          }
+          const body = JSON.parse((await readRawBody(req, 10 * 1024 * 1024)).toString('utf8') || '{}');
+          const importMode = String(body.mode || 'NORMAL').toUpperCase() === 'TOPUP' ? 'TOPUP' : 'NORMAL';
+          const data = await soidaoService.commitImport({
+            siteId: body.siteId || querySiteId,
+            cutoffDate: body.cutoffDate || '',
+            rawText: body.rawText || '',
+            note: body.note || `นำเข้าผ่าน DmCare โดย ${actorName}`,
+            mode: importMode,
+            actor: actorName,
+            role: 'SUPER_ADMIN',
+          });
+          const siteTag = data.site?.label ? `[${data.site.label}] ` : '';
+          const starsIssued = Number(data.summary?.totalStarsIssued ?? data.summary?.totalDeltaStars ?? data.batch?.total_stars_issued ?? 0);
+          const modeLabel = importMode === 'TOPUP' ? 'เติมส่วนต่าง (Top-up)' : 'นำเข้ารายวัน';
+          await recordAudit({
+            category: 'chat_crm',
+            action: 'soidao_import_committed',
+            targetType: 'soidao_import',
+            targetId: String(data.batch?.id || body.cutoffDate || ''),
+            summary: `${siteTag}${modeLabel}รอบวันที่ ${body.cutoffDate || '-'} (แจก ${starsIssued} ดาว)`,
+            details: {
+              siteId: data.site?.id,
+              siteLabel: data.site?.label,
+              cutoffDate: body.cutoffDate || '',
+              mode: importMode,
+              starsIssued,
+              fileName: body.fileName || '',
+            },
+          });
           return sendJson(res, 200, data);
         }
 

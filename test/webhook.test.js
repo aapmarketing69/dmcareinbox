@@ -4088,6 +4088,25 @@ test('Multi-Site Soi Dao Bridge: APOLLO (APPG/SD) + 4KING (4KG) auto-routing, pe
     if (u.pathname === '/api/admin/claims/pay') {
       return makeRes(200, { paidClaims: [{ claimCode: bodyObj.claimCode, status: 'PAID' }], totalCredit: 50 });
     }
+    if (u.pathname === '/api/admin/imports') {
+      return makeRes(200, {
+        batches: [{ id: 10, cutoffDate: '2026-12-21', weekCode: 'D02', eligibleMembers: 12, totalDeposit: 36000, totalStarsIssued: 88, importedBy: 'แอดมินเมย์', createdAt: '22/12/2026 00:05' }],
+      });
+    }
+    if (u.pathname === '/api/admin/imports/preview') {
+      return makeRes(200, {
+        cutoffDate: bodyObj.cutoffDate,
+        topupAvailable: false,
+        preview: { uniqueMembers: 12, eligibleCount: 10, totalDeposit: 36000, totalStars: 88, items: [] },
+      });
+    }
+    if (u.pathname === '/api/admin/imports/commit') {
+      return makeRes(200, {
+        batch: { id: 11, cutoff_date: bodyObj.cutoffDate, total_stars_issued: 88 },
+        summary: { totalStarsIssued: 88, eligibleMembers: 10 },
+        mode: bodyObj.mode || 'NORMAL',
+      });
+    }
     return makeRes(404, { error: 'Not found' });
   };
 
@@ -4168,6 +4187,82 @@ test('Multi-Site Soi Dao Bridge: APOLLO (APPG/SD) + 4KING (4KG) auto-routing, pe
     const payLog = audit.logs.find((l) => l.action === 'soidao_claim_paid' && l.target_id === '4KG-D01-M-XYZ999');
     assert.ok(payLog);
     assert.match(payLog.summary, /\[4KING \(4KG\)\]/);
+
+    // 6. Tier 0-2 CSV Import Preview, Commit & History on 4KING + Audit Log
+    assert.equal(boot.soidaoCanImport, true);
+    const prevRes = await multiApp.inject({
+      method: 'POST',
+      url: '/api/soidao/imports/preview',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: { siteId: '4kg', cutoffDate: '2026-12-21', rawText: 'username,phone,net_loss\n4KG0811112222,0811112222,1200' },
+    });
+    assert.equal(prevRes.status, 200);
+    assert.equal(prevRes.json().site.id, '4kg');
+    assert.equal(calls[calls.length - 1].host, '4kingsoidao.apl-pgtech.io');
+    assert.equal(calls[calls.length - 1].headers['X-DmCare-Role'], 'SUPER_ADMIN');
+
+    const commitRes = await multiApp.inject({
+      method: 'POST',
+      url: '/api/soidao/imports/commit',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: { siteId: '4kg', cutoffDate: '2026-12-21', rawText: 'username,phone,net_loss\n4KG0811112222,0811112222,1200', mode: 'NORMAL', fileName: 'export-4KG-22122026.csv' },
+    });
+    assert.equal(commitRes.status, 200);
+    assert.equal(commitRes.json().site.id, '4kg');
+
+    const histRes = await multiApp.inject({
+      method: 'GET',
+      url: '/api/soidao/imports?site=4kg',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(histRes.status, 200);
+    assert.equal(histRes.json().batches.length, 1);
+
+    const auditAfterImport = (await multiApp.inject({ method: 'GET', url: '/api/audit-logs', headers: { Cookie: cookie } })).json();
+    const importLog = auditAfterImport.logs.find((l) => l.action === 'soidao_import_committed');
+    assert.ok(importLog);
+    assert.match(importLog.summary, /\[4KING \(4KG\)\]/);
+
+    // 7. Tier 3 Staff is BLOCKED (403) from CSV import endpoints & gets soidaoCanImport = false
+    const createStaff = await multiApp.inject({
+      method: 'POST',
+      url: '/api/agents',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: { displayName: 'Staff NoImport', email: 'staff_noimport@shop.local', password: 'initpassword1', role: 'agent' },
+    });
+    assert.equal(createStaff.status, 201);
+    const staffLogin = await multiApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: { email: 'staff_noimport@shop.local', password: 'initpassword1' },
+    });
+    const staffCookie = String(staffLogin.headers['Set-Cookie'] || staffLogin.headers['set-cookie'] || '').split(';')[0];
+    await completeOnboarding(staffCookie, 'initpassword1', 'StaffNoImp99!', multiApp.inject);
+
+    const staffBoot = (await multiApp.inject({ method: 'GET', url: '/api/bootstrap', headers: { Cookie: staffCookie } })).json();
+    assert.equal(staffBoot.soidaoCanImport, false);
+
+    const staffPrev = await multiApp.inject({
+      method: 'POST',
+      url: '/api/soidao/imports/preview',
+      headers: { 'Content-Type': 'application/json', Cookie: staffCookie },
+      body: { siteId: '4kg', cutoffDate: '2026-12-21', rawText: 'a,b\n1,2' },
+    });
+    assert.equal(staffPrev.status, 403);
+    const staffCommit = await multiApp.inject({
+      method: 'POST',
+      url: '/api/soidao/imports/commit',
+      headers: { 'Content-Type': 'application/json', Cookie: staffCookie },
+      body: { siteId: '4kg', cutoffDate: '2026-12-21', rawText: 'a,b\n1,2' },
+    });
+    assert.equal(staffCommit.status, 403);
+    const staffHist = await multiApp.inject({
+      method: 'GET',
+      url: '/api/soidao/imports?site=4kg',
+      headers: { Cookie: staffCookie },
+    });
+    assert.equal(staffHist.status, 403);
   } finally {
     await multiApp.close();
   }

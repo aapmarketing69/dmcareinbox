@@ -154,6 +154,7 @@ export function createSoidaoService({ baseUrl = '', bridgeSecret = '', sites = [
     apiPath,
     query = null,
     body = null,
+    timeoutMs = 12_000,
     actor = 'dmcare-admin',
     role = 'STAFF',
   }) {
@@ -183,7 +184,7 @@ export function createSoidaoService({ baseUrl = '', bridgeSecret = '', sites = [
     const opts = {
       method,
       headers,
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.timeout(timeoutMs),
     };
 
     if (body !== null && method !== 'GET' && method !== 'HEAD') {
@@ -308,6 +309,34 @@ export function createSoidaoService({ baseUrl = '', bridgeSecret = '', sites = [
 
     getReconciliation({ siteId = '', actor, role }) {
       return request({ siteId, method: 'GET', apiPath: '/api/admin/reconciliation', actor, role });
+    },
+
+    listImports({ siteId = '', actor, role }) {
+      return request({ siteId, method: 'GET', apiPath: '/api/admin/imports', actor, role });
+    },
+
+    previewImport({ siteId = '', cutoffDate = '', rawText = '', actor, role }) {
+      return request({
+        siteId,
+        method: 'POST',
+        apiPath: '/api/admin/imports/preview',
+        body: { cutoffDate, rawText },
+        timeoutMs: 30_000,
+        actor,
+        role,
+      });
+    },
+
+    commitImport({ siteId = '', cutoffDate = '', rawText = '', note = '', mode = 'NORMAL', actor, role }) {
+      return request({
+        siteId,
+        method: 'POST',
+        apiPath: '/api/admin/imports/commit',
+        body: { cutoffDate, rawText, note, mode },
+        timeoutMs: 45_000,
+        actor,
+        role,
+      });
     },
   };
 }

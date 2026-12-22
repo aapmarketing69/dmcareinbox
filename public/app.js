@@ -620,8 +620,25 @@ const els = {
   soidaoStatPaidCredit: document.getElementById('soidaoStatPaidCredit'),
   soidaoTabLookupBtn: document.getElementById('soidaoTabLookupBtn'),
   soidaoTabReconBtn: document.getElementById('soidaoTabReconBtn'),
+  soidaoTabImportBtn: document.getElementById('soidaoTabImportBtn'),
   soidaoLookupPanel: document.getElementById('soidaoLookupPanel'),
   soidaoReconPanel: document.getElementById('soidaoReconPanel'),
+  soidaoImportPanel: document.getElementById('soidaoImportPanel'),
+  soidaoImportTargetBanner: document.getElementById('soidaoImportTargetBanner'),
+  soidaoImportTargetLabel: document.getElementById('soidaoImportTargetLabel'),
+  soidaoImportDropzone: document.getElementById('soidaoImportDropzone'),
+  soidaoImportFileInput: document.getElementById('soidaoImportFileInput'),
+  soidaoImportFileName: document.getElementById('soidaoImportFileName'),
+  soidaoImportDateInput: document.getElementById('soidaoImportDateInput'),
+  soidaoImportDateHint: document.getElementById('soidaoImportDateHint'),
+  soidaoImportNoteInput: document.getElementById('soidaoImportNoteInput'),
+  soidaoImportRawText: document.getElementById('soidaoImportRawText'),
+  soidaoImportPreviewBtn: document.getElementById('soidaoImportPreviewBtn'),
+  soidaoImportResetBtn: document.getElementById('soidaoImportResetBtn'),
+  soidaoImportGuardBox: document.getElementById('soidaoImportGuardBox'),
+  soidaoImportPreviewBox: document.getElementById('soidaoImportPreviewBox'),
+  soidaoImportHistoryRefreshBtn: document.getElementById('soidaoImportHistoryRefreshBtn'),
+  soidaoImportHistoryWrap: document.getElementById('soidaoImportHistoryWrap'),
   soidaoSearchForm: document.getElementById('soidaoSearchForm'),
   soidaoSearchInput: document.getElementById('soidaoSearchInput'),
   soidaoSearchBtn: document.getElementById('soidaoSearchBtn'),
@@ -7721,6 +7738,16 @@ function syncSoidaoSiteHeaderUI() {
     els.soidaoSearchInput.placeholder = `วางรหัสเคลม (${pfx}-... หรือ SD-...) หรือกรอกเบอร์โทร 10 หลัก / ยูส ${pfx}...`;
   }
 
+  if (els.soidaoImportTargetLabel && active) {
+    els.soidaoImportTargetLabel.textContent = `${active.label}${active.prefix ? ` · Prefix: ${active.prefix}` : ''}`;
+  }
+  if (els.soidaoImportTargetBanner && active) {
+    els.soidaoImportTargetBanner.classList.toggle('brand-alt', isSoidaoAltSite(active));
+  }
+  if (els.soidaoTabImportBtn) {
+    els.soidaoTabImportBtn.classList.toggle('hidden', !state.soidaoCanImport);
+  }
+
   if (els.soidaoSiteSwitcher) {
     if (sites.length <= 1) {
       els.soidaoSiteSwitcher.classList.add('hidden');
@@ -7757,6 +7784,12 @@ function switchSoidaoSite(siteId, { rerunPhoneLookup = false } = {}) {
   loadSoidaoSummary();
   if (state.soidaoTab === 'recon') {
     loadSoidaoReconciliation();
+  } else if (state.soidaoTab === 'import') {
+    state.soidaoImportPreview = null;
+    els.soidaoImportPreviewBox?.classList.add('hidden');
+    els.soidaoImportPreviewBox?.replaceChildren();
+    renderSoidaoImportBrandGuard();
+    loadSoidaoImportHistory();
   } else {
     loadSoidaoQueue();
     const curQuery = (els.soidaoSearchInput?.value || '').trim();
@@ -7820,13 +7853,22 @@ function renderSoidaoQuickPeerBar() {
 }
 
 function switchSoidaoTab(tab) {
-  state.soidaoTab = tab === 'recon' ? 'recon' : 'lookup';
+  const allowed = tab === 'import' && state.soidaoCanImport ? 'import' : (tab === 'recon' ? 'recon' : 'lookup');
+  state.soidaoTab = allowed;
   els.soidaoTabLookupBtn?.classList.toggle('active', state.soidaoTab === 'lookup');
   els.soidaoTabReconBtn?.classList.toggle('active', state.soidaoTab === 'recon');
+  els.soidaoTabImportBtn?.classList.toggle('active', state.soidaoTab === 'import');
   els.soidaoLookupPanel?.classList.toggle('hidden', state.soidaoTab !== 'lookup');
   els.soidaoReconPanel?.classList.toggle('hidden', state.soidaoTab !== 'recon');
+  els.soidaoImportPanel?.classList.toggle('hidden', state.soidaoTab !== 'import');
   if (state.soidaoTab === 'recon') {
     loadSoidaoReconciliation();
+  } else if (state.soidaoTab === 'import') {
+    if (els.soidaoImportDateInput && !els.soidaoImportDateInput.value) {
+      els.soidaoImportDateInput.value = getYesterdayBangkokYmd();
+    }
+    renderSoidaoImportBrandGuard();
+    loadSoidaoImportHistory();
   }
 }
 
@@ -8470,6 +8512,401 @@ async function loadSoidaoReconciliation() {
     errDiv.className = 'soidao-alert-box danger';
     errDiv.textContent = `โหลดรายงานกระทบยอดไม่สำเร็จ: ${err.message}`;
     els.soidaoReconContent.replaceChildren(errDiv);
+  }
+}
+
+function getYesterdayBangkokYmd() {
+  const bkkMs = Date.now() + 7 * 60 * 60 * 1000 - 24 * 60 * 60 * 1000;
+  return new Date(bkkMs).toISOString().slice(0, 10);
+}
+
+function shiftSoidaoYmd(ymd, deltaDays) {
+  const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return '';
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function resolvePlayDateFromCsvFilename(fileName) {
+  const name = String(fileName || '');
+  // APPG/4KG export pattern: e.g. export-deposit-withdraw-APPG-22122026.csv (DDMMYYYY is download date -> play date is -1 day)
+  const ddmmyyyy = name.match(/(?:^|[^0-9])(\d{2})(\d{2})(20\d{2})(?:[^0-9]|$)/);
+  if (ddmmyyyy) {
+    const dd = Number(ddmmyyyy[1]);
+    const mm = Number(ddmmyyyy[2]);
+    const yyyy = Number(ddmmyyyy[3]);
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+      const downloadYmd = `${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+      return { playDate: shiftSoidaoYmd(downloadYmd, -1), downloadYmd };
+    }
+  }
+  const yyyymmdd = name.match(/(20\d{2})[-_]?(\d{2})[-_]?(\d{2})/);
+  if (yyyymmdd) {
+    const downloadYmd = `${yyyymmdd[1]}-${yyyymmdd[2]}-${yyyymmdd[3]}`;
+    return { playDate: shiftSoidaoYmd(downloadYmd, -1), downloadYmd };
+  }
+  return null;
+}
+
+function detectCsvBrandMismatch(fileName, rawText) {
+  const sites = getSoidaoSites();
+  const active = getActiveSoidaoSite();
+  if (!active || sites.length <= 1) return null;
+
+  const upperName = String(fileName || '').toUpperCase();
+  const sample = String(rawText || '').split(/\r?\n/).slice(0, 160).join('\n').toUpperCase();
+  const scores = sites.map((s) => {
+    let score = 0;
+    let userHits = 0;
+    const pfx = String(s.prefix || '').toUpperCase();
+    if (pfx) {
+      const userRe = new RegExp(`\\b${pfx}\\d{6,}`, 'g');
+      const matches = sample.match(userRe) || [];
+      userHits = matches.length;
+      score += userHits * 10;
+      if (upperName.includes(pfx)) score += 25;
+    }
+    for (const kw of s.matchShops || []) {
+      const upKw = String(kw || '').toUpperCase();
+      if (upKw.length >= 3 && upperName.includes(upKw)) score += 15;
+    }
+    return { site: s, score, userHits };
+  }).sort((a, b) => b.score - a.score);
+
+  const best = scores[0];
+  const activeScore = scores.find((x) => x.site.id === active.id)?.score || 0;
+  if (best && best.score >= 20 && best.site.id !== active.id && best.score > activeScore * 2) {
+    return { detectedSite: best.site, userHits: best.userHits, activeSite: active };
+  }
+  return null;
+}
+
+function renderSoidaoImportBrandGuard() {
+  if (!els.soidaoImportGuardBox) return;
+  const rawText = els.soidaoImportRawText?.value || '';
+  const fileName = state.soidaoImportFileName || '';
+  const mismatch = detectCsvBrandMismatch(fileName, rawText);
+  state.soidaoImportMismatch = mismatch;
+  state.soidaoImportOverrideConfirmed = false;
+
+  if (!mismatch) {
+    els.soidaoImportGuardBox.classList.add('hidden');
+    els.soidaoImportGuardBox.replaceChildren();
+    return;
+  }
+
+  const box = document.createElement('div');
+  box.className = 'soidao-import-guard-box';
+
+  const title = document.createElement('div');
+  title.style.fontWeight = '800';
+  title.textContent = `🚨 ระวังอัปโหลดผิดเว็บ! ไฟล์นี้น่าจะเป็นของ "${mismatch.detectedSite.label}" ไม่ใช่ "${mismatch.activeSite.label}"`;
+
+  const detail = document.createElement('div');
+  detail.style.fontSize = '12.5px';
+  detail.textContent = mismatch.userHits > 0
+    ? `ระบบตรวจพบยูสเซอร์ขึ้นต้นด้วย "${mismatch.detectedSite.prefix}" จำนวน ${mismatch.userHits}+ รายการในตัวอย่างไฟล์นี้ กรุณาสลับไปเว็บที่ถูกต้องก่อนกดยืนยันนำเข้า`
+    : `ชื่อไฟล์ตรงกับแบรนด์ "${mismatch.detectedSite.label}" แต่แท็บที่เลือกอยู่คือ "${mismatch.activeSite.label}"`;
+
+  const actions = document.createElement('div');
+  actions.className = 'soidao-action-row';
+
+  const switchBtn = document.createElement('button');
+  switchBtn.type = 'button';
+  switchBtn.className = 'btn btn-primary compact';
+  switchBtn.textContent = `🔄 สลับไปเว็บ ${mismatch.detectedSite.label} แล้วพรีวิวใหม่ทันที`;
+  switchBtn.addEventListener('click', () => {
+    switchSoidaoSite(mismatch.detectedSite.id);
+    if ((els.soidaoImportRawText?.value || '').trim()) {
+      previewSoidaoImport();
+    }
+  });
+
+  const overrideLabel = document.createElement('label');
+  overrideLabel.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;cursor:pointer;';
+  const overrideCb = document.createElement('input');
+  overrideCb.type = 'checkbox';
+  overrideCb.addEventListener('change', () => {
+    state.soidaoImportOverrideConfirmed = overrideCb.checked;
+    const commitBtn = document.getElementById('soidaoImportCommitBtn');
+    if (commitBtn && !commitBtn.dataset.noChanges) {
+      commitBtn.disabled = !overrideCb.checked;
+    }
+  });
+  overrideLabel.append(overrideCb, `ยืนยันว่าต้องการนำเข้าลง ${mismatch.activeSite.label} จริงๆ`);
+
+  actions.append(switchBtn, overrideLabel);
+  box.append(title, detail, actions);
+  els.soidaoImportGuardBox.replaceChildren(box);
+  els.soidaoImportGuardBox.classList.remove('hidden');
+}
+
+async function handleSoidaoCsvFileSelected(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    state.soidaoImportFileName = file.name || 'upload.csv';
+    if (els.soidaoImportRawText) els.soidaoImportRawText.value = text;
+    if (els.soidaoImportFileName) {
+      els.soidaoImportFileName.textContent = `✅ โหลดไฟล์แล้ว: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+    }
+    const inferred = resolvePlayDateFromCsvFilename(file.name);
+    if (inferred && els.soidaoImportDateInput) {
+      els.soidaoImportDateInput.value = inferred.playDate;
+      if (els.soidaoImportDateHint) {
+        els.soidaoImportDateHint.textContent = `📅 จับวันที่จากชื่อไฟล์ (${inferred.downloadYmd}) → รอบเล่นอัตโนมัติ: ${inferred.playDate} (-1 วัน)`;
+      }
+    }
+    renderSoidaoImportBrandGuard();
+    if (!state.soidaoImportMismatch) {
+      await previewSoidaoImport();
+    } else {
+      els.soidaoImportPreviewBox?.classList.add('hidden');
+      els.soidaoImportPreviewBox?.replaceChildren();
+    }
+  } catch (err) {
+    showToast(`อ่านไฟล์ CSV ไม่สำเร็จ: ${err.message}`);
+  }
+}
+
+async function previewSoidaoImport() {
+  if (!els.soidaoImportPreviewBox) return;
+  const rawText = (els.soidaoImportRawText?.value || '').trim();
+  if (!rawText) {
+    showToast('กรุณาเลือกไฟล์ CSV หรือวางข้อมูลยอดก่อนกดพรีวิว');
+    return;
+  }
+  const cutoffDate = (els.soidaoImportDateInput?.value || getYesterdayBangkokYmd()).trim();
+  const activeSite = getActiveSoidaoSite();
+  renderSoidaoImportBrandGuard();
+
+  els.soidaoImportPreviewBox.classList.remove('hidden');
+  const loading = document.createElement('div');
+  loading.style.cssText = 'padding:14px;text-align:center;color:#64748b;font-size:13px;';
+  loading.textContent = `⏳ กำลังคำนวณพรีวิวบน ${activeSite?.label || 'เซิร์ฟเวอร์สอยดาว'}...`;
+  els.soidaoImportPreviewBox.replaceChildren(loading);
+
+  try {
+    const data = await api('/api/soidao/imports/preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        siteId: activeSite?.id || '',
+        cutoffDate,
+        rawText,
+      }),
+    });
+    state.soidaoImportPreview = { data, cutoffDate, rawText, site: data.site || activeSite };
+    renderSoidaoImportPreviewResult(data, cutoffDate, data.site || activeSite);
+  } catch (err) {
+    const errDiv = document.createElement('div');
+    errDiv.className = 'soidao-alert-box danger';
+    errDiv.textContent = `พรีวิวไม่สำเร็จ: ${err.message}`;
+    els.soidaoImportPreviewBox.replaceChildren(errDiv);
+  }
+}
+
+function renderSoidaoImportPreviewResult(data, cutoffDate, site) {
+  if (!els.soidaoImportPreviewBox) return;
+  const card = document.createElement('div');
+  card.className = 'soidao-import-preview-card';
+
+  const isTopup = Boolean(data.topupAvailable && data.topupPreview);
+  const tp = data.topupPreview || {};
+  const pv = data.preview || {};
+
+  const head = document.createElement('div');
+  head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+  const title = document.createElement('strong');
+  title.style.fontSize = '14px';
+  title.textContent = isTopup
+    ? `⚡ โหมดเติมส่วนต่าง (Top-up Diff) — ${site?.label || ''} · วันที่ ${cutoffDate}`
+    : `📊 พรีวิวนำเข้าปกติ — ${site?.label || ''} · วันที่ ${cutoffDate}`;
+  head.append(title);
+  card.append(head);
+
+  if (data.duplicateDateWarning) {
+    const warn = document.createElement('div');
+    warn.className = 'soidao-alert-box info';
+    warn.textContent = `ℹ️ ${data.duplicateDateWarning} — ระบบเปลี่ยนเป็นโหมด "เติมเฉพาะส่วนต่าง" ให้อัตโนมัติ (ไม่หักดาวเดิม/ไม่แจกซ้ำคนเดิม)`;
+    card.append(warn);
+  }
+
+  const kpis = document.createElement('div');
+  kpis.className = 'soidao-import-kpis';
+  const kpiItems = isTopup
+    ? [
+        { label: 'สมาชิกในไฟล์', val: `${formatBaht(tp.uniqueMembersInFile)} คน` },
+        { label: 'สมาชิกใหม่ตกหล่น', val: `+${formatBaht(tp.newMemberCount)} คน (+${formatBaht(tp.newStarsTotal)} ดาว)` },
+        { label: 'ยอดเพิ่มจากเดิม', val: `+${formatBaht(tp.increasedCount)} คน (+${formatBaht(tp.increasedStarsTotal)} ดาว)` },
+        { label: 'รวมดาวที่จะเติมเพิ่ม', val: `+${formatBaht(tp.totalDeltaStars)} ดาว` },
+      ]
+    : [
+        { label: 'สมาชิกในไฟล์', val: `${formatBaht(pv.uniqueMembers)} คน` },
+        { label: 'สมาชิกมีสิทธิ์ได้ดาว', val: `${formatBaht(pv.eligibleCount)} คน` },
+        { label: 'ยอดเสีย/ยอดรวมที่คำนวณ', val: `${formatBaht(Math.round(pv.totalDeposit || 0))} ฿` },
+        { label: 'ดาวที่จะแจกทั้งหมด', val: `${formatBaht(pv.totalStars)} ดาว` },
+      ];
+  for (const k of kpiItems) {
+    const box = document.createElement('div');
+    box.className = 'soidao-import-kpi';
+    const sp = document.createElement('span');
+    sp.textContent = k.label;
+    const st = document.createElement('strong');
+    st.textContent = k.val;
+    box.append(sp, st);
+    kpis.append(box);
+  }
+  card.append(kpis);
+
+  const sampleRows = isTopup ? (tp.changedItems || []).slice(0, 10) : (pv.items || []).filter((x) => x.earnedStars > 0).slice(0, 10);
+  if (sampleRows.length > 0) {
+    const tbl = document.createElement('table');
+    tbl.className = 'soidao-recon-table';
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    for (const col of ['ยูสเซอร์', 'เบอร์โทร', 'ยอดคำนวณ', isTopup ? 'ดาวเติมเพิ่ม' : 'ดาวที่จะได้']) {
+      const th = document.createElement('th');
+      th.textContent = col;
+      hr.append(th);
+    }
+    thead.append(hr);
+    const tbody = document.createElement('tbody');
+    for (const r of sampleRows) {
+      const tr = document.createElement('tr');
+      const td1 = document.createElement('td'); td1.style.fontWeight = '700'; td1.textContent = r.name || r.username || '-';
+      const td2 = document.createElement('td'); td2.textContent = r.phone || '-';
+      const td3 = document.createElement('td'); td3.textContent = `${formatBaht(Math.round(isTopup ? (r.deltaBasis ?? r.newBasis ?? 0) : (r.basisAmount ?? r.netLoss ?? r.deposit ?? 0)))} ฿`;
+      const td4 = document.createElement('td'); td4.style.cssText = 'font-weight:700;color:#059669;'; td4.textContent = `+${formatBaht(isTopup ? (r.deltaStars ?? 0) : (r.earnedStars ?? 0))} ดาว`;
+      tr.append(td1, td2, td3, td4);
+      tbody.append(tr);
+    }
+    tbl.append(thead, tbody);
+    card.append(tbl);
+  }
+
+  const noChanges = isTopup && !tp.hasAnyChanges;
+  if (noChanges) {
+    const okBox = document.createElement('div');
+    okBox.className = 'soidao-alert-box success';
+    okBox.textContent = '✅ ข้อมูลในไฟล์นี้ครบถ้วน 100% แล้ว ไม่มีรายการตกหล่นหรือดาวส่วนต่างที่ต้องเติมเพิ่ม';
+    card.append(okBox);
+  } else {
+    const commitRow = document.createElement('div');
+    commitRow.className = 'soidao-action-row';
+    const commitBtn = document.createElement('button');
+    commitBtn.type = 'button';
+    commitBtn.id = 'soidaoImportCommitBtn';
+    commitBtn.className = 'btn btn-approve';
+    const starsLabel = isTopup ? `+${formatBaht(tp.totalDeltaStars)} ดาว (เติมส่วนต่าง)` : `${formatBaht(pv.totalStars)} ดาว`;
+    commitBtn.textContent = `✅ ยืนยันนำเข้าแจก ${starsLabel} ให้ ${site?.label || 'เว็บนี้'}`;
+    if (state.soidaoImportMismatch && !state.soidaoImportOverrideConfirmed) {
+      commitBtn.disabled = true;
+    }
+    commitBtn.addEventListener('click', () => commitSoidaoImport(isTopup ? 'TOPUP' : 'NORMAL', commitBtn));
+    commitRow.append(commitBtn);
+    card.append(commitRow);
+  }
+
+  els.soidaoImportPreviewBox.replaceChildren(card);
+}
+
+async function commitSoidaoImport(mode, btnEl) {
+  const ctx = state.soidaoImportPreview;
+  if (!ctx) return;
+  if (state.soidaoImportMismatch && !state.soidaoImportOverrideConfirmed) {
+    showToast('กรุณาสลับไปเว็บที่ตรงกับไฟล์ก่อนยืนยันนำเข้าครับ');
+    return;
+  }
+  const siteLabel = ctx.site?.label || 'เว็บนี้';
+  const ok = window.confirm(`ยืนยันนำเข้ายอดรอบวันที่ ${ctx.cutoffDate} ลง "${siteLabel}" (${mode === 'TOPUP' ? 'โหมดเติมส่วนต่าง' : 'โหมดนำเข้าปกติ'}) ใช่หรือไม่?`);
+  if (!ok) return;
+
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ กำลังนำเข้าและแจกดาว...';
+  }
+
+  try {
+    const res = await api('/api/soidao/imports/commit', {
+      method: 'POST',
+      body: JSON.stringify({
+        siteId: ctx.site?.id || '',
+        cutoffDate: ctx.cutoffDate,
+        rawText: ctx.rawText,
+        note: (els.soidaoImportNoteInput?.value || '').trim(),
+        mode,
+        fileName: state.soidaoImportFileName || '',
+      }),
+    });
+    const starsIssued = Number(res.summary?.totalStarsIssued ?? res.summary?.totalDeltaStars ?? res.batch?.total_stars_issued ?? 0);
+    showToast(`✅ นำเข้ายอดให้ ${siteLabel} สำเร็จ! แจกเพิ่ม ${formatBaht(starsIssued)} ดาว`);
+    state.soidaoImportPreview = null;
+    if (els.soidaoImportPreviewBox) {
+      const doneBox = document.createElement('div');
+      doneBox.className = 'soidao-alert-box success';
+      doneBox.textContent = `✅ นำเข้ายอดรอบวันที่ ${ctx.cutoffDate} ลง "${siteLabel}" เรียบร้อยแล้ว! แจกดาวเพิ่มทั้งหมด ${formatBaht(starsIssued)} ดาว`;
+      els.soidaoImportPreviewBox.replaceChildren(doneBox);
+    }
+    await Promise.all([loadSoidaoSummary(), loadSoidaoImportHistory()]);
+  } catch (err) {
+    showToast(`นำเข้าไม่สำเร็จ: ${err.message}`);
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = '✅ ลองยืนยันนำเข้าอีกครั้ง';
+    }
+  }
+}
+
+async function loadSoidaoImportHistory() {
+  if (!els.soidaoImportHistoryWrap || !state.soidaoCanImport) return;
+  const activeSite = getActiveSoidaoSite();
+  const loading = document.createElement('div');
+  loading.style.cssText = 'padding:14px;text-align:center;color:#64748b;font-size:12.5px;';
+  loading.textContent = `กำลังโหลดประวัตินำเข้า (${activeSite?.label || ''})...`;
+  els.soidaoImportHistoryWrap.replaceChildren(loading);
+
+  try {
+    const siteQs = soidaoSiteQueryParam();
+    const data = await api(`/api/soidao/imports${siteQs ? `?${siteQs}` : ''}`);
+    const batches = (data.batches || []).slice(0, 12);
+    if (batches.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'padding:14px;text-align:center;color:#64748b;font-size:12.5px;';
+      empty.textContent = 'ยังไม่มีประวัตินำเข้าไฟล์ในเว็บนี้';
+      els.soidaoImportHistoryWrap.replaceChildren(empty);
+      return;
+    }
+
+    const tbl = document.createElement('table');
+    tbl.className = 'soidao-recon-table';
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    for (const col of ['รอบวันที่', 'รอบ', 'มีสิทธิ์', 'ยอดนำเข้า', 'ดาวที่แจก', 'ผู้นำเข้า', 'เวลา']) {
+      const th = document.createElement('th');
+      th.textContent = col;
+      hr.append(th);
+    }
+    thead.append(hr);
+    const tbody = document.createElement('tbody');
+    for (const b of batches) {
+      const tr = document.createElement('tr');
+      const td1 = document.createElement('td'); td1.style.fontWeight = '700'; td1.textContent = b.cutoffDate || '-';
+      const td2 = document.createElement('td'); td2.textContent = b.weekCode || '-';
+      const td3 = document.createElement('td'); td3.textContent = `${formatBaht(b.eligibleMembers)} คน`;
+      const td4 = document.createElement('td'); td4.textContent = `${formatBaht(Math.round(b.totalDeposit || 0))} ฿`;
+      const td5 = document.createElement('td'); td5.style.cssText = 'font-weight:700;color:#059669;'; td5.textContent = `${formatBaht(b.totalStarsIssued)} ดาว`;
+      const td6 = document.createElement('td'); td6.textContent = b.importedBy || '-';
+      const td7 = document.createElement('td'); td7.style.fontSize = '11.5px'; td7.textContent = b.createdAt || '-';
+      tr.append(td1, td2, td3, td4, td5, td6, td7);
+      tbody.append(tr);
+    }
+    tbl.append(thead, tbody);
+    els.soidaoImportHistoryWrap.replaceChildren(tbl);
+  } catch (err) {
+    const errDiv = document.createElement('div');
+    errDiv.className = 'soidao-alert-box danger';
+    errDiv.textContent = `โหลดประวัตินำเข้าไม่สำเร็จ: ${err.message}`;
+    els.soidaoImportHistoryWrap.replaceChildren(errDiv);
   }
 }
 
@@ -10302,6 +10739,8 @@ function bindEvents() {
     loadSoidaoSummary();
     if (state.soidaoTab === 'recon') {
       loadSoidaoReconciliation();
+    } else if (state.soidaoTab === 'import') {
+      loadSoidaoImportHistory();
     } else {
       loadSoidaoQueue();
       if (state.soidaoLastLookup) lookupSoidaoClaim(state.soidaoLastLookup);
@@ -10309,6 +10748,49 @@ function bindEvents() {
   });
   els.soidaoTabLookupBtn?.addEventListener('click', () => switchSoidaoTab('lookup'));
   els.soidaoTabReconBtn?.addEventListener('click', () => switchSoidaoTab('recon'));
+  els.soidaoTabImportBtn?.addEventListener('click', () => switchSoidaoTab('import'));
+  els.soidaoImportDropzone?.addEventListener('click', () => els.soidaoImportFileInput?.click());
+  els.soidaoImportDropzone?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      els.soidaoImportFileInput?.click();
+    }
+  });
+  els.soidaoImportDropzone?.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    els.soidaoImportDropzone.classList.add('drag-over');
+  });
+  els.soidaoImportDropzone?.addEventListener('dragleave', () => {
+    els.soidaoImportDropzone.classList.remove('drag-over');
+  });
+  els.soidaoImportDropzone?.addEventListener('drop', (e) => {
+    e.preventDefault();
+    els.soidaoImportDropzone.classList.remove('drag-over');
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleSoidaoCsvFileSelected(file);
+  });
+  els.soidaoImportFileInput?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (file) handleSoidaoCsvFileSelected(file);
+  });
+  els.soidaoImportPreviewBtn?.addEventListener('click', () => previewSoidaoImport());
+  els.soidaoImportHistoryRefreshBtn?.addEventListener('click', () => loadSoidaoImportHistory());
+  els.soidaoImportResetBtn?.addEventListener('click', () => {
+    state.soidaoImportFileName = '';
+    state.soidaoImportPreview = null;
+    state.soidaoImportMismatch = null;
+    state.soidaoImportOverrideConfirmed = false;
+    if (els.soidaoImportFileInput) els.soidaoImportFileInput.value = '';
+    if (els.soidaoImportRawText) els.soidaoImportRawText.value = '';
+    if (els.soidaoImportNoteInput) els.soidaoImportNoteInput.value = '';
+    if (els.soidaoImportDateInput) els.soidaoImportDateInput.value = getYesterdayBangkokYmd();
+    if (els.soidaoImportDateHint) els.soidaoImportDateHint.textContent = 'ปกติจะเป็นวันที่เมื่อวาน (Day-1)';
+    if (els.soidaoImportFileName) els.soidaoImportFileName.textContent = 'ระบบจับวันที่รอบเล่น (-1 วัน) และเช็กแบรนด์จากไฟล์ให้อัตโนมัติ';
+    els.soidaoImportGuardBox?.classList.add('hidden');
+    els.soidaoImportGuardBox?.replaceChildren();
+    els.soidaoImportPreviewBox?.classList.add('hidden');
+    els.soidaoImportPreviewBox?.replaceChildren();
+  });
   els.soidaoSearchForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const q = els.soidaoSearchInput?.value.trim() || '';
@@ -11398,6 +11880,7 @@ async function startAuthenticatedSession(user) {
   state.soidaoEnabled = Boolean(boot.soidaoEnabled);
   state.soidaoBaseUrl = boot.soidaoBaseUrl || '';
   state.soidaoSites = Array.isArray(boot.soidaoSites) ? boot.soidaoSites : [];
+  state.soidaoCanImport = Boolean(boot.soidaoCanImport);
   if (!state.soidaoActiveSiteId && state.soidaoSites.length > 0) {
     state.soidaoActiveSiteId = state.soidaoSites[0].id;
   }
