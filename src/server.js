@@ -2366,6 +2366,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             siteId: body.siteId || querySiteId,
             cutoffDate: body.cutoffDate || '',
             rawText: body.rawText || '',
+            fileBase64: body.fileBase64 || '',
+            fileName: body.fileName || '',
             actor: actorName,
             role: 'SUPER_ADMIN',
           });
@@ -2382,6 +2384,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             siteId: body.siteId || querySiteId,
             cutoffDate: body.cutoffDate || '',
             rawText: body.rawText || '',
+            fileBase64: body.fileBase64 || '',
+            fileName: body.fileName || '',
             note: body.note || `นำเข้าผ่าน DmCare โดย ${actorName}`,
             mode: importMode,
             actor: actorName,

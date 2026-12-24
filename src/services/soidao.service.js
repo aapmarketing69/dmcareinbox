@@ -315,24 +315,34 @@ export function createSoidaoService({ baseUrl = '', bridgeSecret = '', sites = [
       return request({ siteId, method: 'GET', apiPath: '/api/admin/imports', actor, role });
     },
 
-    previewImport({ siteId = '', cutoffDate = '', rawText = '', actor, role }) {
+    previewImport({ siteId = '', cutoffDate = '', rawText = '', fileBase64 = '', fileName = '', actor, role }) {
       return request({
         siteId,
         method: 'POST',
         apiPath: '/api/admin/imports/preview',
-        body: { cutoffDate, rawText },
+        body: {
+          cutoffDate,
+          rawText,
+          ...(fileBase64 ? { fileBase64, fileName } : {}),
+        },
         timeoutMs: 30_000,
         actor,
         role,
       });
     },
 
-    commitImport({ siteId = '', cutoffDate = '', rawText = '', note = '', mode = 'NORMAL', actor, role }) {
+    commitImport({ siteId = '', cutoffDate = '', rawText = '', fileBase64 = '', fileName = '', note = '', mode = 'NORMAL', actor, role }) {
       return request({
         siteId,
         method: 'POST',
         apiPath: '/api/admin/imports/commit',
-        body: { cutoffDate, rawText, note, mode },
+        body: {
+          cutoffDate,
+          rawText,
+          ...(fileBase64 ? { fileBase64, fileName } : {}),
+          note,
+          mode,
+        },
         timeoutMs: 45_000,
         actor,
         role,

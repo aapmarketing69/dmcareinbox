@@ -8716,11 +8716,22 @@ function renderSoidaoImportBrandGuard() {
 async function handleSoidaoCsvFileSelected(file) {
   if (!file) return;
   try {
-    const text = await file.text();
-    state.soidaoImportFileName = file.name || 'upload.csv';
-    if (els.soidaoImportRawText) els.soidaoImportRawText.value = text;
-    if (els.soidaoImportFileName) {
-      els.soidaoImportFileName.textContent = `✅ โหลดไฟล์แล้ว: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+    const isXlsx = /\.xlsx$/i.test(file.name || '');
+    state.soidaoImportFileName = file.name || (isXlsx ? 'upload.xlsx' : 'upload.csv');
+    if (isXlsx) {
+      const dataUrl = await fileToDataUrl(file);
+      state.soidaoImportFileBase64 = String(dataUrl || '').includes(',') ? String(dataUrl).split(',').pop() : String(dataUrl || '');
+      if (els.soidaoImportRawText) els.soidaoImportRawText.value = '';
+      if (els.soidaoImportFileName) {
+        els.soidaoImportFileName.textContent = `📗 โหลดไฟล์ Excel แล้ว: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+      }
+    } else {
+      const text = await file.text();
+      state.soidaoImportFileBase64 = '';
+      if (els.soidaoImportRawText) els.soidaoImportRawText.value = text;
+      if (els.soidaoImportFileName) {
+        els.soidaoImportFileName.textContent = `✅ โหลดไฟล์แล้ว: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+      }
     }
     const inferred = resolvePlayDateFromCsvFilename(file.name);
     if (inferred && els.soidaoImportDateInput) {
@@ -8737,15 +8748,16 @@ async function handleSoidaoCsvFileSelected(file) {
       els.soidaoImportPreviewBox?.replaceChildren();
     }
   } catch (err) {
-    showToast(`อ่านไฟล์ CSV ไม่สำเร็จ: ${err.message}`);
+    showToast(`อ่านไฟล์ไม่สำเร็จ: ${err.message}`);
   }
 }
 
 async function previewSoidaoImport() {
   if (!els.soidaoImportPreviewBox) return;
   const rawText = (els.soidaoImportRawText?.value || '').trim();
-  if (!rawText) {
-    showToast('กรุณาเลือกไฟล์ CSV หรือวางข้อมูลยอดก่อนกดพรีวิว');
+  const fileBase64 = state.soidaoImportFileBase64 || '';
+  if (!rawText && !fileBase64) {
+    showToast('กรุณาเลือกไฟล์ CSV/Excel (.xlsx) หรือวางข้อมูลยอดก่อนกดพรีวิว');
     return;
   }
   const cutoffDate = (els.soidaoImportDateInput?.value || getYesterdayBangkokYmd()).trim();
@@ -8765,9 +8777,17 @@ async function previewSoidaoImport() {
         siteId: activeSite?.id || '',
         cutoffDate,
         rawText,
+        ...(fileBase64 ? { fileBase64, fileName: state.soidaoImportFileName || 'upload.xlsx' } : {}),
       }),
     });
-    state.soidaoImportPreview = { data, cutoffDate, rawText, site: data.site || activeSite };
+    state.soidaoImportPreview = {
+      data,
+      cutoffDate,
+      rawText,
+      fileBase64,
+      fileName: state.soidaoImportFileName || '',
+      site: data.site || activeSite,
+    };
     renderSoidaoImportPreviewResult(data, cutoffDate, data.site || activeSite);
   } catch (err) {
     const errDiv = document.createElement('div');
@@ -8905,9 +8925,10 @@ async function commitSoidaoImport(mode, btnEl) {
         siteId: ctx.site?.id || '',
         cutoffDate: ctx.cutoffDate,
         rawText: ctx.rawText,
+        ...(ctx.fileBase64 ? { fileBase64: ctx.fileBase64 } : {}),
         note: (els.soidaoImportNoteInput?.value || '').trim(),
         mode,
-        fileName: state.soidaoImportFileName || '',
+        fileName: ctx.fileName || state.soidaoImportFileName || '',
       }),
     });
     const starsIssued = Number(res.summary?.totalStarsIssued ?? res.summary?.totalDeltaStars ?? res.batch?.total_stars_issued ?? 0);
@@ -10849,6 +10870,7 @@ function bindEvents() {
   els.soidaoImportHistoryRefreshBtn?.addEventListener('click', () => loadSoidaoImportHistory());
   els.soidaoImportResetBtn?.addEventListener('click', () => {
     state.soidaoImportFileName = '';
+    state.soidaoImportFileBase64 = '';
     state.soidaoImportPreview = null;
     state.soidaoImportMismatch = null;
     state.soidaoImportOverrideConfirmed = false;
@@ -10857,7 +10879,7 @@ function bindEvents() {
     if (els.soidaoImportNoteInput) els.soidaoImportNoteInput.value = '';
     if (els.soidaoImportDateInput) els.soidaoImportDateInput.value = getYesterdayBangkokYmd();
     if (els.soidaoImportDateHint) els.soidaoImportDateHint.textContent = 'ปกติจะเป็นวันที่เมื่อวาน (Day-1)';
-    if (els.soidaoImportFileName) els.soidaoImportFileName.textContent = 'ระบบจับวันที่รอบเล่น (-1 วัน) และเช็กแบรนด์จากไฟล์ให้อัตโนมัติ';
+    if (els.soidaoImportFileName) els.soidaoImportFileName.textContent = 'รองรับทั้ง CSV (APPG/4KG/APL) และ Excel .xlsx (APK) • จับวันที่ (-1 วัน) และเช็กแบรนด์ให้อัตโนมัติ';
     els.soidaoImportGuardBox?.classList.add('hidden');
     els.soidaoImportGuardBox?.replaceChildren();
     els.soidaoImportPreviewBox?.classList.add('hidden');
