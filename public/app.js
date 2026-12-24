@@ -8713,36 +8713,77 @@ function renderSoidaoImportBrandGuard() {
   els.soidaoImportGuardBox.classList.remove('hidden');
 }
 
-async function handleSoidaoCsvFileSelected(file) {
-  if (!file) return;
+async function handleSoidaoCsvFileSelected(fileOrList, { append = false } = {}) {
+  const filesArr = fileOrList instanceof File ? [fileOrList] : Array.from(fileOrList || []);
+  if (filesArr.length === 0) return;
   try {
-    const isXlsx = /\.xlsx$/i.test(file.name || '');
-    state.soidaoImportFileName = file.name || (isXlsx ? 'upload.xlsx' : 'upload.csv');
-    if (isXlsx) {
-      const dataUrl = await fileToDataUrl(file);
-      state.soidaoImportFileBase64 = String(dataUrl || '').includes(',') ? String(dataUrl).split(',').pop() : String(dataUrl || '');
-      if (els.soidaoImportRawText) els.soidaoImportRawText.value = '';
-      if (els.soidaoImportFileName) {
-        els.soidaoImportFileName.textContent = `📗 โหลดไฟล์ Excel แล้ว: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
-      }
-    } else {
-      const text = await file.text();
-      state.soidaoImportFileBase64 = '';
-      if (els.soidaoImportRawText) els.soidaoImportRawText.value = text;
-      if (els.soidaoImportFileName) {
-        els.soidaoImportFileName.textContent = `✅ โหลดไฟล์แล้ว: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+    const loaded = [];
+    for (const file of filesArr) {
+      const isXlsx = /\.xlsx$/i.test(file.name || '');
+      if (isXlsx) {
+        const dataUrl = await fileToDataUrl(file);
+        const b64 = String(dataUrl || '').includes(',') ? String(dataUrl).split(',').pop() : String(dataUrl || '');
+        loaded.push({ fileName: file.name || 'upload.xlsx', fileBase64: b64, rawText: '', isXlsx: true, size: file.size });
+      } else {
+        const text = await file.text();
+        loaded.push({ fileName: file.name || 'upload.csv', fileBase64: '', rawText: text, isXlsx: false, size: file.size });
       }
     }
-    const inferred = resolvePlayDateFromCsvFilename(file.name);
+
+    const prevFiles = Array.isArray(state.soidaoImportFiles) ? state.soidaoImportFiles : [];
+    // Smart pairing: if user already loaded 1 Apollo Gaming Excel file (e.g. รายการฝาก) and selects 1 more Excel file (e.g. ประวัติการถอนเงิน), auto-pair them!
+    const isAutoPairAppend =
+      !append &&
+      loaded.length === 1 &&
+      prevFiles.length === 1 &&
+      loaded[0].isXlsx &&
+      prevFiles[0].isXlsx &&
+      loaded[0].fileName !== prevFiles[0].fileName &&
+      state.soidaoImportNeedsSecondFile;
+
+    let nextFiles;
+    if (append || isAutoPairAppend) {
+      nextFiles = [...prevFiles];
+      for (const item of loaded) {
+        const idx = nextFiles.findIndex((x) => x.fileName === item.fileName);
+        if (idx >= 0) nextFiles[idx] = item;
+        else nextFiles.push(item);
+      }
+    } else {
+      nextFiles = loaded;
+    }
+
+    state.soidaoImportFiles = nextFiles;
+    state.soidaoImportNeedsSecondFile = false;
+    state.soidaoImportFileName = nextFiles.map((f) => f.fileName).join(' + ');
+    state.soidaoImportFileBase64 = nextFiles.length === 1 && nextFiles[0].isXlsx ? nextFiles[0].fileBase64 : '';
+
+    if (nextFiles.length === 1 && !nextFiles[0].isXlsx) {
+      if (els.soidaoImportRawText) els.soidaoImportRawText.value = nextFiles[0].rawText;
+    } else if (els.soidaoImportRawText) {
+      els.soidaoImportRawText.value = '';
+    }
+
+    if (els.soidaoImportFileName) {
+      const label = nextFiles.map((f) => `${f.isXlsx ? '📗' : '📄'} ${f.fileName} (${(f.size / 1024).toFixed(1)} KB)`).join('  +  ');
+      els.soidaoImportFileName.textContent = `โหลดแล้ว ${nextFiles.length} ไฟล์: ${label}`;
+    }
+
+    let inferred = null;
+    for (const f of nextFiles) {
+      inferred = resolvePlayDateFromCsvFilename(f.fileName);
+      if (inferred) break;
+    }
     if (inferred && els.soidaoImportDateInput) {
       els.soidaoImportDateInput.value = inferred.playDate;
       if (els.soidaoImportDateHint) {
         els.soidaoImportDateHint.textContent = `📅 จับวันที่จากชื่อไฟล์ (${inferred.downloadYmd}) → รอบเล่นอัตโนมัติ: ${inferred.playDate} (-1 วัน)`;
       }
     }
+
     renderSoidaoImportBrandGuard();
     if (!state.soidaoImportMismatch) {
-      await previewSoidaoImport();
+      await previewSoidaoImport({ autoDetectDate: !inferred });
     } else {
       els.soidaoImportPreviewBox?.classList.add('hidden');
       els.soidaoImportPreviewBox?.replaceChildren();
@@ -8752,11 +8793,12 @@ async function handleSoidaoCsvFileSelected(file) {
   }
 }
 
-async function previewSoidaoImport() {
+async function previewSoidaoImport({ autoDetectDate = false } = {}) {
   if (!els.soidaoImportPreviewBox) return;
   const rawText = (els.soidaoImportRawText?.value || '').trim();
+  const files = Array.isArray(state.soidaoImportFiles) ? state.soidaoImportFiles : [];
   const fileBase64 = state.soidaoImportFileBase64 || '';
-  if (!rawText && !fileBase64) {
+  if (!rawText && !fileBase64 && files.length === 0) {
     showToast('กรุณาเลือกไฟล์ CSV/Excel (.xlsx) หรือวางข้อมูลยอดก่อนกดพรีวิว');
     return;
   }
@@ -8771,28 +8813,68 @@ async function previewSoidaoImport() {
   els.soidaoImportPreviewBox.replaceChildren(loading);
 
   try {
+    const reqBody = {
+      siteId: activeSite?.id || '',
+      cutoffDate,
+      autoDetectDate: Boolean(autoDetectDate),
+    };
+    if (files.length > 0) {
+      reqBody.files = files.map((f) => ({
+        fileName: f.fileName,
+        ...(f.fileBase64 ? { fileBase64: f.fileBase64 } : {}),
+        ...(f.rawText ? { rawText: f.rawText } : {}),
+      }));
+    } else {
+      reqBody.rawText = rawText;
+      if (fileBase64) {
+        reqBody.fileBase64 = fileBase64;
+        reqBody.fileName = state.soidaoImportFileName || 'upload.xlsx';
+      }
+    }
+
     const data = await api('/api/soidao/imports/preview', {
       method: 'POST',
-      body: JSON.stringify({
-        siteId: activeSite?.id || '',
-        cutoffDate,
-        rawText,
-        ...(fileBase64 ? { fileBase64, fileName: state.soidaoImportFileName || 'upload.xlsx' } : {}),
-      }),
+      body: JSON.stringify(reqBody),
     });
+
+    const effectiveCutoff = data.cutoffDate || cutoffDate;
+    if (data.dateAutoAdopted && data.detectedDate && els.soidaoImportDateInput) {
+      els.soidaoImportDateInput.value = data.detectedDate;
+      if (els.soidaoImportDateHint) {
+        els.soidaoImportDateHint.textContent = `📅 อ่านวันที่จริงจากคอลัมน์ "วันที่" ในไฟล์อัตโนมัติ: ${data.detectedDate}`;
+      }
+    }
+
+    state.soidaoImportNeedsSecondFile = false;
     state.soidaoImportPreview = {
       data,
-      cutoffDate,
+      cutoffDate: effectiveCutoff,
       rawText,
       fileBase64,
+      files: reqBody.files || null,
       fileName: state.soidaoImportFileName || '',
       site: data.site || activeSite,
     };
-    renderSoidaoImportPreviewResult(data, cutoffDate, data.site || activeSite);
+    renderSoidaoImportPreviewResult(data, effectiveCutoff, data.site || activeSite);
   } catch (err) {
+    const msg = String(err.message || '');
+    const needsPair = msg.includes('คู่กัน 2 ไฟล์') || msg.includes('ประวัติการถอนเงิน') || msg.includes('รายการฝาก');
+    state.soidaoImportNeedsSecondFile = needsPair;
     const errDiv = document.createElement('div');
     errDiv.className = 'soidao-alert-box danger';
-    errDiv.textContent = `พรีวิวไม่สำเร็จ: ${err.message}`;
+    errDiv.textContent = needsPair ? msg : `พรีวิวไม่สำเร็จ: ${msg}`;
+    if (needsPair) {
+      const hintBtn = document.createElement('button');
+      hintBtn.type = 'button';
+      hintBtn.className = 'btn btn-primary compact';
+      hintBtn.style.marginTop = '8px';
+      hintBtn.textContent = '➕ คลิกเพื่อเลือกไฟล์คู่ที่ขาด (ระบบจะจับคู่ให้ทันที)';
+      hintBtn.addEventListener('click', () => els.soidaoImportFileInput?.click());
+      const wrap = document.createElement('div');
+      wrap.append(errDiv, hintBtn);
+      els.soidaoImportPreviewBox.replaceChildren(wrap);
+      return;
+    }
     els.soidaoImportPreviewBox.replaceChildren(errDiv);
   }
 }
@@ -8805,6 +8887,8 @@ function renderSoidaoImportPreviewResult(data, cutoffDate, site) {
   const isTopup = Boolean(data.topupAvailable && data.topupPreview);
   const tp = data.topupPreview || {};
   const pv = data.preview || {};
+  const dupContent = data.duplicateContentBatch || null;
+  const ps = data.pairedSummary || null;
 
   const head = document.createElement('div');
   head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
@@ -8816,6 +8900,27 @@ function renderSoidaoImportPreviewResult(data, cutoffDate, site) {
   head.append(title);
   card.append(head);
 
+  if (dupContent) {
+    const dupBox = document.createElement('div');
+    dupBox.className = 'soidao-alert-box danger';
+    dupBox.textContent = `⛔ กันนำเข้าข้อมูลซ้ำ (SHA-256): ${dupContent.warning}`;
+    card.append(dupBox);
+  }
+
+  if (data.dateSelectionMismatchWarning) {
+    const dmBox = document.createElement('div');
+    dmBox.className = 'soidao-alert-box danger';
+    dmBox.textContent = data.dateSelectionMismatchWarning;
+    card.append(dmBox);
+  }
+
+  if (ps) {
+    const pairBox = document.createElement('div');
+    pairBox.className = 'soidao-alert-box info';
+    pairBox.textContent = `🔗 รวมไฟล์คู่ Apollo Gaming สำเร็จ (วันที่ในไฟล์: ${ps.detectedDate || cutoffDate}) · ฝากสำเร็จ ${formatBaht(ps.depositBillCount)} บิล (${formatBaht(Math.round(ps.depositTotal))} ฿) · ถอนสำเร็จ ${formatBaht(ps.withdrawBillCount)} บิล (${formatBaht(Math.round(ps.withdrawTotal))} ฿) · ตัด Cashback/วงล้อออก ${formatBaht(ps.excludedNonDepositCount)} รายการ`;
+    card.append(pairBox);
+  }
+
   if (data.duplicateDateWarning) {
     const warn = document.createElement('div');
     warn.className = 'soidao-alert-box info';
@@ -8825,6 +8930,7 @@ function renderSoidaoImportPreviewResult(data, cutoffDate, site) {
 
   const kpis = document.createElement('div');
   kpis.className = 'soidao-import-kpis';
+  const basisTotal = pv.calcMode === 'NET_LOSS' ? (pv.totalNetLossPositive ?? pv.totalDeposit ?? 0) : (pv.totalDeposit ?? 0);
   const kpiItems = isTopup
     ? [
         { label: 'สมาชิกในไฟล์', val: `${formatBaht(tp.uniqueMembersInFile)} คน` },
@@ -8835,7 +8941,7 @@ function renderSoidaoImportPreviewResult(data, cutoffDate, site) {
     : [
         { label: 'สมาชิกในไฟล์', val: `${formatBaht(pv.uniqueMembers)} คน` },
         { label: 'สมาชิกมีสิทธิ์ได้ดาว', val: `${formatBaht(pv.eligibleCount)} คน` },
-        { label: 'ยอดเสีย/ยอดรวมที่คำนวณ', val: `${formatBaht(Math.round(pv.totalDeposit || 0))} ฿` },
+        { label: 'ยอดเสีย/ยอดรวมที่คำนวณ', val: `${formatBaht(Math.round(basisTotal))} ฿` },
         { label: 'ดาวที่จะแจกทั้งหมด', val: `${formatBaht(pv.totalStars)} ดาว` },
       ];
   for (const k of kpiItems) {
@@ -8856,7 +8962,7 @@ function renderSoidaoImportPreviewResult(data, cutoffDate, site) {
     tbl.className = 'soidao-recon-table';
     const thead = document.createElement('thead');
     const hr = document.createElement('tr');
-    for (const col of ['ยูสเซอร์', 'เบอร์โทร', 'ยอดคำนวณ', isTopup ? 'ดาวเติมเพิ่ม' : 'ดาวที่จะได้']) {
+    for (const col of ['ยูสเซอร์', 'เบอร์/คีย์', 'ยอดคำนวณ', isTopup ? 'ดาวเติมเพิ่ม' : 'ดาวที่จะได้']) {
       const th = document.createElement('th');
       th.textContent = col;
       hr.append(th);
@@ -8877,7 +8983,9 @@ function renderSoidaoImportPreviewResult(data, cutoffDate, site) {
   }
 
   const noChanges = isTopup && !tp.hasAnyChanges;
-  if (noChanges) {
+  if (dupContent) {
+    // Blocked by SHA-256 duplicate-content guard: do not render Commit button
+  } else if (noChanges) {
     const okBox = document.createElement('div');
     okBox.className = 'soidao-alert-box success';
     okBox.textContent = '✅ ข้อมูลในไฟล์นี้ครบถ้วน 100% แล้ว ไม่มีรายการตกหล่นหรือดาวส่วนต่างที่ต้องเติมเพิ่ม';
@@ -8925,6 +9033,7 @@ async function commitSoidaoImport(mode, btnEl) {
         siteId: ctx.site?.id || '',
         cutoffDate: ctx.cutoffDate,
         rawText: ctx.rawText,
+        ...(Array.isArray(ctx.files) && ctx.files.length > 0 ? { files: ctx.files } : {}),
         ...(ctx.fileBase64 ? { fileBase64: ctx.fileBase64 } : {}),
         note: (els.soidaoImportNoteInput?.value || '').trim(),
         mode,
@@ -8934,6 +9043,8 @@ async function commitSoidaoImport(mode, btnEl) {
     const starsIssued = Number(res.summary?.totalStarsIssued ?? res.summary?.totalDeltaStars ?? res.batch?.total_stars_issued ?? 0);
     showToast(`✅ นำเข้ายอดให้ ${siteLabel} สำเร็จ! แจกเพิ่ม ${formatBaht(starsIssued)} ดาว`);
     state.soidaoImportPreview = null;
+    state.soidaoImportFiles = [];
+    state.soidaoImportFileBase64 = '';
     if (els.soidaoImportPreviewBox) {
       const doneBox = document.createElement('div');
       doneBox.className = 'soidao-alert-box success';
@@ -10859,18 +10970,19 @@ function bindEvents() {
   els.soidaoImportDropzone?.addEventListener('drop', (e) => {
     e.preventDefault();
     els.soidaoImportDropzone.classList.remove('drag-over');
-    const file = e.dataTransfer?.files?.[0];
-    if (file) handleSoidaoCsvFileSelected(file);
+    if (e.dataTransfer?.files?.length) handleSoidaoCsvFileSelected(e.dataTransfer.files);
   });
   els.soidaoImportFileInput?.addEventListener('change', (e) => {
-    const file = e.target.files?.[0];
-    if (file) handleSoidaoCsvFileSelected(file);
+    if (e.target.files?.length) handleSoidaoCsvFileSelected(e.target.files);
+    e.target.value = '';
   });
-  els.soidaoImportPreviewBtn?.addEventListener('click', () => previewSoidaoImport());
+  els.soidaoImportPreviewBtn?.addEventListener('click', () => previewSoidaoImport({ autoDetectDate: false }));
   els.soidaoImportHistoryRefreshBtn?.addEventListener('click', () => loadSoidaoImportHistory());
   els.soidaoImportResetBtn?.addEventListener('click', () => {
     state.soidaoImportFileName = '';
     state.soidaoImportFileBase64 = '';
+    state.soidaoImportFiles = [];
+    state.soidaoImportNeedsSecondFile = false;
     state.soidaoImportPreview = null;
     state.soidaoImportMismatch = null;
     state.soidaoImportOverrideConfirmed = false;
@@ -10879,7 +10991,7 @@ function bindEvents() {
     if (els.soidaoImportNoteInput) els.soidaoImportNoteInput.value = '';
     if (els.soidaoImportDateInput) els.soidaoImportDateInput.value = getYesterdayBangkokYmd();
     if (els.soidaoImportDateHint) els.soidaoImportDateHint.textContent = 'ปกติจะเป็นวันที่เมื่อวาน (Day-1)';
-    if (els.soidaoImportFileName) els.soidaoImportFileName.textContent = 'รองรับทั้ง CSV (APPG/4KG/APL) และ Excel .xlsx (APK) • จับวันที่ (-1 วัน) และเช็กแบรนด์ให้อัตโนมัติ';
+    if (els.soidaoImportFileName) els.soidaoImportFileName.textContent = 'รองรับ CSV (APPG/4KG), Excel 1 ไฟล์ (APK) และเลือกพร้อมกัน 2 ไฟล์ ฝาก+ถอน (Apollo Gaming) • จับวันที่จริง & กันซ้ำ SHA-256 อัตโนมัติ';
     els.soidaoImportGuardBox?.classList.add('hidden');
     els.soidaoImportGuardBox?.replaceChildren();
     els.soidaoImportPreviewBox?.classList.add('hidden');

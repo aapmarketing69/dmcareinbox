@@ -315,7 +315,7 @@ export function createSoidaoService({ baseUrl = '', bridgeSecret = '', sites = [
       return request({ siteId, method: 'GET', apiPath: '/api/admin/imports', actor, role });
     },
 
-    previewImport({ siteId = '', cutoffDate = '', rawText = '', fileBase64 = '', fileName = '', actor, role }) {
+    previewImport({ siteId = '', cutoffDate = '', rawText = '', fileBase64 = '', fileName = '', files = null, autoDetectDate = false, actor, role }) {
       return request({
         siteId,
         method: 'POST',
@@ -323,6 +323,8 @@ export function createSoidaoService({ baseUrl = '', bridgeSecret = '', sites = [
         body: {
           cutoffDate,
           rawText,
+          autoDetectDate: Boolean(autoDetectDate),
+          ...(Array.isArray(files) && files.length > 0 ? { files } : {}),
           ...(fileBase64 ? { fileBase64, fileName } : {}),
         },
         timeoutMs: 30_000,
@@ -331,7 +333,7 @@ export function createSoidaoService({ baseUrl = '', bridgeSecret = '', sites = [
       });
     },
 
-    commitImport({ siteId = '', cutoffDate = '', rawText = '', fileBase64 = '', fileName = '', note = '', mode = 'NORMAL', actor, role }) {
+    commitImport({ siteId = '', cutoffDate = '', rawText = '', fileBase64 = '', fileName = '', files = null, note = '', mode = 'NORMAL', actor, role }) {
       return request({
         siteId,
         method: 'POST',
@@ -339,6 +341,7 @@ export function createSoidaoService({ baseUrl = '', bridgeSecret = '', sites = [
         body: {
           cutoffDate,
           rawText,
+          ...(Array.isArray(files) && files.length > 0 ? { files } : {}),
           ...(fileBase64 ? { fileBase64, fileName } : {}),
           note,
           mode,

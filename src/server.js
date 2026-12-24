@@ -2368,6 +2368,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             rawText: body.rawText || '',
             fileBase64: body.fileBase64 || '',
             fileName: body.fileName || '',
+            files: Array.isArray(body.files) ? body.files : null,
+            autoDetectDate: Boolean(body.autoDetectDate),
             actor: actorName,
             role: 'SUPER_ADMIN',
           });
@@ -2386,6 +2388,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             rawText: body.rawText || '',
             fileBase64: body.fileBase64 || '',
             fileName: body.fileName || '',
+            files: Array.isArray(body.files) ? body.files : null,
             note: body.note || `นำเข้าผ่าน DmCare โดย ${actorName}`,
             mode: importMode,
             actor: actorName,
