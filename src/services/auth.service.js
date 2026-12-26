@@ -151,6 +151,8 @@ export const PERMISSION_KEYS = [
   'can_manage_agents',
   'can_view_audit_logs',
   'can_use_soidao',
+  'can_soidao_import',
+  'can_soidao_void',
 ];
 
 export const DEFAULT_WORKSPACE_ROLES = [
@@ -168,6 +170,8 @@ export const DEFAULT_WORKSPACE_ROLES = [
       can_manage_agents: true,
       can_view_audit_logs: true,
       can_use_soidao: true,
+      can_soidao_import: true,
+      can_soidao_void: true,
     },
   },
   {
@@ -184,6 +188,8 @@ export const DEFAULT_WORKSPACE_ROLES = [
       can_manage_agents: true,
       can_view_audit_logs: true,
       can_use_soidao: true,
+      can_soidao_import: true,
+      can_soidao_void: true,
     },
   },
   {
@@ -200,6 +206,8 @@ export const DEFAULT_WORKSPACE_ROLES = [
       can_manage_agents: false,
       can_view_audit_logs: false,
       can_use_soidao: true,
+      can_soidao_import: false,
+      can_soidao_void: false,
     },
   },
 ];

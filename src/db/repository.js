@@ -595,7 +595,7 @@ export function createRepository(db, encryptionKey) {
       return this.getAgentById(id);
     },
 
-    updateAgent(agentId, { displayName, role, roleId, department, jobTitle, fullName, birthDate, permissions, shopScope, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
+    updateAgent(agentId, { displayName, role, roleId, department, jobTitle, fullName, birthDate, permissions, permissionPatch, shopScope, isActive, password, channelIds, resetTotp, forceLogout }, { workspaceId = null } = {}) {
       const existing = db.prepare('SELECT id, workspace_id, role, permissions FROM agents WHERE id = ?').get(agentId);
       if (!existing) return null;
       if (workspaceId && existing.workspace_id !== workspaceId) {
@@ -646,9 +646,20 @@ export function createRepository(db, encryptionKey) {
             JSON.stringify(sanitizePermissions(permissions)),
             agentId
           );
-        } else if ((shopScope === 'all' || shopScope === 'selected') && existing.role !== 'super_admin') {
+        } else if (
+          ((shopScope === 'all' || shopScope === 'selected') || (permissionPatch && typeof permissionPatch === 'object')) &&
+          existing.role !== 'super_admin'
+        ) {
           const currentOwnPerms = sanitizePermissions(safeJsonParse(existing.permissions, {}));
-          currentOwnPerms.can_see_all_channels = shopScope === 'all';
+          if (shopScope === 'all' || shopScope === 'selected') {
+            currentOwnPerms.can_see_all_channels = shopScope === 'all';
+          }
+          if (permissionPatch && typeof permissionPatch === 'object') {
+            Object.assign(currentOwnPerms, sanitizePermissions(permissionPatch));
+            for (const [k, v] of Object.entries(permissionPatch)) {
+              if (v === null) delete currentOwnPerms[k];
+            }
+          }
           db.prepare('UPDATE agents SET permissions = ? WHERE id = ?').run(
             JSON.stringify(currentOwnPerms),
             agentId

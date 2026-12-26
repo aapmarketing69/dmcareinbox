@@ -446,6 +446,10 @@ const els = {
   agShopsSection: document.getElementById('agShopsSection'),
   agShopScopeSelect: document.getElementById('agShopScopeSelect'),
   agShopCheckboxes: document.getElementById('agShopCheckboxes'),
+  agSoidaoPermsSection: document.getElementById('agSoidaoPermsSection'),
+  agSoidaoPermsHint: document.getElementById('agSoidaoPermsHint'),
+  agSoidaoImportCheck: document.getElementById('agSoidaoImportCheck'),
+  agSoidaoVoidCheck: document.getElementById('agSoidaoVoidCheck'),
   cancelAgentEditorBtn: document.getElementById('cancelAgentEditorBtn'),
   agentsListContainer: document.getElementById('agentsListContainer'),
   assignShopsDialog: document.getElementById('assignShopsDialog'),
@@ -2744,6 +2748,21 @@ function renderAgentShopCheckboxes(selectedIds = []) {
   els.agShopCheckboxes.replaceChildren(...nodes);
 }
 
+function getRoleDefaultSoidaoPerms(roleObj) {
+  const p = roleObj?.permissions || {};
+  const isMgrRole = Boolean(
+    p.can_manage_agents ||
+    p.can_manage_channels ||
+    p.can_view_dashboard ||
+    p.can_manage_team_board ||
+    p.can_view_audit_logs
+  );
+  return {
+    can_soidao_import: typeof p.can_soidao_import === 'boolean' ? p.can_soidao_import : isMgrRole,
+    can_soidao_void: typeof p.can_soidao_void === 'boolean' ? p.can_soidao_void : isMgrRole,
+  };
+}
+
 function toggleAgentShopsVisibility(syncFromRole = false) {
   const selectedRole = (state.roles || []).find((r) => r.id === els.agRoleSelect.value);
   if (syncFromRole && els.agShopScopeSelect) {
@@ -2754,6 +2773,28 @@ function toggleAgentShopsVisibility(syncFromRole = false) {
   els.agShopsSection.classList.toggle('hidden', isSuperTarget);
   if (els.agShopCheckboxes && els.agShopScopeSelect) {
     els.agShopCheckboxes.classList.toggle('hidden', els.agShopScopeSelect.value === 'all');
+  }
+
+  if (els.agSoidaoPermsSection) {
+    const actorCanEditSoidaoPerms = getClientAgentRank(state.currentUser) >= 2;
+    els.agSoidaoPermsSection.classList.toggle('hidden', isSuperTarget || !actorCanEditSoidaoPerms);
+    if (!isSuperTarget && actorCanEditSoidaoPerms) {
+      const actorHasImport = hasUserPerm(state.currentUser, 'can_soidao_import');
+      const actorHasVoid = hasUserPerm(state.currentUser, 'can_soidao_void');
+      if (syncFromRole) {
+        const defaults = getRoleDefaultSoidaoPerms(selectedRole);
+        if (els.agSoidaoImportCheck) els.agSoidaoImportCheck.checked = actorHasImport ? defaults.can_soidao_import : false;
+        if (els.agSoidaoVoidCheck) els.agSoidaoVoidCheck.checked = actorHasVoid ? defaults.can_soidao_void : false;
+      }
+      if (els.agSoidaoImportCheck) {
+        els.agSoidaoImportCheck.disabled = !actorHasImport;
+        els.agSoidaoImportCheck.closest('label')?.classList.toggle('is-disabled', !actorHasImport);
+      }
+      if (els.agSoidaoVoidCheck) {
+        els.agSoidaoVoidCheck.disabled = !actorHasVoid;
+        els.agSoidaoVoidCheck.closest('label')?.classList.toggle('is-disabled', !actorHasVoid);
+      }
+    }
   }
 }
 
@@ -2813,6 +2854,12 @@ function openAgentEditor(agent = null, presetDepartment = '') {
     renderAgentShopCheckboxes(agent.channel_ids || []);
     if (els.agShopScopeSelect) {
       els.agShopScopeSelect.value = hasUserPerm(agent, 'can_see_all_channels') ? 'all' : 'selected';
+    }
+    if (els.agSoidaoImportCheck) {
+      els.agSoidaoImportCheck.checked = hasUserPerm(agent, 'can_soidao_import');
+    }
+    if (els.agSoidaoVoidCheck) {
+      els.agSoidaoVoidCheck.checked = hasUserPerm(agent, 'can_soidao_void');
     }
     toggleAgentShopsVisibility(false);
   } else {
@@ -3436,6 +3483,42 @@ function renderAgentsManagementList() {
         totpTag.className = 'totp-status-pill on';
         totpTag.textContent = '🛡 2FA';
         head.append(totpTag);
+      }
+
+      if (!ag.is_super_admin) {
+        const hasSdImport = hasUserPerm(ag, 'can_soidao_import');
+        const hasSdVoid = hasUserPerm(ag, 'can_soidao_void');
+        if (rankNum === 1) {
+          if (hasSdImport) {
+            const p = document.createElement('span');
+            p.className = 'ag-soidao-grant-pill';
+            p.textContent = '📥 สอยดาว: Import';
+            p.title = 'ได้รับสิทธิ์พิเศษนำเข้าไฟล์ยอดสอยดาวรายบุคคล';
+            head.append(p);
+          }
+          if (hasSdVoid) {
+            const p = document.createElement('span');
+            p.className = 'ag-soidao-grant-pill void';
+            p.textContent = '❌ สอยดาว: Void';
+            p.title = 'ได้รับสิทธิ์พิเศษยกเลิกรหัส/คืนดาวสอยดาวรายบุคคล';
+            head.append(p);
+          }
+        } else if (rankNum === 2 || rankNum === 3) {
+          if (!hasSdImport) {
+            const p = document.createElement('span');
+            p.className = 'ag-soidao-revoke-pill';
+            p.textContent = '🚫 ปิด Import สอยดาว';
+            p.title = 'ถูกปิดสิทธิ์นำเข้าไฟล์ยอดสอยดาวเฉพาะบุคคล';
+            head.append(p);
+          }
+          if (!hasSdVoid) {
+            const p = document.createElement('span');
+            p.className = 'ag-soidao-revoke-pill';
+            p.textContent = '🚫 ปิด Void สอยดาว';
+            p.title = 'ถูกปิดสิทธิ์ยกเลิกรหัสสอยดาวเฉพาะบุคคล';
+            head.append(p);
+          }
+        }
       }
 
       const meta = document.createElement('div');
@@ -7093,9 +7176,23 @@ function connectSse() {
     const payload = JSON.parse(event.data);
     if (payload.agentId && payload.agentId === state.currentUser?.id) {
       try {
-        await bootstrap();
+        await refreshSessionBootstrap();
         await loadConversations();
         showToast(`🏪 ${payload.actorName || 'หัวหน้า'} อัปเดตร้านค้าที่คุณรับผิดชอบแล้ว`);
+      } catch {
+        // ignore transient refresh failure
+      }
+    } else if (els.agentsDialog?.open) {
+      loadAgentsManagementList().catch(() => {});
+    }
+  });
+
+  es.addEventListener('agent:permissions_updated', async (event) => {
+    const payload = JSON.parse(event.data);
+    if (payload.agentId && payload.agentId === state.currentUser?.id) {
+      try {
+        await refreshSessionBootstrap();
+        showToast(`🌟 ${payload.actorName || 'หัวหน้า'} อัปเดตสิทธิ์การใช้งานของคุณแล้ว`);
       } catch {
         // ignore transient refresh failure
       }
@@ -10404,7 +10501,7 @@ function bindEvents() {
       els.assignShopsDialog?.close();
       await loadAgentsManagementList();
       if (targetId === state.currentUser?.id) {
-        await bootstrap();
+        await refreshSessionBootstrap();
         await loadConversations();
       }
       showToast(
@@ -10438,11 +10535,24 @@ function bindEvents() {
       payload.fullName = els.agFullNameInput ? els.agFullNameInput.value.trim() : '';
       payload.birthDate = els.agBirthDateInput ? els.agBirthDateInput.value.trim() : '';
     }
+    if (!els.agRoleSelect.disabled && els.agSoidaoPermsSection && !els.agSoidaoPermsSection.classList.contains('hidden')) {
+      const permissionPatch = {};
+      if (els.agSoidaoImportCheck && !els.agSoidaoImportCheck.disabled) {
+        permissionPatch.can_soidao_import = Boolean(els.agSoidaoImportCheck.checked);
+      }
+      if (els.agSoidaoVoidCheck && !els.agSoidaoVoidCheck.disabled) {
+        permissionPatch.can_soidao_void = Boolean(els.agSoidaoVoidCheck.checked);
+      }
+      if (Object.keys(permissionPatch).length > 0) {
+        payload.permissionPatch = permissionPatch;
+      }
+    }
     if (els.agPasswordInput.value) {
       payload.password = els.agPasswordInput.value;
     }
 
     try {
+      const savedAgentId = state.editingAgentId;
       if (state.editingAgentId) {
         await api(`/api/agents/${state.editingAgentId}`, {
           method: 'PATCH',
@@ -10459,6 +10569,9 @@ function bindEvents() {
       els.agentEditorForm.classList.add('hidden');
       state.editingAgentId = null;
       await loadAgentsManagementList();
+      if (savedAgentId && savedAgentId === state.currentUser?.id) {
+        await refreshSessionBootstrap();
+      }
     } catch (err) {
       showToast(`บันทึกไม่สำเร็จ: ${err.message}`);
     }
@@ -12155,6 +12268,40 @@ function showForce2faScreen(user) {
   loadForce2faQr();
 }
 
+async function refreshSessionBootstrap() {
+  const boot = await api('/api/bootstrap');
+  scheduleSessionExpiry(boot.sessionExpiresAt);
+  if (boot.user) {
+    state.currentUser = boot.user;
+    state.currentAgentId = boot.user.id;
+  }
+  state.workspace = boot.workspace || state.workspace;
+  state.workspaces = boot.workspaces || state.workspaces;
+  state.channels = boot.channels || state.channels;
+  state.agents = boot.agents || state.agents;
+  state.roles = boot.roles || state.roles;
+  state.departments = boot.departments || state.departments;
+  state.soidaoEnabled = Boolean(boot.soidaoEnabled);
+  state.soidaoBaseUrl = boot.soidaoBaseUrl || '';
+  state.soidaoSites = Array.isArray(boot.soidaoSites) ? boot.soidaoSites : [];
+  state.soidaoCanImport = Boolean(boot.soidaoCanImport);
+  state.soidaoCanVoid = Boolean(boot.soidaoCanVoid);
+  renderCurrentUserCard();
+  renderChannels();
+  renderAgents();
+  syncSoidaoSiteHeaderUI();
+  if (els.soidaoDialog?.open) {
+    if (state.soidaoTab === 'import' && !state.soidaoCanImport) {
+      switchSoidaoTab('lookup');
+    } else {
+      loadSoidaoSummary().catch(() => {});
+      if (state.soidaoTab === 'lookup') {
+        loadSoidaoQueue().catch(() => {});
+      }
+    }
+  }
+}
+
 async function startAuthenticatedSession(user) {
   if (user?.must_change_password) {
     showForcePasswordScreen(user);
@@ -12204,6 +12351,7 @@ async function startAuthenticatedSession(user) {
   state.soidaoBaseUrl = boot.soidaoBaseUrl || '';
   state.soidaoSites = Array.isArray(boot.soidaoSites) ? boot.soidaoSites : [];
   state.soidaoCanImport = Boolean(boot.soidaoCanImport);
+  state.soidaoCanVoid = Boolean(boot.soidaoCanVoid);
   if (!state.soidaoActiveSiteId && state.soidaoSites.length > 0) {
     state.soidaoActiveSiteId = state.soidaoSites[0].id;
   }

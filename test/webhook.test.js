@@ -4401,3 +4401,199 @@ test('Multi-Site Soi Dao Bridge: APOLLO (APPG/SD) + 4KING (4KG) auto-routing, pe
     await multiApp.close();
   }
 });
+
+test('Per-User Granular Soi Dao Permissions (Import / Void): Tier 0-2 individual grant/revoke & anti-escalation', async () => {
+  const mockFetch = async (url, init = {}) => {
+    const parsed = new URL(String(url));
+    const p = parsed.pathname;
+    const makeRes = (status, body) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: () => 'application/json' },
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    });
+    if (p === '/api/admin/claims/lookup') {
+      return makeRes(200, { found: true, claim: { claimCode: 'SD-D10-XYZ111', status: 'PENDING', creditAmount: 50 } });
+    }
+    if (p === '/api/admin/claims/void') {
+      return makeRes(200, { ok: true, voided: true });
+    }
+    if (p === '/api/admin/imports' && (init.method || 'GET') === 'GET') {
+      return makeRes(200, { ok: true, batches: [{ id: 1, cutoff_date: '2026-12-26' }] });
+    }
+    return makeRes(404, { error: 'Not found' });
+  };
+
+  const granularApp = await createApp({
+    dbPath: ':memory:',
+    uploadsDir: tmpUploadsDir,
+    fetchImpl: mockFetch,
+    configOverride: {
+      isProduction: false,
+      databaseUrl: '',
+      r2AccountId: '',
+      encryptionKey: 'test_soidao_granular_key',
+      soidaoBaseUrl: 'https://apollosoidao.apl-pgtech.io',
+      soidaoBridgeSecret: 'dmcare_granular_secret_2026',
+    },
+  });
+
+  try {
+    const adminLogin = await granularApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: { email: 'may@shop.local', password: 'admin1234' },
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminCookie = String(adminLogin.headers['Set-Cookie'] || adminLogin.headers['set-cookie'] || '').split(';')[0];
+
+    // 1. Create a Tier 3 Officer and a Tier 2 Team Lead
+    const createStaff = await granularApp.inject({
+      method: 'POST',
+      url: '/api/agents',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: { displayName: 'Officer Soidao', email: 'officer_sd@shop.local', password: 'initpassword1', role: 'agent' },
+    });
+    assert.equal(createStaff.status, 201);
+    const staffId = createStaff.json().agent.id;
+
+    const createLead = await granularApp.inject({
+      method: 'POST',
+      url: '/api/agents',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: {
+        displayName: 'Lead Soidao',
+        email: 'lead_sd@shop.local',
+        password: 'initpassword1',
+        role: 'supervisor',
+        permissions: { can_manage_agents: true, can_use_soidao: true, can_soidao_import: true, can_soidao_void: true },
+      },
+    });
+    assert.equal(createLead.status, 201);
+    const leadId = createLead.json().agent.id;
+
+    const staffLogin = await granularApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: { email: 'officer_sd@shop.local', password: 'initpassword1' },
+    });
+    const staffCookie = String(staffLogin.headers['Set-Cookie'] || staffLogin.headers['set-cookie'] || '').split(';')[0];
+    await completeOnboarding(staffCookie, 'initpassword1', 'OfficerSd99!', granularApp.inject);
+
+    const leadLogin = await granularApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json' },
+      body: { email: 'lead_sd@shop.local', password: 'initpassword1' },
+    });
+    const leadCookie = String(leadLogin.headers['Set-Cookie'] || leadLogin.headers['set-cookie'] || '').split(';')[0];
+    await completeOnboarding(leadCookie, 'initpassword1', 'LeadSd99!', granularApp.inject);
+
+    // 2. Default Tier 3 Officer: blocked on both Import & Void
+    const bootDefault = (await granularApp.inject({ method: 'GET', url: '/api/bootstrap', headers: { Cookie: staffCookie } })).json();
+    assert.equal(bootDefault.soidaoCanImport, false);
+    assert.equal(bootDefault.soidaoCanVoid, false);
+    assert.equal((await granularApp.inject({ method: 'GET', url: '/api/soidao/imports', headers: { Cookie: staffCookie } })).status, 403);
+    assert.equal(
+      (await granularApp.inject({
+        method: 'POST',
+        url: '/api/soidao/void',
+        headers: { 'Content-Type': 'application/json', Cookie: staffCookie },
+        body: { claimCode: 'SD-D10-XYZ111', reason: 'test' },
+      })).status,
+      403
+    );
+
+    // 3. Tier 2 Lead grants ONLY can_soidao_import to Tier 3 Officer (without changing Tier)
+    const grantImportRes = await granularApp.inject({
+      method: 'PATCH',
+      url: `/api/agents/${staffId}`,
+      headers: { 'Content-Type': 'application/json', Cookie: leadCookie },
+      body: { permissionPatch: { can_soidao_import: true, can_soidao_void: false } },
+    });
+    assert.equal(grantImportRes.status, 200);
+    assert.equal(grantImportRes.json().agent.role, 'agent');
+    assert.equal(grantImportRes.json().agent.permissions.can_soidao_import, true);
+    assert.equal(grantImportRes.json().agent.permissions.can_soidao_void, false);
+
+    // Officer can now Import (200), still blocked on Void (403) & Dashboard (403)
+    const bootImportOnly = (await granularApp.inject({ method: 'GET', url: '/api/bootstrap', headers: { Cookie: staffCookie } })).json();
+    assert.equal(bootImportOnly.soidaoCanImport, true);
+    assert.equal(bootImportOnly.soidaoCanVoid, false);
+    assert.equal((await granularApp.inject({ method: 'GET', url: '/api/soidao/imports', headers: { Cookie: staffCookie } })).status, 200);
+    assert.equal(
+      (await granularApp.inject({
+        method: 'POST',
+        url: '/api/soidao/void',
+        headers: { 'Content-Type': 'application/json', Cookie: staffCookie },
+        body: { claimCode: 'SD-D10-XYZ111', reason: 'test' },
+      })).status,
+      403
+    );
+    assert.equal((await granularApp.inject({ method: 'GET', url: '/api/dashboard?range=7d', headers: { Cookie: staffCookie } })).status, 403);
+
+    // 4. Tier 2 Lead grants can_soidao_void to Officer -> Officer can now Void (200)
+    const grantVoidRes = await granularApp.inject({
+      method: 'PATCH',
+      url: `/api/agents/${staffId}`,
+      headers: { 'Content-Type': 'application/json', Cookie: leadCookie },
+      body: { permissionPatch: { can_soidao_void: true } },
+    });
+    assert.equal(grantVoidRes.status, 200);
+    const staffLookupAfter = await granularApp.inject({ method: 'GET', url: '/api/soidao/lookup?code=SD-D10-XYZ111', headers: { Cookie: staffCookie } });
+    assert.equal(staffLookupAfter.status, 200);
+    assert.equal(staffLookupAfter.json().canVoid, true);
+    const staffVoidOk = await granularApp.inject({
+      method: 'POST',
+      url: '/api/soidao/void',
+      headers: { 'Content-Type': 'application/json', Cookie: staffCookie },
+      body: { claimCode: 'SD-D10-XYZ111', reason: 'ได้รับสิทธิ์พิเศษ' },
+    });
+    assert.equal(staffVoidOk.status, 200);
+
+    // 5. Tier 0 Admin revokes can_soidao_void from Tier 2 Lead -> Lead blocked from Void (403), still allowed Import (200)
+    const revokeLeadVoid = await granularApp.inject({
+      method: 'PATCH',
+      url: `/api/agents/${leadId}`,
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: { permissionPatch: { can_soidao_void: false } },
+    });
+    assert.equal(revokeLeadVoid.status, 200);
+    assert.equal(
+      (await granularApp.inject({
+        method: 'POST',
+        url: '/api/soidao/void',
+        headers: { 'Content-Type': 'application/json', Cookie: leadCookie },
+        body: { claimCode: 'SD-D10-XYZ111', reason: 'should fail' },
+      })).status,
+      403
+    );
+    assert.equal((await granularApp.inject({ method: 'GET', url: '/api/soidao/imports', headers: { Cookie: leadCookie } })).status, 200);
+
+    // 6. Anti-escalation: Tier 2 Lead (without Void) CANNOT grant Void to another Officer (403)
+    const createStaff2 = await granularApp.inject({
+      method: 'POST',
+      url: '/api/agents',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: { displayName: 'Officer 2', email: 'officer2_sd@shop.local', password: 'initpassword1', role: 'agent' },
+    });
+    const staff2Id = createStaff2.json().agent.id;
+    const escalatedGrant = await granularApp.inject({
+      method: 'PATCH',
+      url: `/api/agents/${staff2Id}`,
+      headers: { 'Content-Type': 'application/json', Cookie: leadCookie },
+      body: { permissionPatch: { can_soidao_void: true } },
+    });
+    assert.equal(escalatedGrant.status, 403);
+
+    // 7. Verify Audit Log captured the permission update & Officer void
+    const audit = (await granularApp.inject({ method: 'GET', url: '/api/audit-logs', headers: { Cookie: adminCookie } })).json();
+    assert.ok(audit.logs.some((l) => l.action === 'agent_updated' && /สิทธิ์นำเข้าไฟล์สอยดาว/.test(l.summary)));
+    assert.ok(audit.logs.some((l) => l.action === 'soidao_claim_voided' && l.actor_name === 'Officer Soidao'));
+  } finally {
+    await granularApp.close();
+  }
+});

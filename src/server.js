@@ -1572,6 +1572,20 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           }
         }
         const createPerms = { ...(body.permissions && typeof body.permissions === 'object' ? body.permissions : {}) };
+        if (body.permissionPatch && typeof body.permissionPatch === 'object') {
+          if (typeof body.permissionPatch.can_soidao_import === 'boolean') {
+            createPerms.can_soidao_import = body.permissionPatch.can_soidao_import;
+          }
+          if (typeof body.permissionPatch.can_soidao_void === 'boolean') {
+            createPerms.can_soidao_void = body.permissionPatch.can_soidao_void;
+          }
+        }
+        if (createPerms.can_soidao_import === true && (actorRank < 2 || !hasPerm('can_soidao_import'))) {
+          return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์นำเข้าไฟล์สอยดาว (Import) ให้ผู้อื่น' });
+        }
+        if (createPerms.can_soidao_void === true && (actorRank < 2 || !hasPerm('can_soidao_void'))) {
+          return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์ยกเลิกรหัสสอยดาว (Void) ให้ผู้อื่น' });
+        }
         if (body.shopScope === 'selected') createPerms.can_see_all_channels = false;
         else if (body.shopScope === 'all') createPerms.can_see_all_channels = true;
         const created = await repo.createAgent({
@@ -1640,6 +1654,40 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           }
         }
         const shopScope = body.shopScope === 'all' || body.shopScope === 'selected' ? body.shopScope : undefined;
+        const prevSoidaoImport = Boolean(targetAgent.permissions?.can_soidao_import);
+        const prevSoidaoVoid = Boolean(targetAgent.permissions?.can_soidao_void);
+
+        let sanitizedSoidaoPatch;
+        if (body.permissionPatch && typeof body.permissionPatch === 'object' && !targetAgent.is_super_admin) {
+          const patch = {};
+          if (typeof body.permissionPatch.can_soidao_import === 'boolean' || body.permissionPatch.can_soidao_import === null) {
+            patch.can_soidao_import = body.permissionPatch.can_soidao_import;
+          }
+          if (typeof body.permissionPatch.can_soidao_void === 'boolean' || body.permissionPatch.can_soidao_void === null) {
+            patch.can_soidao_void = body.permissionPatch.can_soidao_void;
+          }
+          if (Object.keys(patch).length > 0) {
+            if (actorRank < 2) {
+              return sendJson(res, 403, { error: 'ต้องมีสิทธิ์ระดับ Tier 0–2 เพื่อปรับสิทธิ์พิเศษสอยดาวรายบุคคล' });
+            }
+            if (patch.can_soidao_import === true && !prevSoidaoImport && !hasPerm('can_soidao_import')) {
+              return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์นำเข้าไฟล์สอยดาว (Import) ให้ผู้อื่น' });
+            }
+            if (patch.can_soidao_void === true && !prevSoidaoVoid && !hasPerm('can_soidao_void')) {
+              return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์ยกเลิกรหัสสอยดาว (Void) ให้ผู้อื่น' });
+            }
+            sanitizedSoidaoPatch = patch;
+          }
+        }
+        if (body.permissions && typeof body.permissions === 'object' && !targetAgent.is_super_admin) {
+          if (body.permissions.can_soidao_import === true && !prevSoidaoImport && (actorRank < 2 || !hasPerm('can_soidao_import'))) {
+            return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์นำเข้าไฟล์สอยดาว (Import) ให้ผู้อื่น' });
+          }
+          if (body.permissions.can_soidao_void === true && !prevSoidaoVoid && (actorRank < 2 || !hasPerm('can_soidao_void'))) {
+            return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์ยกเลิกรหัสสอยดาว (Void) ให้ผู้อื่น' });
+          }
+        }
+
         const updated = await repo.updateAgent(
           agentItemMatch[1],
           {
@@ -1651,6 +1699,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             fullName: authUser.is_super_admin ? body.fullName : undefined,
             birthDate: authUser.is_super_admin ? body.birthDate : undefined,
             permissions: body.permissions,
+            permissionPatch: sanitizedSoidaoPatch,
             shopScope,
             isActive: body.isActive,
             password: body.password,
@@ -1675,6 +1724,16 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             { workspaceId }
           );
         }
+        const nextSoidaoImport = Boolean(updated.permissions?.can_soidao_import);
+        const nextSoidaoVoid = Boolean(updated.permissions?.can_soidao_void);
+        const soidaoPermChanged = nextSoidaoImport !== prevSoidaoImport || nextSoidaoVoid !== prevSoidaoVoid;
+        if (soidaoPermChanged || body.roleId || body.role || body.permissions) {
+          sseHub.broadcast(
+            'agent:permissions_updated',
+            { agentId: updated.id, actorName: authUser.display_name },
+            { workspaceId }
+          );
+        }
         const agChanges = [];
         if (body.isActive === false) agChanges.push('ระงับบัญชี');
         else if (body.isActive === true) agChanges.push('เปิดใช้งานบัญชี');
@@ -1691,6 +1750,12 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         }
         if (shopScope === 'all') agChanges.push('กำหนดร้าน: เห็นทุกร้าน');
         else if (shopScope === 'selected') agChanges.push(`กำหนดร้านเฉพาะ (${(updated.channel_ids || []).length} ร้าน)`);
+        if (nextSoidaoImport !== prevSoidaoImport) {
+          agChanges.push(`สิทธิ์นำเข้าไฟล์สอยดาว (Import): ${nextSoidaoImport ? 'เปิด' : 'ปิด'}`);
+        }
+        if (nextSoidaoVoid !== prevSoidaoVoid) {
+          agChanges.push(`สิทธิ์ยกเลิกรหัสสอยดาว (Void): ${nextSoidaoVoid ? 'เปิด' : 'ปิด'}`);
+        }
         if (agChanges.length === 0) agChanges.push('แก้ไขข้อมูล/สิทธิ์');
         await recordAudit({
           category: 'team',
@@ -1907,7 +1972,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           soidaoEnabled: soidaoService.isConfigured,
           soidaoBaseUrl: soidaoService.baseUrl,
           soidaoSites: soidaoService.getPublicSites(),
-          soidaoCanImport: getAgentRank(authUser) >= 2 && hasPerm('can_use_soidao'),
+          soidaoCanImport: hasPerm('can_use_soidao') && hasPerm('can_soidao_import'),
+          soidaoCanVoid: hasPerm('can_use_soidao') && hasPerm('can_soidao_void'),
           pendingSlipChecks: await repo.countPendingSlipChecks(workspaceId),
         });
       }
@@ -2215,6 +2281,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         assertPerm('can_use_soidao', 'คุณไม่มีสิทธิ์ใช้งานระบบเช็คสอยดาว');
         const actorName = authUser.display_name || authUser.email || 'dmcare-admin';
         const isSupervisorOrAbove = getAgentRank(authUser) >= 2;
+        const canVoidSoidao = hasPerm('can_soidao_void');
+        const canImportSoidao = hasPerm('can_soidao_import');
         const bridgeRole = isSupervisorOrAbove ? 'SUPER_ADMIN' : 'STAFF';
         const querySiteId = (url.searchParams.get('site') || '').trim();
 
@@ -2225,7 +2293,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             stats: data.stats,
             todayBangkok: data.todayBangkok,
             site: data.site,
-            canVoid: isSupervisorOrAbove,
+            canVoid: canVoidSoidao,
           });
         }
 
@@ -2233,7 +2301,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           const code = (url.searchParams.get('code') || '').trim();
           if (!code) return sendJson(res, 400, { error: 'กรุณากรอกรหัสเคลม เบอร์โทร หรือยูสเซอร์ลูกค้า' });
           const data = await soidaoService.lookupClaim({ siteId: querySiteId, code, actor: actorName, role: bridgeRole });
-          return sendJson(res, 200, { ...data, canVoid: isSupervisorOrAbove, currentActor: actorName });
+          return sendJson(res, 200, { ...data, canVoid: canVoidSoidao, currentActor: actorName });
         }
 
         if (method === 'GET' && pathname === '/api/soidao/claims') {
@@ -2242,7 +2310,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           const page = Number(url.searchParams.get('page') || 1) || 1;
           const pageSize = Math.min(50, Math.max(10, Number(url.searchParams.get('pageSize') || 20) || 20));
           const data = await soidaoService.listClaims({ siteId: querySiteId, status, q, page, pageSize, actor: actorName, role: bridgeRole });
-          return sendJson(res, 200, { ...data, canVoid: isSupervisorOrAbove, currentActor: actorName });
+          return sendJson(res, 200, { ...data, canVoid: canVoidSoidao, currentActor: actorName });
         }
 
         if (method === 'POST' && pathname === '/api/soidao/lock') {
@@ -2319,8 +2387,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         }
 
         if (method === 'POST' && pathname === '/api/soidao/void') {
-          if (!isSupervisorOrAbove) {
-            return sendJson(res, 403, { error: 'สิทธิ์เฉพาะหัวหน้าทีมขึ้นไป (Tier 0–2) เท่านั้นที่ยกเลิกรหัสสอยดาวได้' });
+          if (!canVoidSoidao) {
+            return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์ยกเลิกรหัสสอยดาว (ต้องได้รับสิทธิ์ Void จากหัวหน้าทีมขึ้นไป)' });
           }
           const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
           const data = await soidaoService.voidClaim({
@@ -2350,16 +2418,16 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         }
 
         if (method === 'GET' && pathname === '/api/soidao/imports') {
-          if (!isSupervisorOrAbove) {
-            return sendJson(res, 403, { error: 'สิทธิ์เฉพาะหัวหน้าทีมขึ้นไป (Tier 0–2) เท่านั้นที่ดูประวัติและนำเข้าไฟล์ยอดกิจกรรมได้' });
+          if (!canImportSoidao) {
+            return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์ดูประวัติและนำเข้าไฟล์ยอดกิจกรรมสอยดาว (ต้องได้รับสิทธิ์ Import จากหัวหน้าทีมขึ้นไป)' });
           }
           const data = await soidaoService.listImports({ siteId: querySiteId, actor: actorName, role: 'SUPER_ADMIN' });
           return sendJson(res, 200, data);
         }
 
         if (method === 'POST' && pathname === '/api/soidao/imports/preview') {
-          if (!isSupervisorOrAbove) {
-            return sendJson(res, 403, { error: 'สิทธิ์เฉพาะหัวหน้าทีมขึ้นไป (Tier 0–2) เท่านั้นที่นำเข้าไฟล์ยอดกิจกรรมได้' });
+          if (!canImportSoidao) {
+            return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์นำเข้าไฟล์ยอดกิจกรรมสอยดาว (ต้องได้รับสิทธิ์ Import จากหัวหน้าทีมขึ้นไป)' });
           }
           const body = JSON.parse((await readRawBody(req, 10 * 1024 * 1024)).toString('utf8') || '{}');
           const data = await soidaoService.previewImport({
@@ -2377,8 +2445,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         }
 
         if (method === 'POST' && pathname === '/api/soidao/imports/commit') {
-          if (!isSupervisorOrAbove) {
-            return sendJson(res, 403, { error: 'สิทธิ์เฉพาะหัวหน้าทีมขึ้นไป (Tier 0–2) เท่านั้นที่นำเข้าไฟล์ยอดกิจกรรมได้' });
+          if (!canImportSoidao) {
+            return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์นำเข้าไฟล์ยอดกิจกรรมสอยดาว (ต้องได้รับสิทธิ์ Import จากหัวหน้าทีมขึ้นไป)' });
           }
           const body = JSON.parse((await readRawBody(req, 10 * 1024 * 1024)).toString('utf8') || '{}');
           const importMode = String(body.mode || 'NORMAL').toUpperCase() === 'TOPUP' ? 'TOPUP' : 'NORMAL';

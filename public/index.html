@@ -1271,6 +1271,23 @@
             <div id="agShopCheckboxes" class="shop-checkbox-grid"></div>
           </div>
 
+          <div id="agSoidaoPermsSection" class="field-group ag-soidao-perms-box">
+            <div class="ag-soidao-perms-head">
+              <span>🌟 สิทธิ์พิเศษสอยดาว (เพิ่ม/ลดเฉพาะบุคคล — ไม่เปลี่ยนระดับ Tier):</span>
+              <span id="agSoidaoPermsHint" class="ag-soidao-perms-hint">ค่าเริ่มต้น: Tier 0–2 เปิด · Tier 3 ปิด</span>
+            </div>
+            <div class="shop-checkbox-grid">
+              <label class="shop-checkbox-label" title="เปิด/ปิดแท็บอัปโหลดนำเข้าไฟล์ยอดสอยดาวและดูประวัติ Import">
+                <input id="agSoidaoImportCheck" type="checkbox" />
+                <span>📥 อัปโหลดนำเข้าไฟล์ยอดสอยดาว (Import)</span>
+              </label>
+              <label class="shop-checkbox-label" title="เปิด/ปิดปุ่มยกเลิกรหัสและคืนดาวสอยดาว (Void)">
+                <input id="agSoidaoVoidCheck" type="checkbox" />
+                <span>❌ ยกเลิกรหัส / คืนดาวสอยดาว (Void)</span>
+              </label>
+            </div>
+          </div>
+
           <div style="display:flex;justify-content:flex-end;gap:8px;">
             <button type="button" id="cancelAgentEditorBtn" class="btn btn-secondary compact">ยกเลิก</button>
             <button type="submit" class="btn btn-primary compact">บันทึกข้อมูลแอดมิน</button>
