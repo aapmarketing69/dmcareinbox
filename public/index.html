@@ -1199,7 +1199,7 @@
           👤 รายชื่อทีม
         </button>
         <button type="button" id="agTabRolesBtn" class="team-tab-btn" data-ag-tab="roles">
-          🛡 จัดการ Role <span id="agTabRolesCount" class="tab-count">3</span>
+          🛡 Permission Matrix &amp; Role <span id="agTabRolesCount" class="tab-count">3</span>
         </button>
         <button type="button" id="agTabDeptsBtn" class="team-tab-btn" data-ag-tab="departments">
           🏢 จัดการทีม / ฝ่าย <span id="agTabDeptsCount" class="tab-count">0</span>
@@ -1271,21 +1271,18 @@
             <div id="agShopCheckboxes" class="shop-checkbox-grid"></div>
           </div>
 
-          <div id="agSoidaoPermsSection" class="field-group ag-soidao-perms-box">
-            <div class="ag-soidao-perms-head">
-              <span>🌟 สิทธิ์พิเศษสอยดาว (เพิ่ม/ลดเฉพาะบุคคล — ไม่เปลี่ยนระดับ Tier):</span>
-              <span id="agSoidaoPermsHint" class="ag-soidao-perms-hint">ค่าเริ่มต้น: Tier 0–2 เปิด · Tier 3 ปิด</span>
+          <div id="agPermMatrixSection" class="field-group ag-perm-matrix-box">
+            <div class="ag-perm-matrix-head">
+              <div>
+                <strong>🎛️ Permission Matrix รายบุคคล</strong>
+                <span id="agPermMatrixHint" class="ag-soidao-perms-hint">เลือกได้ 3 สถานะ: ตาม Role / เปิดพิเศษ / ปิดเฉพาะคน (ไม่เปลี่ยนระดับ Tier)</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span id="agPermOverrideCount" class="ag-override-count-pill hidden">ปรับเฉพาะคน 0 ข้อ</span>
+                <button type="button" id="agPermMatrixResetBtn" class="btn btn-secondary compact">↺ ตาม Role ทั้งหมด</button>
+              </div>
             </div>
-            <div class="shop-checkbox-grid">
-              <label class="shop-checkbox-label" title="เปิด/ปิดแท็บอัปโหลดนำเข้าไฟล์ยอดสอยดาวและดูประวัติ Import">
-                <input id="agSoidaoImportCheck" type="checkbox" />
-                <span>📥 อัปโหลดนำเข้าไฟล์ยอดสอยดาว (Import)</span>
-              </label>
-              <label class="shop-checkbox-label" title="เปิด/ปิดปุ่มยกเลิกรหัสและคืนดาวสอยดาว (Void)">
-                <input id="agSoidaoVoidCheck" type="checkbox" />
-                <span>❌ ยกเลิกรหัส / คืนดาวสอยดาว (Void)</span>
-              </label>
-            </div>
+            <div id="agPermMatrixContainer" class="ag-perm-matrix-grid"></div>
           </div>
 
           <div style="display:flex;justify-content:flex-end;gap:8px;">
@@ -1297,10 +1294,10 @@
         <div id="agentsListContainer" class="ag-teams-stack"></div>
       </div>
 
-      <!-- Tab 2: Custom Workspace Roles (Tier 0 & Tier 1) -->
+      <!-- Tab 2: Permission Matrix & Custom Workspace Roles (Tier 0 - Tier 2) -->
       <div id="agRolesPanel" class="team-tab-panel hidden">
         <div class="camp-top-bar">
-          <span style="font-size:12.5px;color:#64748b;">สร้าง Role ใหม่ เปลี่ยนชื่อ เลือกสี และติ๊กกำหนดสิทธิ์แต่ละข้อได้อิสระ (เช่น เจ้าของ, หัวหน้าทีม, แอดมิน)</span>
+          <span style="font-size:12.5px;color:#64748b;">ตาราง Permission Matrix — เปรียบเทียบและเปิด/ปิดสิทธิ์ของทุก Role ในหน้าเดียว (กดสลับแล้วกดบันทึก มีผลทันทีแบบ Real-time)</span>
           <button type="button" id="openNewRoleFormBtn" class="btn btn-primary compact">+ สร้าง Role ใหม่</button>
         </div>
 
@@ -1329,7 +1326,18 @@
           </div>
         </form>
 
-        <div id="rolesListContainer" class="qr-manage-list"></div>
+        <div id="roleMatrixDirtyBar" class="pm-dirty-bar hidden">
+          <div class="pm-dirty-text">
+            <span class="pm-dirty-dot"></span>
+            <strong id="roleMatrixDirtyLabel">มีการปรับสิทธิ์ 0 ช่อง (ยังไม่บันทึก)</strong>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" id="roleMatrixResetBtn" class="btn btn-secondary compact">ยกเลิกการแก้</button>
+            <button type="button" id="roleMatrixSaveBtn" class="btn btn-primary compact">💾 บันทึก Permission Matrix</button>
+          </div>
+        </div>
+
+        <div id="rolesListContainer" class="pm-matrix-wrap"></div>
       </div>
 
       <!-- Tab 3: Custom Departments (Grouping for Tasks & Announcements — permissions controlled by Role) -->

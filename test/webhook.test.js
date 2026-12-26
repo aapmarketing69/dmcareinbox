@@ -4597,3 +4597,133 @@ test('Per-User Granular Soi Dao Permissions (Import / Void): Tier 0-2 individual
     await granularApp.close();
   }
 });
+
+test('RBAC Permission Matrix: batch PUT /api/roles/matrix, per-user 3-state override (allow/deny/inherit) & anti-escalation', async () => {
+  const rolesBefore = (await app.inject({ method: 'GET', url: '/api/roles' })).json().roles;
+  const staffRole = rolesBefore.find((r) => r.name === 'แอดมิน');
+  const supRole = rolesBefore.find((r) => r.name === 'หัวหน้าทีม');
+  const ownerRole = rolesBefore.find((r) => r.name === 'เจ้าของ');
+  assert.ok(staffRole && supRole && ownerRole);
+
+  // 1. Batch save via PUT /api/roles/matrix updates multiple roles in one request & logs Audit Log
+  const matrixSave = await app.inject({
+    method: 'PUT',
+    url: '/api/roles/matrix',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      updates: [
+        { id: staffRole.id, permissions: { ...staffRole.permissions, can_soidao_import: true } },
+        { id: supRole.id, permissions: { ...supRole.permissions, can_view_audit_logs: false } },
+      ],
+    },
+  });
+  assert.equal(matrixSave.status, 200);
+  assert.equal(matrixSave.json().updatedCount, 2);
+  const updatedStaffRole = matrixSave.json().roles.find((r) => r.id === staffRole.id);
+  const updatedSupRole = matrixSave.json().roles.find((r) => r.id === supRole.id);
+  assert.equal(updatedStaffRole.permissions.can_soidao_import, true);
+  assert.equal(updatedSupRole.permissions.can_view_audit_logs, false);
+
+  const auditRes = (await app.inject({ method: 'GET', url: '/api/audit-logs' })).json();
+  assert.ok(auditRes.logs.some((l) => l.action === 'roles_matrix_updated' && /Permission Matrix/.test(l.summary)));
+
+  // 2. Per-user 3-state override on Tier 3 agent: force-allow Dashboard (true), force-deny Import (false), then reset to inherit (null)
+  const createStaff = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'Matrix Staff',
+      email: 'matrix_staff@shop.local',
+      password: 'initpassword1',
+      roleId: staffRole.id,
+    },
+  });
+  assert.equal(createStaff.status, 201);
+  const mStaffId = createStaff.json().agent.id;
+  // Inherits can_soidao_import: true from updated Role
+  assert.equal(createStaff.json().agent.permissions.can_soidao_import, true);
+  assert.equal(createStaff.json().agent.permissions.can_view_dashboard, false);
+
+  // Override: Dashboard=true (allow), Import=false (deny)
+  const patchOverride = await app.inject({
+    method: 'PATCH',
+    url: `/api/agents/${mStaffId}`,
+    headers: { 'Content-Type': 'application/json' },
+    body: { permissionPatch: { can_view_dashboard: true, can_soidao_import: false } },
+  });
+  assert.equal(patchOverride.status, 200);
+  assert.equal(patchOverride.json().agent.permissions.can_view_dashboard, true);
+  assert.equal(patchOverride.json().agent.permissions.can_soidao_import, false);
+  assert.equal(patchOverride.json().agent.custom_permissions.can_view_dashboard, true);
+  assert.equal(patchOverride.json().agent.custom_permissions.can_soidao_import, false);
+
+  // Reset both to null (inherit from Role again)
+  const patchInherit = await app.inject({
+    method: 'PATCH',
+    url: `/api/agents/${mStaffId}`,
+    headers: { 'Content-Type': 'application/json' },
+    body: { permissionPatch: { can_view_dashboard: null, can_soidao_import: null } },
+  });
+  assert.equal(patchInherit.status, 200);
+  assert.equal(patchInherit.json().agent.permissions.can_view_dashboard, false);
+  assert.equal(patchInherit.json().agent.permissions.can_soidao_import, true);
+  assert.equal(patchInherit.json().agent.custom_permissions.can_view_dashboard, undefined);
+  assert.equal(patchInherit.json().agent.custom_permissions.can_soidao_import, undefined);
+
+  // 3. Anti-escalation: Tier 2 Supervisor (without can_view_audit_logs) cannot edit Owner Role or grant can_view_audit_logs via Matrix
+  const createLead = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      displayName: 'Matrix Lead',
+      email: 'matrix_lead@shop.local',
+      password: 'initpassword1',
+      roleId: supRole.id,
+    },
+  });
+  assert.equal(createLead.status, 201);
+  const { cookie: leadCookie } = await loginAs('matrix_lead@shop.local', 'initpassword1');
+  await completeOnboarding(leadCookie, 'initpassword1', 'MatrixLead99!');
+
+  // Blocked from touching Tier 1 Owner role
+  const leadTouchOwner = await app.inject({
+    method: 'PUT',
+    url: '/api/roles/matrix',
+    headers: { 'Content-Type': 'application/json', Cookie: leadCookie },
+    body: { updates: [{ id: ownerRole.id, permissions: { ...ownerRole.permissions, can_view_dashboard: false } }] },
+  });
+  assert.equal(leadTouchOwner.status, 403);
+
+  // Blocked from enabling can_view_audit_logs (which Lead does not hold) on Staff role
+  const leadEscalateMatrix = await app.inject({
+    method: 'PUT',
+    url: '/api/roles/matrix',
+    headers: { 'Content-Type': 'application/json', Cookie: leadCookie },
+    body: { updates: [{ id: staffRole.id, permissions: { ...updatedStaffRole.permissions, can_view_audit_logs: true } }] },
+  });
+  assert.equal(leadEscalateMatrix.status, 403);
+
+  // Blocked from granting can_view_audit_logs per-user override
+  const leadEscalateUser = await app.inject({
+    method: 'PATCH',
+    url: `/api/agents/${mStaffId}`,
+    headers: { 'Content-Type': 'application/json', Cookie: leadCookie },
+    body: { permissionPatch: { can_view_audit_logs: true } },
+  });
+  assert.equal(leadEscalateUser.status, 403);
+
+  // Restore original roles so test workspace stays clean
+  await app.inject({
+    method: 'PUT',
+    url: '/api/roles/matrix',
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      updates: [
+        { id: staffRole.id, permissions: staffRole.permissions },
+        { id: supRole.id, permissions: supRole.permissions },
+      ],
+    },
+  });
+});

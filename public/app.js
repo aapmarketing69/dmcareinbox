@@ -58,6 +58,8 @@ const state = {
   agTeamFilter: 'all',
   agSearch: '',
   collapsedAgentTeams: new Set(),
+  roleMatrixDraft: {}, // { [roleId]: { [permKey]: boolean } }
+  agentPermOverridesDraft: {}, // { [permKey]: true | false | null }
   sseSource: null,
   presence: {}, // { [conversationId]: [{ clientId, agentId, agentName, isTyping }] }
   conversations: [],
@@ -446,10 +448,11 @@ const els = {
   agShopsSection: document.getElementById('agShopsSection'),
   agShopScopeSelect: document.getElementById('agShopScopeSelect'),
   agShopCheckboxes: document.getElementById('agShopCheckboxes'),
-  agSoidaoPermsSection: document.getElementById('agSoidaoPermsSection'),
-  agSoidaoPermsHint: document.getElementById('agSoidaoPermsHint'),
-  agSoidaoImportCheck: document.getElementById('agSoidaoImportCheck'),
-  agSoidaoVoidCheck: document.getElementById('agSoidaoVoidCheck'),
+  agPermMatrixSection: document.getElementById('agPermMatrixSection'),
+  agPermMatrixHint: document.getElementById('agPermMatrixHint'),
+  agPermOverrideCount: document.getElementById('agPermOverrideCount'),
+  agPermMatrixResetBtn: document.getElementById('agPermMatrixResetBtn'),
+  agPermMatrixContainer: document.getElementById('agPermMatrixContainer'),
   cancelAgentEditorBtn: document.getElementById('cancelAgentEditorBtn'),
   agentsListContainer: document.getElementById('agentsListContainer'),
   assignShopsDialog: document.getElementById('assignShopsDialog'),
@@ -477,6 +480,10 @@ const els = {
   roleColorPalette: document.getElementById('roleColorPalette'),
   rolePermCheckboxes: document.getElementById('rolePermCheckboxes'),
   cancelRoleEditorBtn: document.getElementById('cancelRoleEditorBtn'),
+  roleMatrixDirtyBar: document.getElementById('roleMatrixDirtyBar'),
+  roleMatrixDirtyLabel: document.getElementById('roleMatrixDirtyLabel'),
+  roleMatrixResetBtn: document.getElementById('roleMatrixResetBtn'),
+  roleMatrixSaveBtn: document.getElementById('roleMatrixSaveBtn'),
   rolesListContainer: document.getElementById('rolesListContainer'),
   agTabDeptsBtn: document.getElementById('agTabDeptsBtn'),
   agTabDeptsCount: document.getElementById('agTabDeptsCount'),
@@ -2637,18 +2644,62 @@ function renderAgents() {
 // -----------------------------------------------------------------------------
 // 7. Team & Per-Shop RBAC Management UI (Supervisor / Admin Only)
 // -----------------------------------------------------------------------------
-const ROLE_PERMISSION_DEFS = [
-  { key: 'can_see_all_channels', label: '🏪 เห็นแชททุกร้านในองค์กร' },
-  { key: 'can_use_soidao', label: '🌟 เช็ค & เติมเครดิตสอยดาว' },
-  { key: 'can_view_dashboard', label: '📊 ดูหน้า Dashboard สถิติ' },
-  { key: 'can_view_audit_logs', label: '📜 ดูประวัติการทำงาน (Audit Log)' },
-  { key: 'can_manage_team_board', label: '📋 แจกจ่ายงาน & โพสต์ประกาศทีม' },
-  { key: 'can_manage_campaigns', label: '🎁 จัดการกิจกรรม & โค้ด (.xls)' },
-  { key: 'can_manage_channels', label: '⚙ ตั้งค่า / พัก / ปรับสีร้านค้า' },
-  { key: 'can_manage_agents', label: '👥 จัดการทีม / Role / ฝ่าย' },
+const PERMISSION_MATRIX_GROUPS = [
+  {
+    id: 'soidao',
+    title: '🌟 สอยดาว & กิจกรรม',
+    items: [
+      { key: 'can_use_soidao', label: '🌟 เช็ค & เติมเครดิตสอยดาว', shortLabel: 'สอยดาว', desc: 'ค้นหารหัส ล็อกเคส ยืนยันเติมเครดิต และดูรายงานกระทบยอด' },
+      { key: 'can_soidao_import', label: '📥 นำเข้าไฟล์ยอดสอยดาว (Import)', shortLabel: 'Import สอยดาว', desc: 'เข้าแท็บอัปโหลดไฟล์ยอด/เติมส่วนต่าง และดูประวัติการนำเข้า' },
+      { key: 'can_soidao_void', label: '❌ ยกเลิกรหัส / คืนดาวสอยดาว (Void)', shortLabel: 'Void สอยดาว', desc: 'กดยกเลิกรหัสเคลมและคืนดาวให้ลูกค้า' },
+      { key: 'can_manage_campaigns', label: '🎁 จัดการกิจกรรม & โค้ด (.xls)', shortLabel: 'กิจกรรม & โค้ด', desc: 'สร้างแคมเปญ อัปโหลด/นำเข้าโค้ดรางวัล' },
+    ],
+  },
+  {
+    id: 'shops',
+    title: '💬 แชท & ร้านค้า',
+    items: [
+      { key: 'can_see_all_channels', label: '🏪 เห็นแชททุกร้านในองค์กร', shortLabel: 'เห็นทุกร้าน', desc: 'เห็นแชททุกร้านโดยอัตโนมัติ (ถ้าปิดจะเห็นเฉพาะร้านที่กำหนด)' },
+      { key: 'can_manage_channels', label: '⚙ ตั้งค่า / พัก / ปรับสีร้านค้า', shortLabel: 'ตั้งค่าร้านค้า', desc: 'เพิ่ม-ลบช่องทาง พัก Webhook และตั้งค่าสีประจำร้าน' },
+    ],
+  },
+  {
+    id: 'analytics',
+    title: '📊 รายงาน & ตรวจสอบ',
+    items: [
+      { key: 'can_view_dashboard', label: '📊 ดูหน้า Dashboard สถิติ', shortLabel: 'Dashboard', desc: 'ดูยอดแชท SLA เวลาตอบเฉลี่ย และส่งออก CSV' },
+      { key: 'can_view_audit_logs', label: '📜 ดูประวัติการทำงาน (Audit Log)', shortLabel: 'Audit Log', desc: 'ตรวจสอบประวัติการทำรายการและปรับสิทธิ์ย้อนหลัง' },
+    ],
+  },
+  {
+    id: 'team',
+    title: '👥 ทีมงาน & ประกาศ',
+    items: [
+      { key: 'can_manage_team_board', label: '📋 แจกจ่ายงาน & โพสต์ประกาศทีม', shortLabel: 'ประกาศ & งาน', desc: 'โพสต์ประกาศ สั่งงาน และติดตามการรับทราบของทีม' },
+      { key: 'can_manage_agents', label: '👥 จัดการทีม / Role / ฝ่าย', shortLabel: 'จัดการทีม', desc: 'เพิ่ม-แก้ไขบัญชีแอดมิน ปรับ Role และกำหนดสิทธิ์' },
+    ],
+  },
 ];
 
+const ROLE_PERMISSION_DEFS = PERMISSION_MATRIX_GROUPS.flatMap((g) => g.items);
+
 const PERMISSION_DEFS = ROLE_PERMISSION_DEFS;
+
+function deriveClientRoleLegacy(perms = {}) {
+  const p = perms || {};
+  if (p.can_manage_agents && p.can_manage_channels && p.can_see_all_channels) return 'owner';
+  if (p.can_manage_agents || p.can_manage_channels || p.can_view_dashboard || p.can_manage_team_board || p.can_view_audit_logs) return 'supervisor';
+  return 'agent';
+}
+
+function getEffectiveRolePerm(roleObj, permKey, overrideMap = null) {
+  if (overrideMap && typeof overrideMap[permKey] === 'boolean') return overrideMap[permKey];
+  const p = roleObj?.permissions || {};
+  if (typeof p[permKey] === 'boolean') return p[permKey];
+  if (permKey === 'can_use_soidao') return true;
+  const legacy = deriveClientRoleLegacy(p);
+  return legacy === 'owner' || legacy === 'supervisor';
+}
 
 function renderPermCheckboxes(containerEl, selectedPerms = {}, defs = PERMISSION_DEFS) {
   if (!containerEl) return;
@@ -2748,19 +2799,88 @@ function renderAgentShopCheckboxes(selectedIds = []) {
   els.agShopCheckboxes.replaceChildren(...nodes);
 }
 
-function getRoleDefaultSoidaoPerms(roleObj) {
-  const p = roleObj?.permissions || {};
-  const isMgrRole = Boolean(
-    p.can_manage_agents ||
-    p.can_manage_channels ||
-    p.can_view_dashboard ||
-    p.can_manage_team_board ||
-    p.can_view_audit_logs
-  );
-  return {
-    can_soidao_import: typeof p.can_soidao_import === 'boolean' ? p.can_soidao_import : isMgrRole,
-    can_soidao_void: typeof p.can_soidao_void === 'boolean' ? p.can_soidao_void : isMgrRole,
-  };
+function renderAgentPermMatrix() {
+  if (!els.agPermMatrixSection || !els.agPermMatrixContainer) return;
+  const isSuperTarget = Boolean(els.agRoleSelect?.disabled);
+  const actorRank = getClientAgentRank(state.currentUser);
+  const canEditPerUserMatrix = !isSuperTarget && actorRank >= 2;
+  els.agPermMatrixSection.classList.toggle('hidden', !canEditPerUserMatrix);
+  if (!canEditPerUserMatrix) return;
+
+  const selectedRole = (state.roles || []).find((r) => r.id === els.agRoleSelect?.value) || null;
+  const draft = state.agentPermOverridesDraft || {};
+  let overrideCount = 0;
+
+  const groupNodes = PERMISSION_MATRIX_GROUPS.map((grp) => {
+    const visibleItems = grp.items.filter((item) => item.key !== 'can_see_all_channels');
+    if (visibleItems.length === 0) return null;
+
+    const gWrap = document.createElement('div');
+    gWrap.className = 'ag-pm-group';
+    const gTitle = document.createElement('div');
+    gTitle.className = 'ag-pm-group-title';
+    gTitle.textContent = grp.title;
+    gWrap.append(gTitle);
+
+    for (const item of visibleItems) {
+      const roleDefault = getEffectiveRolePerm(selectedRole, item.key);
+      const curVal = draft[item.key] === true ? true : draft[item.key] === false ? false : null;
+      if (curVal !== null) overrideCount += 1;
+
+      const row = document.createElement('div');
+      row.className = `ag-pm-row${curVal !== null ? ' is-overridden' : ''}`;
+
+      const lbl = document.createElement('div');
+      lbl.className = 'ag-pm-row-label';
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = item.label;
+      const defPill = document.createElement('span');
+      defPill.className = `ag-pm-role-default${roleDefault ? ' on' : ''}`;
+      defPill.textContent = `Role: ${roleDefault ? 'เปิด' : 'ปิด'}`;
+      lbl.append(titleSpan, defPill);
+
+      const actorHasPerm = hasUserPerm(state.currentUser, item.key);
+      const tri = document.createElement('div');
+      tri.className = 'ag-pm-tri';
+
+      const options = [
+        { val: null, cls: 'inherit', text: 'ตาม Role', title: `ใช้ค่าตาม Role (${roleDefault ? 'เปิด' : 'ปิด'})`, disabled: false },
+        {
+          val: true,
+          cls: 'allow',
+          text: '✅ เปิดพิเศษ',
+          title: actorHasPerm ? 'บังคับเปิดสิทธิ์นี้เฉพาะบุคคลนี้' : 'คุณไม่มีสิทธิ์นี้ จึงไม่สามารถมอบให้ผู้อื่นได้',
+          disabled: !actorHasPerm && curVal !== true,
+        },
+        { val: false, cls: 'deny', text: '🚫 ปิด', title: 'บังคับปิดสิทธิ์นี้เฉพาะบุคคลนี้', disabled: false },
+      ];
+
+      for (const opt of options) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `ag-pm-tri-btn ${opt.cls}${curVal === opt.val ? ' active' : ''}`;
+        b.textContent = opt.text;
+        b.title = opt.title;
+        b.disabled = opt.disabled;
+        b.addEventListener('click', () => {
+          state.agentPermOverridesDraft[item.key] = opt.val;
+          renderAgentPermMatrix();
+        });
+        tri.append(b);
+      }
+
+      row.append(lbl, tri);
+      gWrap.append(row);
+    }
+
+    return gWrap;
+  }).filter(Boolean);
+
+  els.agPermMatrixContainer.replaceChildren(...groupNodes);
+  if (els.agPermOverrideCount) {
+    els.agPermOverrideCount.textContent = `ปรับเฉพาะคน ${overrideCount} ข้อ`;
+    els.agPermOverrideCount.classList.toggle('hidden', overrideCount === 0);
+  }
 }
 
 function toggleAgentShopsVisibility(syncFromRole = false) {
@@ -2774,28 +2894,7 @@ function toggleAgentShopsVisibility(syncFromRole = false) {
   if (els.agShopCheckboxes && els.agShopScopeSelect) {
     els.agShopCheckboxes.classList.toggle('hidden', els.agShopScopeSelect.value === 'all');
   }
-
-  if (els.agSoidaoPermsSection) {
-    const actorCanEditSoidaoPerms = getClientAgentRank(state.currentUser) >= 2;
-    els.agSoidaoPermsSection.classList.toggle('hidden', isSuperTarget || !actorCanEditSoidaoPerms);
-    if (!isSuperTarget && actorCanEditSoidaoPerms) {
-      const actorHasImport = hasUserPerm(state.currentUser, 'can_soidao_import');
-      const actorHasVoid = hasUserPerm(state.currentUser, 'can_soidao_void');
-      if (syncFromRole) {
-        const defaults = getRoleDefaultSoidaoPerms(selectedRole);
-        if (els.agSoidaoImportCheck) els.agSoidaoImportCheck.checked = actorHasImport ? defaults.can_soidao_import : false;
-        if (els.agSoidaoVoidCheck) els.agSoidaoVoidCheck.checked = actorHasVoid ? defaults.can_soidao_void : false;
-      }
-      if (els.agSoidaoImportCheck) {
-        els.agSoidaoImportCheck.disabled = !actorHasImport;
-        els.agSoidaoImportCheck.closest('label')?.classList.toggle('is-disabled', !actorHasImport);
-      }
-      if (els.agSoidaoVoidCheck) {
-        els.agSoidaoVoidCheck.disabled = !actorHasVoid;
-        els.agSoidaoVoidCheck.closest('label')?.classList.toggle('is-disabled', !actorHasVoid);
-      }
-    }
-  }
+  renderAgentPermMatrix();
 }
 
 function setAssignShopsScopeUI(scope) {
@@ -2855,11 +2954,15 @@ function openAgentEditor(agent = null, presetDepartment = '') {
     if (els.agShopScopeSelect) {
       els.agShopScopeSelect.value = hasUserPerm(agent, 'can_see_all_channels') ? 'all' : 'selected';
     }
-    if (els.agSoidaoImportCheck) {
-      els.agSoidaoImportCheck.checked = hasUserPerm(agent, 'can_soidao_import');
-    }
-    if (els.agSoidaoVoidCheck) {
-      els.agSoidaoVoidCheck.checked = hasUserPerm(agent, 'can_soidao_void');
+    const ownPerms = agent.custom_permissions && typeof agent.custom_permissions === 'object' ? agent.custom_permissions : {};
+    state.agentPermOverridesDraft = {};
+    for (const def of ROLE_PERMISSION_DEFS) {
+      if (def.key === 'can_see_all_channels') continue;
+      if (typeof ownPerms[def.key] === 'boolean') {
+        state.agentPermOverridesDraft[def.key] = ownPerms[def.key];
+      } else {
+        state.agentPermOverridesDraft[def.key] = null;
+      }
     }
     toggleAgentShopsVisibility(false);
   } else {
@@ -2876,6 +2979,7 @@ function openAgentEditor(agent = null, presetDepartment = '') {
     if (els.agBirthDateInput) els.agBirthDateInput.value = '';
     populateAgentDepartmentSelect(presetDepartment || '');
     renderAgentShopCheckboxes([]);
+    state.agentPermOverridesDraft = {};
     toggleAgentShopsVisibility(true);
   }
   els.agentEditorForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -2897,12 +3001,16 @@ function openRoleEditor(roleObj = null) {
     els.roleEditorTitle.textContent = `แก้ไข Role: ${roleObj.name}`;
     els.roleNameInput.value = roleObj.name;
     renderShopColorPicker(els.roleColorPalette, els.roleColorInput, roleObj.color || '#475569');
-    renderPermCheckboxes(els.rolePermCheckboxes, roleObj.permissions || {}, ROLE_PERMISSION_DEFS);
+    const resolvedPerms = {};
+    for (const def of ROLE_PERMISSION_DEFS) {
+      resolvedPerms[def.key] = getEffectiveRolePerm(roleObj, def.key);
+    }
+    renderPermCheckboxes(els.rolePermCheckboxes, resolvedPerms, ROLE_PERMISSION_DEFS);
   } else {
     els.roleEditorTitle.textContent = 'สร้าง Role ใหม่';
     els.roleEditorForm.reset();
     renderShopColorPicker(els.roleColorPalette, els.roleColorInput, '#475569');
-    renderPermCheckboxes(els.rolePermCheckboxes, {}, ROLE_PERMISSION_DEFS);
+    renderPermCheckboxes(els.rolePermCheckboxes, { can_use_soidao: true }, ROLE_PERMISSION_DEFS);
   }
   els.roleNameInput?.focus();
 }
@@ -2910,23 +3018,83 @@ function openRoleEditor(roleObj = null) {
 async function loadRolesManagementList() {
   const data = await api('/api/roles');
   state.roles = data.roles || [];
+  state.roleMatrixDraft = {};
   if (els.agTabRolesCount) els.agTabRolesCount.textContent = String(state.roles.length);
   renderRolesList();
 }
 
+function getRoleMatrixDirtyCells() {
+  const dirty = [];
+  for (const roleObj of (state.roles || [])) {
+    const draft = state.roleMatrixDraft?.[roleObj.id];
+    if (!draft) continue;
+    for (const def of ROLE_PERMISSION_DEFS) {
+      if (typeof draft[def.key] === 'boolean' && draft[def.key] !== getEffectiveRolePerm(roleObj, def.key)) {
+        dirty.push({ roleId: roleObj.id, key: def.key, value: draft[def.key] });
+      }
+    }
+  }
+  return dirty;
+}
+
+function updateRoleMatrixDirtyBar() {
+  const dirty = getRoleMatrixDirtyCells();
+  if (els.roleMatrixDirtyBar) {
+    els.roleMatrixDirtyBar.classList.toggle('hidden', dirty.length === 0);
+  }
+  if (els.roleMatrixDirtyLabel) {
+    els.roleMatrixDirtyLabel.textContent = `มีการปรับสิทธิ์ ${dirty.length} ช่อง (ยังไม่บันทึก)`;
+  }
+}
+
 function renderRolesList() {
   if (!els.rolesListContainer) return;
-  const permLabelMap = new Map(ROLE_PERMISSION_DEFS.map((p) => [p.key, p.label]));
-  const nodes = (state.roles || []).map((roleObj) => {
-    const row = document.createElement('div');
-    row.className = 'qr-manage-item';
-    if (roleObj.color) row.style.borderLeft = `4px solid ${roleObj.color}`;
+  const roles = state.roles || [];
+  const actorRank = getClientAgentRank(state.currentUser);
+  const canManageRoles = hasUserPerm(state.currentUser, 'can_manage_agents');
 
-    const info = document.createElement('div');
-    info.className = 'qr-manage-info';
+  if (roles.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'ch-empty-state';
+    empty.textContent = 'ยังไม่มี Role ในองค์กรนี้ กด "+ สร้าง Role ใหม่" เพื่อเริ่มต้น';
+    els.rolesListContainer.replaceChildren(empty);
+    updateRoleMatrixDirtyBar();
+    return;
+  }
 
-    const head = document.createElement('div');
-    head.className = 'qr-manage-head';
+  const table = document.createElement('table');
+  table.className = 'pm-matrix-table';
+
+  const thead = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  const permTh = document.createElement('th');
+  permTh.className = 'pm-perm-col';
+  permTh.textContent = 'สิทธิ์การใช้งาน (Permission)';
+  headRow.append(permTh);
+
+  const roleResolvedMap = new Map();
+  for (const roleObj of roles) {
+    const draft = state.roleMatrixDraft?.[roleObj.id] || {};
+    const projected = {};
+    for (const def of ROLE_PERMISSION_DEFS) {
+      projected[def.key] = getEffectiveRolePerm(roleObj, def.key, draft);
+    }
+    roleResolvedMap.set(roleObj.id, projected);
+
+    const baseLegacy = deriveClientRoleLegacy(roleObj.permissions || {});
+    const projLegacy = deriveClientRoleLegacy(projected);
+    const tierText = projLegacy === 'owner' ? 'Tier 1' : projLegacy === 'supervisor' ? 'Tier 2' : 'Tier 3';
+    const tierCls = projLegacy === 'owner' ? '' : projLegacy === 'supervisor' ? 't2' : 't3';
+    const roleLockedForActor = !canManageRoles || (actorRank < 3 && baseLegacy === 'owner');
+
+    const th = document.createElement('th');
+    if (roleObj.color) th.style.borderTop = `3px solid ${roleObj.color}`;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'pm-role-col-head';
+
+    const top = document.createElement('div');
+    top.className = 'pm-role-col-top';
     const badge = document.createElement('span');
     badge.className = 'dept-chip';
     badge.textContent = `🛡 ${roleObj.name}`;
@@ -2935,62 +3103,142 @@ function renderRolesList() {
       badge.style.color = roleObj.color;
       badge.style.borderColor = `color-mix(in srgb, ${roleObj.color} 38%, #ffffff)`;
     }
-    const cnt = document.createElement('span');
-    cnt.className = 'qr-global-tag';
-    cnt.textContent = `${roleObj.member_count || 0} คน`;
-    head.append(badge, cnt);
+    top.append(badge);
 
-    const permsWrap = document.createElement('div');
-    permsWrap.className = 'agent-perm-pills';
-    const grantedKeys = Object.entries(roleObj.permissions || {})
-      .filter(([, v]) => v === true)
-      .map(([k]) => k);
-    if (grantedKeys.length === 0) {
-      const p = document.createElement('span');
-      p.className = 'qr-global-tag';
-      p.textContent = 'ตอบแชทเฉพาะร้านที่กำหนด (ไม่มีสิทธิ์จัดการ)';
-      permsWrap.append(p);
-    } else {
-      for (const k of grantedKeys) {
-        const p = document.createElement('span');
-        p.className = 'perm-pill';
-        p.textContent = permLabelMap.get(k) || k;
-        permsWrap.append(p);
+    const meta = document.createElement('div');
+    meta.className = 'pm-role-col-meta';
+    const tPill = document.createElement('span');
+    tPill.className = `pm-tier-pill ${tierCls}`;
+    tPill.textContent = tierText;
+    const cnt = document.createElement('span');
+    cnt.textContent = `${roleObj.member_count || 0} คน`;
+    meta.append(tPill, cnt);
+
+    wrap.append(top, meta);
+
+    if (!roleLockedForActor) {
+      const acts = document.createElement('div');
+      acts.className = 'pm-role-col-actions';
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'pm-mini-btn';
+      editBtn.textContent = '✏️ ชื่อ/สี';
+      editBtn.title = `แก้ไขชื่อและสีของ Role "${roleObj.name}"`;
+      editBtn.addEventListener('click', () => openRoleEditor(roleObj));
+      acts.append(editBtn);
+
+      if ((roleObj.member_count || 0) === 0) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'pm-mini-btn danger';
+        delBtn.textContent = '🗑';
+        delBtn.title = `ลบ Role "${roleObj.name}"`;
+        delBtn.addEventListener('click', async () => {
+          if (!window.confirm(`ลบ Role "${roleObj.name}" ใช่หรือไม่?`)) return;
+          try {
+            await api(`/api/roles/${roleObj.id}`, { method: 'DELETE' });
+            await loadRolesManagementList();
+            showToast(`ลบ Role "${roleObj.name}" เรียบร้อยแล้ว`);
+          } catch (err) {
+            showToast(`ลบไม่ได้: ${err.message}`);
+          }
+        });
+        acts.append(delBtn);
       }
+      wrap.append(acts);
     }
 
-    info.append(head, permsWrap);
+    th.append(wrap);
+    headRow.append(th);
+  }
+  thead.append(headRow);
+  table.append(thead);
 
-    const actions = document.createElement('div');
-    actions.className = 'qr-manage-actions';
+  const tbody = document.createElement('tbody');
+  for (const grp of PERMISSION_MATRIX_GROUPS) {
+    const grpRow = document.createElement('tr');
+    grpRow.className = 'pm-group-row';
+    const grpTd = document.createElement('td');
+    grpTd.colSpan = roles.length + 1;
+    grpTd.textContent = grp.title;
+    grpRow.append(grpTd);
+    tbody.append(grpRow);
 
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'btn btn-secondary compact';
-    editBtn.textContent = '✏️ แก้ไขชื่อ / สิทธิ์';
-    editBtn.addEventListener('click', () => openRoleEditor(roleObj));
+    for (const item of grp.items) {
+      const tr = document.createElement('tr');
+      const labelTd = document.createElement('td');
+      labelTd.className = 'pm-perm-cell';
+      const titleDiv = document.createElement('div');
+      titleDiv.className = 'pm-perm-title';
+      titleDiv.textContent = item.label;
+      const descDiv = document.createElement('div');
+      descDiv.className = 'pm-perm-desc';
+      descDiv.textContent = item.desc;
+      labelTd.append(titleDiv, descDiv);
+      tr.append(labelTd);
 
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'btn btn-danger compact';
-    delBtn.textContent = 'ลบ';
-    delBtn.addEventListener('click', async () => {
-      if (!window.confirm(`ลบ Role "${roleObj.name}" ใช่หรือไม่?`)) return;
-      try {
-        await api(`/api/roles/${roleObj.id}`, { method: 'DELETE' });
-        await loadRolesManagementList();
-        showToast(`ลบ Role "${roleObj.name}" เรียบร้อยแล้ว`);
-      } catch (err) {
-        showToast(`ลบไม่ได้: ${err.message}`);
+      const actorHasThisPerm = hasUserPerm(state.currentUser, item.key);
+
+      for (const roleObj of roles) {
+        const baseVal = getEffectiveRolePerm(roleObj, item.key);
+        const curVal = roleResolvedMap.get(roleObj.id)[item.key];
+        const isDirty = curVal !== baseVal;
+        const baseLegacy = deriveClientRoleLegacy(roleObj.permissions || {});
+        const roleLocked = !canManageRoles || (actorRank < 3 && baseLegacy === 'owner');
+        const permLocked = actorRank < 3 && !actorHasThisPerm && !curVal;
+        const disabled = roleLocked || permLocked;
+
+        const td = document.createElement('td');
+        td.className = `pm-toggle-cell${isDirty ? ' is-dirty' : ''}`;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `pm-toggle-btn${curVal ? ' is-on' : ''}${isDirty ? ' is-dirty' : ''}`;
+        btn.setAttribute('aria-pressed', curVal ? 'true' : 'false');
+        btn.textContent = curVal ? '✓' : '—';
+        btn.disabled = disabled;
+        btn.title = disabled
+          ? (roleLocked ? 'Role ระดับเจ้าขององค์กร (Tier 1) แก้ไขได้เฉพาะ Tier 0–1' : 'คุณไม่ได้ถือสิทธิ์นี้ จึงไม่สามารถเปิดให้ Role อื่นได้')
+          : `${roleObj.name} · ${item.shortLabel}: ${curVal ? 'เปิดอยู่ (คลิกเพื่อปิด)' : 'ปิดอยู่ (คลิกเพื่อเปิด)'}`;
+
+        btn.addEventListener('click', () => {
+          if (!state.roleMatrixDraft[roleObj.id]) state.roleMatrixDraft[roleObj.id] = {};
+          const nextVal = !curVal;
+          if (nextVal === baseVal) {
+            delete state.roleMatrixDraft[roleObj.id][item.key];
+          } else {
+            state.roleMatrixDraft[roleObj.id][item.key] = nextVal;
+          }
+          renderRolesList();
+        });
+
+        td.append(btn);
+        tr.append(td);
       }
-    });
 
-    actions.append(editBtn, delBtn);
-    row.append(info, actions);
-    return row;
-  });
+      tbody.append(tr);
+    }
+  }
+  table.append(tbody);
 
-  els.rolesListContainer.replaceChildren(...nodes);
+  const tfoot = document.createElement('tfoot');
+  const footRow = document.createElement('tr');
+  const footLabel = document.createElement('td');
+  footLabel.className = 'pm-perm-cell';
+  footLabel.textContent = 'สรุปสิทธิ์ที่เปิดใช้งาน';
+  footRow.append(footLabel);
+  for (const roleObj of roles) {
+    const proj = roleResolvedMap.get(roleObj.id);
+    const onCount = ROLE_PERMISSION_DEFS.filter((d) => proj[d.key]).length;
+    const td = document.createElement('td');
+    td.textContent = `${onCount} / ${ROLE_PERMISSION_DEFS.length} สิทธิ์`;
+    footRow.append(td);
+  }
+  tfoot.append(footRow);
+  table.append(tfoot);
+
+  els.rolesListContainer.replaceChildren(table);
+  updateRoleMatrixDirtyBar();
 }
 
 function openDepartmentEditor(dept = null) {
@@ -3486,38 +3734,24 @@ function renderAgentsManagementList() {
       }
 
       if (!ag.is_super_admin) {
-        const hasSdImport = hasUserPerm(ag, 'can_soidao_import');
-        const hasSdVoid = hasUserPerm(ag, 'can_soidao_void');
-        if (rankNum === 1) {
-          if (hasSdImport) {
-            const p = document.createElement('span');
-            p.className = 'ag-soidao-grant-pill';
-            p.textContent = '📥 สอยดาว: Import';
-            p.title = 'ได้รับสิทธิ์พิเศษนำเข้าไฟล์ยอดสอยดาวรายบุคคล';
-            head.append(p);
-          }
-          if (hasSdVoid) {
-            const p = document.createElement('span');
-            p.className = 'ag-soidao-grant-pill void';
-            p.textContent = '❌ สอยดาว: Void';
-            p.title = 'ได้รับสิทธิ์พิเศษยกเลิกรหัส/คืนดาวสอยดาวรายบุคคล';
-            head.append(p);
-          }
-        } else if (rankNum === 2 || rankNum === 3) {
-          if (!hasSdImport) {
-            const p = document.createElement('span');
+        const ownOverrides = ag.custom_permissions && typeof ag.custom_permissions === 'object' ? ag.custom_permissions : {};
+        const roleObj = (state.roles || []).find((r) => r.id === ag.role_id) || null;
+        for (const def of ROLE_PERMISSION_DEFS) {
+          if (def.key === 'can_see_all_channels') continue;
+          if (typeof ownOverrides[def.key] !== 'boolean') continue;
+          const roleDefVal = getEffectiveRolePerm(roleObj, def.key);
+          if (ownOverrides[def.key] === roleDefVal) continue;
+          const p = document.createElement('span');
+          if (ownOverrides[def.key] === true) {
+            p.className = `ag-soidao-grant-pill${def.key === 'can_soidao_void' ? ' void' : ''}`;
+            p.textContent = `+ ${def.shortLabel}`;
+            p.title = `ได้รับสิทธิ์พิเศษรายบุคคล: ${def.label}`;
+          } else {
             p.className = 'ag-soidao-revoke-pill';
-            p.textContent = '🚫 ปิด Import สอยดาว';
-            p.title = 'ถูกปิดสิทธิ์นำเข้าไฟล์ยอดสอยดาวเฉพาะบุคคล';
-            head.append(p);
+            p.textContent = `🚫 ปิด ${def.shortLabel}`;
+            p.title = `ถูกปิดสิทธิ์เฉพาะบุคคล: ${def.label}`;
           }
-          if (!hasSdVoid) {
-            const p = document.createElement('span');
-            p.className = 'ag-soidao-revoke-pill';
-            p.textContent = '🚫 ปิด Void สอยดาว';
-            p.title = 'ถูกปิดสิทธิ์ยกเลิกรหัสสอยดาวเฉพาะบุคคล';
-            head.append(p);
-          }
+          head.append(p);
         }
       }
 
@@ -7187,9 +7421,27 @@ function connectSse() {
     }
   });
 
+  es.addEventListener('roles:updated', (event) => {
+    try {
+      const payload = JSON.parse(event.data);
+      if (Array.isArray(payload.roles)) {
+        state.roles = payload.roles;
+        if (els.agTabRolesCount) els.agTabRolesCount.textContent = String(state.roles.length);
+        if (els.agentsDialog?.open && getRoleMatrixDirtyCells().length === 0) {
+          renderRolesList();
+        }
+      }
+    } catch {
+      // ignore parse failure
+    }
+  });
+
   es.addEventListener('agent:permissions_updated', async (event) => {
     const payload = JSON.parse(event.data);
-    if (payload.agentId && payload.agentId === state.currentUser?.id) {
+    const matchesSelf =
+      (payload.agentId && payload.agentId === state.currentUser?.id) ||
+      (Array.isArray(payload.roleIds) && state.currentUser?.role_id && payload.roleIds.includes(state.currentUser.role_id));
+    if (matchesSelf) {
       try {
         await refreshSessionBootstrap();
         showToast(`🌟 ${payload.actorName || 'หัวหน้า'} อัปเดตสิทธิ์การใช้งานของคุณแล้ว`);
@@ -10399,6 +10651,47 @@ function bindEvents() {
     els.roleEditorForm?.classList.add('hidden');
     state.editingRoleId = null;
   });
+  els.roleMatrixResetBtn?.addEventListener('click', () => {
+    state.roleMatrixDraft = {};
+    renderRolesList();
+  });
+  els.roleMatrixSaveBtn?.addEventListener('click', async () => {
+    const dirty = getRoleMatrixDirtyCells();
+    if (dirty.length === 0) return;
+    const touchedRoleIds = Array.from(new Set(dirty.map((d) => d.roleId)));
+    const updates = touchedRoleIds.map((roleId) => {
+      const roleObj = (state.roles || []).find((r) => r.id === roleId);
+      const draft = state.roleMatrixDraft?.[roleId] || {};
+      const nextPerms = {};
+      for (const def of ROLE_PERMISSION_DEFS) {
+        nextPerms[def.key] = getEffectiveRolePerm(roleObj, def.key, draft);
+      }
+      return { id: roleId, permissions: nextPerms };
+    });
+    try {
+      els.roleMatrixSaveBtn.disabled = true;
+      const res = await api('/api/roles/matrix', {
+        method: 'PUT',
+        body: JSON.stringify({ updates }),
+      });
+      state.roles = res.roles || state.roles;
+      state.roleMatrixDraft = {};
+      renderRolesList();
+      await loadAgentsManagementList();
+      showToast(`💾 บันทึก Permission Matrix (${res.updatedCount || updates.length} Role) เรียบร้อยแล้ว`);
+    } catch (err) {
+      showToast(`บันทึก Permission Matrix ไม่สำเร็จ: ${err.message}`);
+    } finally {
+      els.roleMatrixSaveBtn.disabled = false;
+    }
+  });
+  els.agPermMatrixResetBtn?.addEventListener('click', () => {
+    for (const def of ROLE_PERMISSION_DEFS) {
+      if (def.key === 'can_see_all_channels') continue;
+      state.agentPermOverridesDraft[def.key] = null;
+    }
+    renderAgentPermMatrix();
+  });
   els.roleEditorForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const payload = {
@@ -10535,13 +10828,14 @@ function bindEvents() {
       payload.fullName = els.agFullNameInput ? els.agFullNameInput.value.trim() : '';
       payload.birthDate = els.agBirthDateInput ? els.agBirthDateInput.value.trim() : '';
     }
-    if (!els.agRoleSelect.disabled && els.agSoidaoPermsSection && !els.agSoidaoPermsSection.classList.contains('hidden')) {
+    if (!els.agRoleSelect.disabled && els.agPermMatrixSection && !els.agPermMatrixSection.classList.contains('hidden')) {
       const permissionPatch = {};
-      if (els.agSoidaoImportCheck && !els.agSoidaoImportCheck.disabled) {
-        permissionPatch.can_soidao_import = Boolean(els.agSoidaoImportCheck.checked);
-      }
-      if (els.agSoidaoVoidCheck && !els.agSoidaoVoidCheck.disabled) {
-        permissionPatch.can_soidao_void = Boolean(els.agSoidaoVoidCheck.checked);
+      for (const def of ROLE_PERMISSION_DEFS) {
+        if (def.key === 'can_see_all_channels') continue;
+        const val = state.agentPermOverridesDraft?.[def.key];
+        if (val === true || val === false || val === null) {
+          permissionPatch[def.key] = val;
+        }
       }
       if (Object.keys(permissionPatch).length > 0) {
         payload.permissionPatch = permissionPatch;

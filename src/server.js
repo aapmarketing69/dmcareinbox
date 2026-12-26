@@ -25,6 +25,7 @@ import { parseThaiSlipQr } from './services/slip-qr.service.js';
 import { parseVoucherUpload, buildSpreadsheetXls, buildSampleVouchersXls } from './services/xls.service.js';
 import { verifyEvidenceBundle, createManualEvidenceSubmission } from './services/fraud-ai.service.js';
 import {
+  PERMISSION_KEYS,
   SESSION_COOKIE_NAME,
   LEGACY_SESSION_COOKIE_NAME,
   buildClearSessionCookieHeader,
@@ -57,6 +58,19 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+};
+
+const PERMISSION_LABELS_TH = {
+  can_see_all_channels: 'เห็นแชททุกร้าน',
+  can_manage_channels: 'ตั้งค่า/พัก/ปรับสีร้านค้า',
+  can_use_soidao: 'เช็ค & เติมเครดิตสอยดาว',
+  can_soidao_import: 'นำเข้าไฟล์สอยดาว (Import)',
+  can_soidao_void: 'ยกเลิกรหัสสอยดาว (Void)',
+  can_manage_campaigns: 'จัดการกิจกรรม & โค้ด (.xls)',
+  can_view_dashboard: 'ดูหน้า Dashboard สถิติ',
+  can_view_audit_logs: 'ดู Audit Log',
+  can_manage_team_board: 'แจกจ่ายงาน & โพสต์ประกาศ',
+  can_manage_agents: 'จัดการทีม / Role / ฝ่าย',
 };
 
 function readRawBody(req, maxBytes = 1_048_576) {
@@ -1417,8 +1431,92 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           color: body.color,
           permissions: body.permissions || {},
         });
+        await recordAudit({
+          category: 'team',
+          action: 'role_created',
+          targetType: 'role',
+          targetId: created.id,
+          summary: `สร้าง Role "${created.name}"`,
+        });
         sseHub.broadcast('roles:updated', { roles: await repo.listRoles(workspaceId) }, { workspaceId });
         return sendJson(res, 201, { role: created });
+      }
+
+      // Batch Permission Matrix Save (compare & update multiple roles in one save)
+      if (method === 'PUT' && pathname === '/api/roles/matrix') {
+        assertPerm('can_manage_agents', 'ต้องมีสิทธิ์จัดการทีมและ Role');
+        const body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}');
+        const updates = Array.isArray(body.updates) ? body.updates : [];
+        if (updates.length === 0) {
+          return sendJson(res, 400, { error: 'ไม่มีรายการสิทธิ์ที่ต้องการบันทึก' });
+        }
+        const actorRank = getAgentRank(authUser);
+        const wsRoles = await repo.listRoles(workspaceId);
+        const roleById = new Map(wsRoles.map((r) => [r.id, r]));
+
+        // Validate every row BEFORE applying any update (all-or-nothing guard)
+        const validated = [];
+        for (const item of updates) {
+          const roleId = String(item?.id || '').trim();
+          const targetRole = roleById.get(roleId);
+          if (!targetRole) {
+            return sendJson(res, 404, { error: `ไม่พบ Role (${roleId})` });
+          }
+          const nextPerms = item?.permissions && typeof item.permissions === 'object' ? item.permissions : null;
+          if (!nextPerms) continue;
+          const prevPerms = targetRole.permissions || {};
+          if (actorRank < 3) {
+            if (deriveLegacyRoleFromPermissions(prevPerms) === 'owner') {
+              return sendJson(res, 403, { error: `ไม่สามารถแก้ไข Role "${targetRole.name}" ระดับเจ้าขององค์กร (Tier 1) ได้` });
+            }
+            if (deriveLegacyRoleFromPermissions(nextPerms) === 'owner') {
+              return sendJson(res, 403, { error: `ไม่สามารถยกระดับ Role "${targetRole.name}" เป็นเจ้าขององค์กร (Tier 1) ได้` });
+            }
+            for (const key of PERMISSION_KEYS) {
+              if (nextPerms[key] === true && prevPerms[key] !== true && !hasPerm(key)) {
+                return sendJson(res, 403, {
+                  error: `ไม่สามารถเปิดสิทธิ์ "${PERMISSION_LABELS_TH[key] || key}" ที่คุณไม่ได้ถืออยู่ให้ Role "${targetRole.name}" ได้`,
+                });
+              }
+            }
+          }
+          const diffLabels = [];
+          for (const key of PERMISSION_KEYS) {
+            if (typeof nextPerms[key] === 'boolean' && Boolean(prevPerms[key]) !== nextPerms[key]) {
+              diffLabels.push(`${PERMISSION_LABELS_TH[key] || key}: ${nextPerms[key] ? 'เปิด' : 'ปิด'}`);
+            }
+          }
+          if (diffLabels.length > 0) {
+            validated.push({ targetRole, nextPerms, diffLabels });
+          }
+        }
+
+        const updatedRoleIds = [];
+        const summaryParts = [];
+        for (const { targetRole, nextPerms, diffLabels } of validated) {
+          await repo.updateRole(targetRole.id, { permissions: nextPerms }, { workspaceId });
+          updatedRoleIds.push(targetRole.id);
+          summaryParts.push(`${targetRole.name} (${diffLabels.join(', ')})`);
+        }
+
+        const freshRoles = await repo.listRoles(workspaceId);
+        if (updatedRoleIds.length > 0) {
+          await recordAudit({
+            category: 'team',
+            action: 'roles_matrix_updated',
+            targetType: 'role_matrix',
+            targetId: updatedRoleIds.join(','),
+            summary: `อัปเดต Permission Matrix: ${summaryParts.join(' · ')}`,
+            details: { updatedRoleIds, changes: summaryParts },
+          });
+          sseHub.broadcast('roles:updated', { roles: freshRoles }, { workspaceId });
+          sseHub.broadcast(
+            'agent:permissions_updated',
+            { roleIds: updatedRoleIds, actorName: authUser.display_name },
+            { workspaceId }
+          );
+        }
+        return sendJson(res, 200, { roles: freshRoles, updatedCount: updatedRoleIds.length });
       }
 
       const roleItemMatch = pathname.match(/^\/api\/roles\/([a-zA-Z0-9_-]+)$/);
@@ -1437,8 +1535,8 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
               return sendJson(res, 403, { error: 'ไม่สามารถยกระดับ Role เป็นเจ้าขององค์กร (Tier 1) ได้' });
             }
             for (const [k, v] of Object.entries(body.permissions)) {
-              if (v === true && !hasPerm(k)) {
-                return sendJson(res, 403, { error: `ไม่สามารถเพิ่มสิทธิ์ "${k}" ที่คุณไม่ได้ถืออยู่ได้` });
+              if (v === true && targetRole?.permissions?.[k] !== true && !hasPerm(k)) {
+                return sendJson(res, 403, { error: `ไม่สามารถเพิ่มสิทธิ์ "${PERMISSION_LABELS_TH[k] || k}" ที่คุณไม่ได้ถืออยู่ได้` });
               }
             }
           }
@@ -1449,7 +1547,21 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           { workspaceId }
         );
         if (!updated) return sendJson(res, 404, { error: 'ไม่พบ Role นี้' });
+        await recordAudit({
+          category: 'team',
+          action: 'role_updated',
+          targetType: 'role',
+          targetId: updated.id,
+          summary: `แก้ไข Role "${updated.name}"`,
+        });
         sseHub.broadcast('roles:updated', { roles: await repo.listRoles(workspaceId) }, { workspaceId });
+        if (body.permissions && typeof body.permissions === 'object') {
+          sseHub.broadcast(
+            'agent:permissions_updated',
+            { roleIds: [updated.id], actorName: authUser.display_name },
+            { workspaceId }
+          );
+        }
         return sendJson(res, 200, { role: updated });
       }
 
@@ -1573,18 +1685,18 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         }
         const createPerms = { ...(body.permissions && typeof body.permissions === 'object' ? body.permissions : {}) };
         if (body.permissionPatch && typeof body.permissionPatch === 'object') {
-          if (typeof body.permissionPatch.can_soidao_import === 'boolean') {
-            createPerms.can_soidao_import = body.permissionPatch.can_soidao_import;
-          }
-          if (typeof body.permissionPatch.can_soidao_void === 'boolean') {
-            createPerms.can_soidao_void = body.permissionPatch.can_soidao_void;
+          for (const key of PERMISSION_KEYS) {
+            if (typeof body.permissionPatch[key] === 'boolean') {
+              createPerms[key] = body.permissionPatch[key];
+            }
           }
         }
-        if (createPerms.can_soidao_import === true && (actorRank < 2 || !hasPerm('can_soidao_import'))) {
-          return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์นำเข้าไฟล์สอยดาว (Import) ให้ผู้อื่น' });
-        }
-        if (createPerms.can_soidao_void === true && (actorRank < 2 || !hasPerm('can_soidao_void'))) {
-          return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์ยกเลิกรหัสสอยดาว (Void) ให้ผู้อื่น' });
+        for (const key of PERMISSION_KEYS) {
+          if (createPerms[key] === true && (actorRank < 2 || !hasPerm(key))) {
+            return sendJson(res, 403, {
+              error: `คุณไม่มีสิทธิ์มอบสิทธิ์ "${PERMISSION_LABELS_TH[key] || key}" ให้ผู้อื่น`,
+            });
+          }
         }
         if (body.shopScope === 'selected') createPerms.can_see_all_channels = false;
         else if (body.shopScope === 'all') createPerms.can_see_all_channels = true;
@@ -1654,37 +1766,47 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
           }
         }
         const shopScope = body.shopScope === 'all' || body.shopScope === 'selected' ? body.shopScope : undefined;
-        const prevSoidaoImport = Boolean(targetAgent.permissions?.can_soidao_import);
-        const prevSoidaoVoid = Boolean(targetAgent.permissions?.can_soidao_void);
+        const prevEffectivePerms = { ...(targetAgent.permissions || {}) };
+        const prevCustomPerms = { ...(targetAgent.custom_permissions || {}) };
 
-        let sanitizedSoidaoPatch;
+        let sanitizedPermPatch;
         if (body.permissionPatch && typeof body.permissionPatch === 'object' && !targetAgent.is_super_admin) {
           const patch = {};
-          if (typeof body.permissionPatch.can_soidao_import === 'boolean' || body.permissionPatch.can_soidao_import === null) {
-            patch.can_soidao_import = body.permissionPatch.can_soidao_import;
-          }
-          if (typeof body.permissionPatch.can_soidao_void === 'boolean' || body.permissionPatch.can_soidao_void === null) {
-            patch.can_soidao_void = body.permissionPatch.can_soidao_void;
+          for (const key of PERMISSION_KEYS) {
+            if (typeof body.permissionPatch[key] === 'boolean' || body.permissionPatch[key] === null) {
+              patch[key] = body.permissionPatch[key];
+            }
           }
           if (Object.keys(patch).length > 0) {
             if (actorRank < 2) {
-              return sendJson(res, 403, { error: 'ต้องมีสิทธิ์ระดับ Tier 0–2 เพื่อปรับสิทธิ์พิเศษสอยดาวรายบุคคล' });
+              return sendJson(res, 403, { error: 'ต้องมีสิทธิ์ระดับ Tier 0–2 เพื่อปรับสิทธิ์รายบุคคล' });
             }
-            if (patch.can_soidao_import === true && !prevSoidaoImport && !hasPerm('can_soidao_import')) {
-              return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์นำเข้าไฟล์สอยดาว (Import) ให้ผู้อื่น' });
+            for (const [key, val] of Object.entries(patch)) {
+              if (val === true && !prevEffectivePerms[key] && !hasPerm(key)) {
+                return sendJson(res, 403, {
+                  error: `คุณไม่มีสิทธิ์มอบสิทธิ์ "${PERMISSION_LABELS_TH[key] || key}" ให้ผู้อื่น`,
+                });
+              }
             }
-            if (patch.can_soidao_void === true && !prevSoidaoVoid && !hasPerm('can_soidao_void')) {
-              return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์ยกเลิกรหัสสอยดาว (Void) ให้ผู้อื่น' });
+            if (actorRank < 3) {
+              const projected = { ...prevEffectivePerms };
+              for (const [key, val] of Object.entries(patch)) {
+                if (typeof val === 'boolean') projected[key] = val;
+              }
+              if (deriveLegacyRoleFromPermissions(projected) === 'owner' && deriveLegacyRoleFromPermissions(prevEffectivePerms) !== 'owner') {
+                return sendJson(res, 403, { error: 'ไม่สามารถรวมสิทธิ์เฉพาะคนให้เทียบเท่าเจ้าขององค์กร (Tier 1) ได้' });
+              }
             }
-            sanitizedSoidaoPatch = patch;
+            sanitizedPermPatch = patch;
           }
         }
         if (body.permissions && typeof body.permissions === 'object' && !targetAgent.is_super_admin) {
-          if (body.permissions.can_soidao_import === true && !prevSoidaoImport && (actorRank < 2 || !hasPerm('can_soidao_import'))) {
-            return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์นำเข้าไฟล์สอยดาว (Import) ให้ผู้อื่น' });
-          }
-          if (body.permissions.can_soidao_void === true && !prevSoidaoVoid && (actorRank < 2 || !hasPerm('can_soidao_void'))) {
-            return sendJson(res, 403, { error: 'คุณไม่มีสิทธิ์มอบสิทธิ์ยกเลิกรหัสสอยดาว (Void) ให้ผู้อื่น' });
+          for (const key of PERMISSION_KEYS) {
+            if (body.permissions[key] === true && !prevEffectivePerms[key] && (actorRank < 2 || !hasPerm(key))) {
+              return sendJson(res, 403, {
+                error: `คุณไม่มีสิทธิ์มอบสิทธิ์ "${PERMISSION_LABELS_TH[key] || key}" ให้ผู้อื่น`,
+              });
+            }
           }
         }
 
@@ -1699,7 +1821,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             fullName: authUser.is_super_admin ? body.fullName : undefined,
             birthDate: authUser.is_super_admin ? body.birthDate : undefined,
             permissions: body.permissions,
-            permissionPatch: sanitizedSoidaoPatch,
+            permissionPatch: sanitizedPermPatch,
             shopScope,
             isActive: body.isActive,
             password: body.password,
@@ -1724,10 +1846,22 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
             { workspaceId }
           );
         }
-        const nextSoidaoImport = Boolean(updated.permissions?.can_soidao_import);
-        const nextSoidaoVoid = Boolean(updated.permissions?.can_soidao_void);
-        const soidaoPermChanged = nextSoidaoImport !== prevSoidaoImport || nextSoidaoVoid !== prevSoidaoVoid;
-        if (soidaoPermChanged || body.roleId || body.role || body.permissions) {
+        const changedPermSummary = [];
+        for (const key of PERMISSION_KEYS) {
+          if (key === 'can_see_all_channels' && shopScope) continue;
+          const prevEff = Boolean(prevEffectivePerms[key]);
+          const nextEff = Boolean(updated.permissions?.[key]);
+          const prevOwn = prevCustomPerms[key];
+          const nextOwn = updated.custom_permissions?.[key];
+          if (prevEff !== nextEff) {
+            const label = PERMISSION_LABELS_TH[key] || key;
+            changedPermSummary.push(`สิทธิ์${label}: ${nextEff ? 'เปิด' : 'ปิด'}`);
+          } else if (prevOwn !== nextOwn && nextOwn === undefined && prevOwn !== undefined) {
+            const label = PERMISSION_LABELS_TH[key] || key;
+            changedPermSummary.push(`รีเซ็ตสิทธิ์${label}กลับตาม Role`);
+          }
+        }
+        if (changedPermSummary.length > 0 || body.roleId || body.role || body.permissions) {
           sseHub.broadcast(
             'agent:permissions_updated',
             { agentId: updated.id, actorName: authUser.display_name },
@@ -1750,12 +1884,7 @@ export async function createApp({ dbPath, uploadsDir, pgPool = null, fetchImpl =
         }
         if (shopScope === 'all') agChanges.push('กำหนดร้าน: เห็นทุกร้าน');
         else if (shopScope === 'selected') agChanges.push(`กำหนดร้านเฉพาะ (${(updated.channel_ids || []).length} ร้าน)`);
-        if (nextSoidaoImport !== prevSoidaoImport) {
-          agChanges.push(`สิทธิ์นำเข้าไฟล์สอยดาว (Import): ${nextSoidaoImport ? 'เปิด' : 'ปิด'}`);
-        }
-        if (nextSoidaoVoid !== prevSoidaoVoid) {
-          agChanges.push(`สิทธิ์ยกเลิกรหัสสอยดาว (Void): ${nextSoidaoVoid ? 'เปิด' : 'ปิด'}`);
-        }
+        for (const s of changedPermSummary) agChanges.push(s);
         if (agChanges.length === 0) agChanges.push('แก้ไขข้อมูล/สิทธิ์');
         await recordAudit({
           category: 'team',
