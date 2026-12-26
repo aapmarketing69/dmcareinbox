@@ -941,11 +941,13 @@
     </div>
   </dialog>
 
-  <!-- Modal 4: Image Lightbox -->
+  <!-- Modal 4: Image Lightbox (Gallery with Prev/Next + Arrow Keys + Thumbnails) -->
   <dialog id="lightboxDialog" class="lightbox-modal">
     <div class="lightbox-shell">
       <div class="lightbox-toolbar">
         <div class="lightbox-tool-group">
+          <span id="lightboxCounterPill" class="lb-counter-pill hidden">1 / 1</span>
+          <span id="lightboxCaptionText" class="lb-caption-text hidden"></span>
           <button type="button" id="lightboxZoomOutBtn" class="lb-tool-btn" title="ซูมออก">🔍−</button>
           <span id="lightboxZoomLabel" class="lb-zoom-label">100%</span>
           <button type="button" id="lightboxZoomInBtn" class="lb-tool-btn" title="ซูมเข้า">🔍+</button>
@@ -959,9 +961,14 @@
           <button type="button" class="lb-tool-btn close" data-close-dialog="lightboxDialog" aria-label="ปิดรูปภาพ">&times;</button>
         </div>
       </div>
-      <div id="lightboxStage" class="lightbox-stage">
-        <img id="lightboxImg" alt="รูปภาพขนาดเต็ม" />
+      <div class="lightbox-stage-wrap">
+        <button type="button" id="lightboxPrevBtn" class="lb-nav-btn prev hidden" title="รูปก่อนหน้า (ลูกศรซ้าย ←)" aria-label="รูปก่อนหน้า">‹</button>
+        <div id="lightboxStage" class="lightbox-stage">
+          <img id="lightboxImg" alt="รูปภาพขนาดเต็ม" />
+        </div>
+        <button type="button" id="lightboxNextBtn" class="lb-nav-btn next hidden" title="รูปถัดไป (ลูกศรขวา →)" aria-label="รูปถัดไป">›</button>
       </div>
+      <div id="lightboxThumbStrip" class="lightbox-thumb-strip hidden" aria-label="รายการรูปภาพในแชท"></div>
     </div>
   </dialog>
 

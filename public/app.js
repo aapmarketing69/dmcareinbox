@@ -650,6 +650,11 @@ const els = {
   lightboxDialog: document.getElementById('lightboxDialog'),
   lightboxStage: document.getElementById('lightboxStage'),
   lightboxImg: document.getElementById('lightboxImg'),
+  lightboxCounterPill: document.getElementById('lightboxCounterPill'),
+  lightboxCaptionText: document.getElementById('lightboxCaptionText'),
+  lightboxPrevBtn: document.getElementById('lightboxPrevBtn'),
+  lightboxNextBtn: document.getElementById('lightboxNextBtn'),
+  lightboxThumbStrip: document.getElementById('lightboxThumbStrip'),
   lightboxZoomOutBtn: document.getElementById('lightboxZoomOutBtn'),
   lightboxZoomInBtn: document.getElementById('lightboxZoomInBtn'),
   lightboxZoomLabel: document.getElementById('lightboxZoomLabel'),
@@ -1106,16 +1111,96 @@ async function scanQrFromImageUrl(imageUrl) {
   }
 }
 
-function openLightbox(imageUrl, { allowSubmitSlip = false } = {}) {
-  state.lightboxUrl = imageUrl;
+function renderLightboxCurrentItem() {
+  const items = Array.isArray(state.lightboxItems) ? state.lightboxItems : [];
+  const total = items.length;
+  const idx = Math.max(0, Math.min(total - 1, Number(state.lightboxIndex || 0)));
+  state.lightboxIndex = idx;
+  const active = items[idx] || { url: state.lightboxUrl, caption: '' };
+  state.lightboxUrl = active.url;
   state.lightboxZoom = 1;
   state.lightboxRotate = 0;
-  els.lightboxImg.src = imageUrl;
+
+  els.lightboxImg.src = active.url;
   applyLightboxTransform();
+
+  const hasMulti = total > 1;
+  if (els.lightboxCounterPill) {
+    els.lightboxCounterPill.classList.toggle('hidden', !hasMulti);
+    if (hasMulti) els.lightboxCounterPill.textContent = `${idx + 1} / ${total}`;
+  }
+  if (els.lightboxCaptionText) {
+    const cap = String(active.caption || '').trim();
+    els.lightboxCaptionText.classList.toggle('hidden', !cap);
+    els.lightboxCaptionText.textContent = cap;
+    els.lightboxCaptionText.title = cap;
+  }
+  if (els.lightboxPrevBtn) {
+    els.lightboxPrevBtn.classList.toggle('hidden', !hasMulti);
+    els.lightboxPrevBtn.disabled = idx <= 0;
+  }
+  if (els.lightboxNextBtn) {
+    els.lightboxNextBtn.classList.toggle('hidden', !hasMulti);
+    els.lightboxNextBtn.disabled = idx >= total - 1;
+  }
+  if (els.lightboxThumbStrip) {
+    els.lightboxThumbStrip.classList.toggle('hidden', !hasMulti);
+    if (hasMulti) {
+      const nodes = items.map((it, i) => {
+        const tb = document.createElement('button');
+        tb.type = 'button';
+        tb.className = `lb-thumb-btn${i === idx ? ' active' : ''}`;
+        tb.title = it.caption || `รูปที่ ${i + 1}`;
+        tb.setAttribute('aria-label', `ดูรูปที่ ${i + 1}`);
+        const im = document.createElement('img');
+        im.src = it.url;
+        im.alt = `รูปที่ ${i + 1}`;
+        im.loading = 'lazy';
+        tb.append(im);
+        tb.addEventListener('click', () => {
+          state.lightboxIndex = i;
+          renderLightboxCurrentItem();
+        });
+        return tb;
+      });
+      els.lightboxThumbStrip.replaceChildren(...nodes);
+      const activeBtn = els.lightboxThumbStrip.querySelector('.lb-thumb-btn.active');
+      activeBtn?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    } else {
+      els.lightboxThumbStrip.replaceChildren();
+    }
+  }
+}
+
+function stepLightbox(delta) {
+  const items = Array.isArray(state.lightboxItems) ? state.lightboxItems : [];
+  if (items.length <= 1) return;
+  const next = state.lightboxIndex + delta;
+  if (next < 0 || next >= items.length) return;
+  state.lightboxIndex = next;
+  renderLightboxCurrentItem();
+}
+
+function openLightbox(imageUrl, { allowSubmitSlip = false, items = null, index = 0 } = {}) {
+  const normalizedItems = Array.isArray(items) && items.length > 0
+    ? items
+    : [{ url: imageUrl, caption: '' }];
+  let startIdx = Number.isInteger(index) ? index : 0;
+  if (startIdx < 0 || startIdx >= normalizedItems.length) {
+    const found = normalizedItems.findIndex((it) => it.url === imageUrl);
+    startIdx = found >= 0 ? found : 0;
+  }
+  state.lightboxItems = normalizedItems;
+  state.lightboxIndex = startIdx;
+  state.lightboxUrl = normalizedItems[startIdx]?.url || imageUrl;
+
   if (els.lightboxSendSlipBtn) {
     els.lightboxSendSlipBtn.classList.toggle('hidden', !(allowSubmitSlip && state.activeConversation));
   }
-  els.lightboxDialog.showModal();
+  renderLightboxCurrentItem();
+  if (!els.lightboxDialog.open) {
+    els.lightboxDialog.showModal();
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -5905,6 +5990,19 @@ function renderActiveChat(conv) {
 
   // Render messages (images render directly without a colored chat bubble behind them)
   const activeSearchQ = (state.filter.q || '').trim();
+  const chatGalleryItems = [];
+  const msgIdToGalleryIdx = new Map();
+  for (const gm of state.activeMessages) {
+    if (!gm.media_url) continue;
+    const isVid = gm.message_type === 'video' || /\.(mp4|mov|m4v|webm)(\?.*)?$/i.test(String(gm.media_url));
+    if (isVid || gm.message_type === 'sticker') continue;
+    const senderLabel = gm.sender_type === 'customer' ? conv.customer_name : (gm.sender_agent_name || 'แอดมิน');
+    msgIdToGalleryIdx.set(gm.id, chatGalleryItems.length);
+    chatGalleryItems.push({
+      url: gm.media_url,
+      caption: `${senderLabel} · ${formatTime(gm.created_at)}`,
+    });
+  }
   const msgNodes = state.activeMessages.map((m, idx) => {
     const row = document.createElement('div');
     row.className = `msg-row ${m.sender_type === 'customer' ? 'customer' : 'agent'}`;
@@ -5958,7 +6056,14 @@ function renderActiveChat(conv) {
       img.alt = m.content_text || (isStickerMsg ? 'สติกเกอร์' : 'รูปภาพในแชท');
       img.loading = 'lazy';
       if (!isStickerMsg) {
-        img.addEventListener('click', () => openLightbox(m.media_url, { allowSubmitSlip: true }));
+        const galleryIdx = msgIdToGalleryIdx.has(m.id) ? msgIdToGalleryIdx.get(m.id) : 0;
+        img.addEventListener('click', () =>
+          openLightbox(m.media_url, {
+            allowSubmitSlip: true,
+            items: chatGalleryItems,
+            index: galleryIdx,
+          })
+        );
       }
       row.append(img);
 
@@ -10831,7 +10936,19 @@ function bindEvents() {
     }
   });
 
-  // Enhanced Lightbox (Zoom / Rotate / Copy / Download / Submit Slip)
+  // Enhanced Lightbox (Gallery Prev/Next + Arrow Keys + Zoom / Rotate / Copy / Download / Submit Slip)
+  els.lightboxPrevBtn?.addEventListener('click', () => stepLightbox(-1));
+  els.lightboxNextBtn?.addEventListener('click', () => stepLightbox(1));
+  document.addEventListener('keydown', (e) => {
+    if (!els.lightboxDialog?.open) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      stepLightbox(-1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      stepLightbox(1);
+    }
+  });
   els.lightboxZoomInBtn?.addEventListener('click', () => {
     state.lightboxZoom = Math.min(3.5, (state.lightboxZoom || 1) + 0.25);
     applyLightboxTransform();

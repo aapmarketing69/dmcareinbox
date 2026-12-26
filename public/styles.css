@@ -3415,24 +3415,144 @@ dialog.lightbox-modal::backdrop {
   text-align: center;
 }
 
+.lightbox-stage-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  flex: 1;
+}
+
 .lightbox-stage {
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: auto;
-  max-height: 82vh;
-  padding: 12px;
+  max-height: 74vh;
+  padding: 12px 58px;
   border-radius: 12px;
+  width: 100%;
 }
 
 .lightbox-stage img {
-  max-width: 86vw;
-  max-height: 78vh;
+  max-width: 82vw;
+  max-height: 70vh;
   border-radius: 10px;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
   background: #fff;
   transform-origin: center center;
   transition: transform 0.14s ease;
+}
+
+.lb-counter-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.28);
+  border: 1px solid rgba(147, 197, 253, 0.45);
+  color: #eff6ff;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.lb-caption-text {
+  font-size: 11.5px;
+  color: #cbd5e1;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb-nav-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 4;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(15, 23, 42, 0.78);
+  color: #ffffff;
+  font-size: 28px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, transform 0.14s ease, opacity 0.14s ease;
+  user-select: none;
+  padding-bottom: 3px;
+}
+
+.lb-nav-btn.prev { left: 6px; }
+.lb-nav-btn.next { right: 6px; }
+
+.lb-nav-btn:hover:not(:disabled) {
+  background: rgba(37, 99, 235, 0.92);
+  border-color: #93c5fd;
+  transform: translateY(-50%) scale(1.06);
+}
+
+.lb-nav-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.lb-nav-btn.hidden,
+.lightbox-thumb-strip.hidden,
+.lb-counter-pill.hidden,
+.lb-caption-text.hidden {
+  display: none;
+}
+
+.lightbox-thumb-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.88);
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.lb-thumb-btn {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background: #1e293b;
+  overflow: hidden;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.62;
+  transition: opacity 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.lb-thumb-btn:hover {
+  opacity: 0.92;
+  transform: translateY(-1px);
+}
+
+.lb-thumb-btn.active {
+  opacity: 1;
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.45);
+}
+
+.lb-thumb-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 /* Chat Image Quick Action Strip */
